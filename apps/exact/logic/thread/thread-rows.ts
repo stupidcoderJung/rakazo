@@ -1,7 +1,9 @@
-import type { MessageBlock } from "@rakazo/contracts";
+import { artifactPreviewKind, MessageBlock } from "@rakazo/contracts";
+import { skippableMessageImages } from "@rakazo/core/attachment-mime";
 import type { LiveThreadMessage } from "@rakazo/core/live-thread";
 import { activeThreadRuns, isActive, threadWindowMessages } from "@rakazo/core/live-thread";
 import { newestPageCards, pageCardSuperseded } from "@rakazo/core/page-links";
+import { speakable, speechFromBlocks } from "@rakazo/core/speech-text";
 import {
   answerableAskMessageIds,
   canPinMessage,
@@ -24,6 +26,7 @@ import {
   replyLineLabel,
   separateAskAnswers,
 } from "@rakazo/core/thread-cards";
+import { isRetiredImportSetup } from "@rakazo/core/tool-activity";
 import type { Result } from "../../app.contract.d.ts";
 import { botAvatar, NO_AVATAR } from "../bots/avatar.ts";
 import { toolQuestionRow } from "./ask-forms.ts";
@@ -40,6 +43,7 @@ import {
   helperStoppable,
   peerRow,
   serverRow,
+  setupRow,
   undoRow,
 } from "./card-rows.ts";
 import { flattenLists } from "./markdown-lists.ts";
@@ -73,17 +77,22 @@ export function blankRow(id: string, kind: string, at: number): Row {
     messageId: "",
     reactable: false,
     pinnable: false,
+    spoken: "",
+    voiceBotId: "",
     copy: "",
     reply: "",
     reactions: [],
     artifactId: "",
+    skipModel: false,
+    imageSkips: [],
+    video: false,
     body: "",
     link: "",
   };
 }
 
 /** A block's row id, which also says where its block is: `<message id>#<block index>`. */
-function blockRowId(messageId: string, index: number): string {
+export function blockRowId(messageId: string, index: number): string {
   return `${messageId}#${index}`;
 }
 
@@ -103,8 +112,13 @@ type Reading = {
   newestPages: ReadonlyMap<string, string>;
   /** What a card's own press settled, by row. */
   settled: ReadonlyMap<string, string>;
+  showToolActivity: boolean;
+  revealedToolMessage: string;
   /** "bot" or "group": a helper is stopped only from its bot's own chat. */
   chatKind: string;
+  /** The bot whose chat this is, "" in a group. */
+  chatId: string;
+  spaceId: string | undefined;
   memberName: (botId: string) => string;
   /** The chip each bot-to-bot exchange opens with, by its first message; later ones draw none. */
   peerLines: ReadonlyMap<
@@ -207,12 +221,14 @@ function messageRows(message: LiveThreadMessage, at: number, reading: Reading): 
           text: block.name,
           src: pictureAt(block.artifactId),
           artifactId: block.artifactId,
+          skipModel: block.skipModel === true,
           mine: message.role === "user",
         });
         break;
       case "file":
         rows.push({
           ...blankRow(id, "file", at),
+          video: artifactPreviewKind(block.mimeType) === "video",
           text: block.name,
           note: formatFileSize(block.size),
           artifactId: block.artifactId,
@@ -230,7 +246,10 @@ function messageRows(message: LiveThreadMessage, at: number, reading: Reading): 
         });
         break;
       case "steps":
-        if (block.steps.length > 0)
+        if (
+          (reading.showToolActivity || reading.revealedToolMessage === message.id) &&
+          block.steps.length > 0
+        )
           rows.push({ ...blankRow(id, "steps", at), ...stepsRow(block, live) });
         break;
       case "subagent":
@@ -239,6 +258,16 @@ function messageRows(message: LiveThreadMessage, at: number, reading: Reading): 
       case "cloud_agent":
         card(index, cloudRow(block));
         break;
+      case "import_setup": {
+        const parsed = MessageBlock.safeParse(block);
+        if (
+          parsed.success &&
+          parsed.data.kind === "import_setup" &&
+          !isRetiredImportSetup(parsed.data)
+        )
+          card(index, setupRow(parsed.data, message.botId ?? reading.chatId, reading.spaceId));
+        break;
+      }
       case "app_connect":
         card(index, connectRow(block, reading.settled.get(id)));
         break;
@@ -302,6 +331,7 @@ function emptyThread(): Thread {
     hasOlder: false,
     viewingHistory: false,
     lastId: "",
+    latestMessageSeq: -1,
   };
 }
 
@@ -394,6 +424,8 @@ export function threadView(
   utcOffset: number,
   viewerId: string,
   botName: string,
+  showToolActivity: boolean,
+  revealedToolMessage: string,
   presented = presentThread(thread),
 ): Thread {
   const snapshot = thread.snapshot;
@@ -410,7 +442,11 @@ export function threadView(
       messages.map(({ id, blocks }) => ({ id, blocks: blocks as MessageBlock[] })),
     ),
     settled: thread.settled,
+    showToolActivity,
+    revealedToolMessage,
     chatKind: thread.kind,
+    chatId: thread.kind === "bot" ? thread.id : "",
+    spaceId: snapshot.spaceId,
     memberName: (botId) => members.get(botId)?.name ?? "Bot",
     peerLines: exchanges.lines,
   };
@@ -437,6 +473,18 @@ export function threadView(
       actionable.reactable = canReactToThreadMessage(message);
       actionable.pinnable = canPinMessage(message);
       actionable.copy = copyableMessageText({ blocks: message.blocks as MessageBlock[] });
+      const images = skippableMessageImages(
+        message,
+        Boolean(viewerId && message.author?.id === viewerId),
+      );
+      actionable.imageSkips = [
+        ...new Map(images.map(({ artifactId, name }) => [artifactId, name])),
+      ].map(([artifactId, name]) => ({ artifactId, name }));
+      if (message.role === "bot") {
+        const words = speechFromBlocks(message.blocks as MessageBlock[]);
+        actionable.spoken = speakable(words) ? words : "";
+        actionable.voiceBotId = message.botId ?? snapshot.botId ?? "";
+      }
     }
     const counts = reactions.get(message.id);
     if (last && counts)
@@ -467,7 +515,10 @@ export function threadView(
   const showsWork = last?.kind === "steps" && last.state === "live";
   // A run waiting on the person is not at work: its question is what shows.
   if (thread.newerCursor === null && runs.some((run) => isRunWorking(run.status)) && !showsWork)
-    rows.push({ ...blankRow("working", "working", at || Date.now()), text: liveActivity(thread) });
+    rows.push({
+      ...blankRow("working", "working", at || Date.now()),
+      text: showToolActivity ? liveActivity(thread) : "",
+    });
   const failed = !working && snapshot.run?.status === "failed" ? snapshot.run : null;
   return {
     loaded: true,
@@ -478,6 +529,10 @@ export function threadView(
     hasOlder: snapshot.olderCursor != null,
     viewingHistory: thread.newerCursor !== null,
     lastId: rows.at(-1)?.id ?? "",
+    latestMessageSeq:
+      snapshot.messages.findLast(
+        (message) => !message.id.startsWith("progress:") && !message.id.startsWith("subagent:"),
+      )?.seq ?? -1,
   };
 }
 
@@ -485,16 +540,25 @@ export function threadView(
  * The row a jump to `messageId` lands on: the bubble that carries its actions, else its own row (a
  * note), else its first block's.
  */
-export function messageRowId(thread: OpenThread, messageId: string, viewerId: string): string {
+export function locateMessageRow(
+  thread: OpenThread,
+  messageId: string,
+  viewerId: string,
+): { rowId: string; revealedToolMessage: string } {
   const presented = presentThread(thread);
-  const rows = threadView(thread, 0, viewerId, "", presented).rows;
+  const rows = threadView(thread, 0, viewerId, "", false, messageId, presented).rows;
   const rowFor = (id: string) =>
     rows.find((entry) => entry.messageId === id) ??
     rows.find((entry) => entry.id === id || entry.id.startsWith(`${id}#`));
   const direct = rowFor(messageId);
-  if (direct || !thread.snapshot) return direct?.id ?? "";
+  const revealedToolMessage = rows.some(
+    (row) => row.kind === "steps" && (row.id === messageId || row.id.startsWith(`${messageId}#`)),
+  )
+    ? messageId
+    : "";
+  if (direct || !thread.snapshot) return { rowId: direct?.id ?? "", revealedToolMessage };
 
   const { folded, exchanges } = presented;
   const marker = jumpTargetId(folded, folded.markerOf.get(messageId) ?? messageId);
-  return rowFor(exchanges.lineOf.get(marker) ?? marker)?.id ?? "";
+  return { rowId: rowFor(exchanges.lineOf.get(marker) ?? marker)?.id ?? "", revealedToolMessage };
 }
