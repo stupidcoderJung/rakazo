@@ -18,6 +18,10 @@ describe("searchHitPreview", () => {
     expect(searchHitPreview("Before ![shot](data:image/png;base64,iVBORw0KGgoAAAANSUhEUg")).toBe(
       "Before",
     );
+    expect(searchHitPreview("Before ![first](url) then ![next]( DATA:,partial")).toBe(
+      "Before first then",
+    );
+    expect(searchHitPreview("Before ![label (draft)](data:,partial")).toBe("Before");
     expect(searchHitPreview("look data:image/png;base64,iVBORw0KGgo here")).toBe("look here");
     expect(searchHitPreview("note data:;base64,SGVsbG8= next")).toBe("note next");
     expect(searchHitPreview("note data:,hello next")).toBe("note next");

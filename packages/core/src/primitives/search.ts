@@ -180,10 +180,29 @@ export function dedupeSearchHits(hits: readonly SearchHit[]): SearchHit[] {
 // stays text; an omitted mediatype (`data:,hello`, `data:;base64,...`) still matches.
 const DATA_URI = /(?<![\w])data:[^)\s,]*,[^\s)]*/gi;
 
+// An unfinished destination must start after the last closing parenthesis. Keep the
+// first possible image opener in each label so nested brackets are scanned only once.
+function withoutTruncatedDataImage(snippet: string): string {
+  const lastClose = snippet.lastIndexOf(")");
+  const dataDestination = /\(\s*data:/iy;
+  let opener = -1;
+  for (const delimiter of snippet.matchAll(/!\[|\]/g)) {
+    if (delimiter[0] === "![") {
+      if (opener < 0) opener = delimiter.index;
+    } else {
+      if (opener >= 0 && delimiter.index > lastClose) {
+        dataDestination.lastIndex = delimiter.index + 1;
+        if (dataDestination.test(snippet)) return snippet.slice(0, opener);
+      }
+      opener = -1;
+    }
+  }
+  return snippet;
+}
+
 /** One plain line for a search row: no markdown syntax, no data: URI text. */
 export function searchHitPreview(snippet: string): string {
-  const cleaned = snippet.replace(/!\[[^\]]*]\(\s*data:[^)]*$/gi, " ").replace(DATA_URI, " ");
-  return plainTextFromMarkdown(cleaned);
+  return plainTextFromMarkdown(withoutTruncatedDataImage(snippet).replace(DATA_URI, " "));
 }
 
 /** The snippet, after the chat it came from unless the row title already names that chat. */
