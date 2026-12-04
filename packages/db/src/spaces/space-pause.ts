@@ -139,11 +139,12 @@ async function cancelInThread(
 
 /**
  * Queues the turn each chat of a resumed Space owes for messages that waited while it was paused,
- * and returns how many it queued. The job reconciler starts them.
+ * and wakes each run as soon as its transaction commits. A due wake time survives a lost nudge.
  */
 export async function queueSteeringAfterResume(
   prisma: PrismaClient,
   spaceId: string,
+  wake: (runId: string) => Promise<void>,
 ): Promise<number> {
   const waiting = await prisma.steeringMessage.findMany({
     where: { runId: null, message: { thread: { spaceId } } },
@@ -157,10 +158,15 @@ export async function queueSteeringAfterResume(
     const runId = await withTransactionRetry(() =>
       prisma.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
-        return createPendingSteeringRun(tx, { spaceId, threadId, botId });
+        const id = await createPendingSteeringRun(tx, { spaceId, threadId, botId });
+        if (id) await tx.run.update({ where: { id }, data: { wakeAt: new Date() } });
+        return id;
       }),
     );
-    if (runId) queued++;
+    if (runId) {
+      await wake(runId);
+      queued++;
+    }
   }
   return queued;
 }

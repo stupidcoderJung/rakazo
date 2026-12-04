@@ -8,7 +8,7 @@ import {
   installAuditEventStore,
   runAsSystem,
 } from "@rakazo/db";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AdminContext } from "./admin-command.js";
 import { parseAdminArgs } from "./commands.js";
 
@@ -31,9 +31,10 @@ describePostgres("the operator's space pause commands (PostgreSQL)", () => {
     await db?.pool.end();
   });
 
+  const wakeRun = vi.fn(async (_id: string) => {});
   const admin = (...argv: string[]) =>
     runAsSystem("test an operator space command", () =>
-      parseAdminArgs(argv)!.run({ prisma: system } as unknown as AdminContext),
+      parseAdminArgs(argv)!.run({ prisma: system, wakeRun } as unknown as AdminContext),
     );
 
   async function space() {
@@ -139,7 +140,11 @@ describePostgres("the operator's space pause commands (PostgreSQL)", () => {
     expect(await system.run.count({ where: { spaceId: ids.spaceId, status: "queued" } })).toBe(0);
     await admin("space", "resume", ids.spaceId);
 
-    expect(await system.run.count({ where: { spaceId: ids.spaceId, status: "queued" } })).toBe(1);
+    const queued = await system.run.findFirstOrThrow({
+      where: { spaceId: ids.spaceId, status: "queued" },
+    });
+    expect(queued.wakeAt).toBeInstanceOf(Date);
+    expect(wakeRun).toHaveBeenCalledWith(queued.id);
   });
 
   it("says until when a stopped run's worker may still write", async () => {

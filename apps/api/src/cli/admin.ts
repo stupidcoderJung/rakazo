@@ -4,8 +4,12 @@ import type { JobPublisher } from "@rakazo/adapter-kit";
 import {
   contentKeyProviderFromEnv,
   createSecretStore,
+  GraphileJobPublisher,
   PostgresRealtimeFanout,
+  RunJobPublisher,
+  RunStarter,
   unwrapEnvFromKeyManager,
+  wakeRun,
   withSecretPersistence,
 } from "@rakazo/adapters";
 import { ClientError } from "@rakazo/core";
@@ -41,6 +45,8 @@ const realtime = new PostgresRealtimeFanout({
   connectionString: env.realtimeDatabaseUrl,
   publisher: db.pool,
 });
+const starter = new RunStarter(realtime);
+const runJobs = new RunJobPublisher(prisma, new GraphileJobPublisher(db.pool, prisma), starter);
 try {
   const result = await runAsSystem("run an operator admin command", () =>
     invocation.run({
@@ -49,6 +55,7 @@ try {
       env,
       pool: db.pool,
       realtime,
+      wakeRun: (id) => wakeRun(runJobs, id),
       useJobs: (jobs) => {
         secretCleanupJobs = jobs;
       },
@@ -63,6 +70,8 @@ try {
   process.stderr.write(`${error.message}\n`);
   process.exitCode = 1;
 } finally {
+  await starter.stop();
+  await runJobs.close();
   await realtime.close();
   await secrets.close();
   await db.prisma.$disconnect();

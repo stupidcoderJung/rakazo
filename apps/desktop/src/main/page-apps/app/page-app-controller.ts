@@ -96,6 +96,8 @@ export function createPageAppController(api: PageAppApi, host: PageAppHost) {
   let again: { force: boolean } | null = null;
   let asks = 0;
   let unsaved: PageState = {};
+  let sending: PageState = {};
+  let editsDuringRead: PageState | null = null;
   /** The reader's values as the shown frame has them: what it opened with and saved since. */
   let known: PageState = {};
   let saving: Promise<void> | null = null;
@@ -159,6 +161,7 @@ export function createPageAppController(api: PageAppApi, host: PageAppHost) {
   }
 
   async function read(force: boolean) {
+    editsDuringRead = { ...sending, ...unsaved };
     const next = await api.view(stopped.signal);
     view = next;
     void consent(next).catch(fail);
@@ -170,16 +173,18 @@ export function createPageAppController(api: PageAppApi, host: PageAppHost) {
     const pending = saving !== null || Object.keys(unsaved).length > 0;
     if (!force && key === shown && (!stateChanged || pending)) return;
     if (force || runtime === null) runtime = await api.runtime();
+    const sources = await imageSources(next.page);
+    const state = { ...next.page.readerState, ...editsDuringRead };
     const document = pageViewerDocument({
       runtime,
       code: next.page.code,
-      images: await imageSources(next.page),
+      images: sources,
       theme: host.theme(),
       errorTitle: t("Page failed to load."),
       surface: host.surface(),
       lang: desktopLocale(),
       // Values not saved yet are the reader's latest, over the server's older copy.
-      state: { ...next.page.readerState, ...unsaved },
+      state,
       ask,
     });
     gestureKey = randomUUID();
@@ -189,7 +194,7 @@ export function createPageAppController(api: PageAppApi, host: PageAppHost) {
         document.replace("<head>", `<head>${gestureGuard(gestureKey)}`),
       ),
     };
-    known = { ...next.page.readerState, ...unsaved };
+    known = state;
     shown = key;
     show({
       frame: `${FRAME_ORIGIN}/${frame.id}`,
@@ -210,6 +215,7 @@ export function createPageAppController(api: PageAppApi, host: PageAppHost) {
     reading = read(force)
       .catch(fail)
       .finally(() => {
+        editsDuringRead = null;
         reading = null;
         const next = again;
         again = null;
@@ -235,8 +241,7 @@ export function createPageAppController(api: PageAppApi, host: PageAppHost) {
       if (stopped.signal.aborted) return;
       await abortableDelay(delay, stopped.signal);
       delay = Math.min(delay * 2, CHANGES_RETRY_MAX_MS);
-      // A signal may have been missed while the stream was down.
-      refresh();
+      // The opening signal catches up once the stream reconnects.
     }
   }
 
@@ -247,6 +252,7 @@ export function createPageAppController(api: PageAppApi, host: PageAppHost) {
   function saveState(values: PageState) {
     unsaved = { ...unsaved, ...values };
     known = { ...known, ...values };
+    if (editsDuringRead) Object.assign(editsDuringRead, values);
     saving ??= flushState().finally(() => {
       saving = null;
     });
@@ -255,7 +261,7 @@ export function createPageAppController(api: PageAppApi, host: PageAppHost) {
 
   async function flushState() {
     while (Object.keys(unsaved).length) {
-      const sending = unsaved;
+      sending = unsaved;
       unsaved = {};
       try {
         await retry(() => api.saveState(sending), {
@@ -271,6 +277,8 @@ export function createPageAppController(api: PageAppApi, host: PageAppHost) {
           unsaved = { ...sending, ...unsaved };
           return;
         }
+      } finally {
+        sending = {};
       }
     }
   }

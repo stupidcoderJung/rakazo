@@ -77,7 +77,7 @@ async function resumeSpace(context: AdminContext, spaceId: string): Promise<Admi
   const space = await findSpace(context, spaceId);
   const changed = await setSpacePaused(context.prisma, space.id, false);
   const audited = !changed || (await record("space.resumed", space));
-  await queueSteeringAfterResume(context.prisma, space.id);
+  await queueSteeringAfterResume(context.prisma, space.id, context.wakeRun);
   await createThreadEvents(context.prisma, context.realtime).publishSpaceChange?.(space.id, "runs");
   return {
     text: [

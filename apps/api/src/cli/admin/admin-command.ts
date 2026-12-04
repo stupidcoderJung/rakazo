@@ -6,6 +6,7 @@ export type AdminContext = AdminDbContext & {
   env: AppEnv;
   pool: Pool;
   realtime?: RealtimeFanout;
+  wakeRun: (runId: string) => Promise<void>;
   /** Gives a remote secret delete that fails a backup job on this queue, once a command builds one. */
   useJobs?: (jobs: JobPublisher) => void;
 };

@@ -1,5 +1,6 @@
 import type { PageAppView } from "@rakazo/contracts";
 import { pageAskAnswer } from "@rakazo/core";
+import { deferred } from "@rakazo/core/test-async";
 import { describe, expect, it, vi } from "vitest";
 import type { PageAppApi } from "../page-app-api.js";
 import { PageAppRequestError } from "../page-app-api.js";
@@ -14,18 +15,8 @@ const view = {
   page: { version: 1, code: "", images: {}, abilities: ["ask"], readerState: {} },
 } as unknown as PageAppView;
 
-/** Shows the page, then asks it one question that the server refuses with `status`. */
-async function askRefused(status: number) {
-  const api = {
-    view: async () => view,
-    runtime: async () => "",
-    ask: () => ({
-      [Symbol.asyncIterator]: () => ({
-        next: () => Promise.reject(new PageAppRequestError(status)),
-      }),
-    }),
-  } as unknown as PageAppApi;
-  const host = {
+function pageHost() {
+  return {
     name: "Deals",
     theme: () => "light" as const,
     surface: () => "#ffffff",
@@ -37,6 +28,20 @@ async function askRefused(status: number) {
     removed: vi.fn(),
     viewed: vi.fn(),
   } satisfies PageAppHost;
+}
+
+/** Shows the page, then asks it one question that the server refuses with `status`. */
+async function askRefused(status: number) {
+  const api = {
+    view: async () => view,
+    runtime: async () => "",
+    ask: () => ({
+      [Symbol.asyncIterator]: () => ({
+        next: () => Promise.reject(new PageAppRequestError(status)),
+      }),
+    }),
+  } as unknown as PageAppApi;
+  const host = pageHost();
   const controller = createPageAppController(api, host);
   controller.refresh();
   await vi.waitFor(() => expect(host.show).toHaveBeenCalled());
@@ -60,4 +65,33 @@ describe("a page app's question", () => {
     const { host } = await askRefused(401);
     expect(host.removed).toHaveBeenCalled();
   });
+});
+
+it("keeps the reader's pending edit when a new version opens during its save", async () => {
+  const held = deferred<void>();
+  const load = vi.fn(async () => view);
+  const host = pageHost();
+  const api = {
+    view: load,
+    runtime: async () => "",
+    saveState: () => held.promise,
+  } as unknown as PageAppApi;
+  const controller = createPageAppController(api, host);
+  controller.refresh();
+  await vi.waitFor(() => expect(host.show).toHaveBeenCalledTimes(1));
+  const shown = controller.screen() as { frame: string };
+  const saved = controller.message(
+    { type: "rakazo-page:state", values: { checked: true } },
+    shown.frame,
+  );
+  load.mockResolvedValue({
+    ...view,
+    page: { ...view.page, version: 2, readerState: { checked: false } },
+  });
+  controller.refresh();
+  await vi.waitFor(() => expect(host.show).toHaveBeenCalledTimes(2));
+  expect(controller.frameDocument(2)).toContain('"checked":true');
+  held.resolve();
+  await saved;
+  controller.stop();
 });
