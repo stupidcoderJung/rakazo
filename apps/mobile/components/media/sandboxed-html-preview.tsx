@@ -32,6 +32,7 @@ export function SandboxedHtmlPreview({
   scrollEnabled,
   onMessage,
   hostMessage,
+  onFailure,
   appShell = false,
 }: {
   html: string;
@@ -46,6 +47,8 @@ export function SandboxedHtmlPreview({
   /** A message the document posted; `answer` posts a reply back into the document. */
   onMessage?: (data: string, answer: (message: object) => void) => void;
   hostMessage?: object;
+  /** The document failed to load or its renderer exited. */
+  onFailure?: () => void;
 }) {
   const view = useRef<WebView<object>>(null);
   // JSON is a valid script literal for any message, so nothing in it can break out of the call.
@@ -72,6 +75,9 @@ export function SandboxedHtmlPreview({
         }
         onMessage={(event) => onMessage?.(event.nativeEvent.data, answer)}
         onLoadEnd={hostMessage ? () => answer(hostMessage) : undefined}
+        onError={onFailure}
+        onRenderProcessGone={onFailure}
+        onContentProcessDidTerminate={onFailure}
         javaScriptEnabled
         domStorageEnabled={false}
         allowFileAccess={false}

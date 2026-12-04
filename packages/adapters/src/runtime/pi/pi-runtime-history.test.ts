@@ -1,33 +1,39 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+type HistoryMessages = Array<Record<string, unknown>>;
+type PrepareNextTurn = (turn: {
+  context: { messages: HistoryMessages };
+}) => Promise<{ messages?: HistoryMessages } | undefined>;
+
 const captured = vi.hoisted(() => ({
   initialMessages: [] as Array<Record<string, unknown>>,
   prompt: undefined as string | undefined,
-  options: undefined as
-    | {
-        prepareNextTurnWithContext?: () => Promise<
-          { messages?: Array<Record<string, unknown>> } | undefined
-        >;
-      }
-    | undefined,
+  prepareDuringPrompt: 0,
+  steered: [] as HistoryMessages,
 }));
 
 vi.mock("@earendil-works/pi-agent-core", () => ({
   Agent: class {
     state = { errorMessage: undefined, messages: [] };
+    readonly prepareNextTurn?: PrepareNextTurn;
+
     constructor(options: {
-      initialState: { messages: Array<Record<string, unknown>> };
-      prepareNextTurnWithContext?: () => Promise<
-        { messages?: Array<Record<string, unknown>> } | undefined
-      >;
+      initialState: { messages: HistoryMessages };
+      prepareNextTurnWithContext?: PrepareNextTurn;
     }) {
       captured.initialMessages = options.initialState.messages;
-      captured.options = options;
+      this.prepareNextTurn = options.prepareNextTurnWithContext;
     }
     subscribe() {}
     async prompt(input: string) {
       captured.prompt = input;
+      for (let turn = 0; turn < captured.prepareDuringPrompt; turn++) {
+        const update = await this.prepareNextTurn?.({
+          context: { messages: [...captured.initialMessages, ...captured.steered] },
+        });
+        captured.steered.push(...(update?.messages ?? []));
+      }
     }
     async waitForIdle() {}
     abort() {}
@@ -54,6 +60,7 @@ vi.mock("./models/pi-openai-compatible-provider.js", () => ({
 }));
 
 import { keptToolResult } from "../../runs/turn/tool-step-calls.js";
+import { toolResultRecoveryNotice } from "../context/tool-result-recovery.prompt.js";
 import { PiAgentRuntime } from "./pi-runtime.js";
 import { isHistoryReply, toHistory } from "./pi-runtime-history.js";
 
@@ -96,7 +103,8 @@ describe("Pi history replay", () => {
   beforeEach(() => {
     captured.initialMessages = [];
     captured.prompt = undefined;
-    captured.options = undefined;
+    captured.prepareDuringPrompt = 0;
+    captured.steered = [];
   });
 
   it("replays a direct chat as alternating user and assistant turns without a prefix", async () => {
@@ -318,14 +326,12 @@ describe("Pi history replay", () => {
       [{ id: "c3", messageId: "s3", text: "From a peer.", origin: "member" as const }],
     ];
     const claimSteering = async () => claims.shift() ?? [];
+    captured.prepareDuringPrompt = 2;
     await replay({ promptSpeaker: "User", prompt: "Check A.", claimSteering });
     expect(captured.prompt).toBe(
       "[User]: Check A.\n\nAdditional user context:\n[User]: Also check B.\nA message arrived from another member of this chat while you were working:\n\n(User): Skip it.",
     );
-    const steered = [
-      ...((await captured.options!.prepareNextTurnWithContext!())?.messages ?? []),
-      ...((await captured.options!.prepareNextTurnWithContext!())?.messages ?? []),
-    ];
+    const steered = captured.steered;
     expect(steered.map((message) => message.content)).toEqual([
       expect.stringContaining("[User]: And C."),
       expect.stringContaining("A message arrived from another member of this chat"),
@@ -338,12 +344,13 @@ describe("Pi history replay", () => {
       [{ id: "c1", messageId: "s1", text: "Also check B.", origin: "user" as const }],
       [{ id: "c2", messageId: "s2", text: "And C.", origin: "user" as const }],
     ];
+    captured.prepareDuringPrompt = 1;
     await replay({
       prompt: "Check A.",
       claimSteering: async () => claims.shift() ?? [],
     });
     expect(captured.prompt).toBe("Check A.\n\nAdditional user context:\nAlso check B.");
-    const steered = (await captured.options!.prepareNextTurnWithContext!())?.messages ?? [];
+    const steered = captured.steered;
     expect(String(steered[0]!.content)).toContain("And C.");
     expect(String(steered[0]!.content)).not.toContain("[User]");
   });
@@ -426,6 +433,24 @@ describe("replaying an earlier reply's tool steps", () => {
       expect(message).toMatchObject({ rakazoHistory: true, rakazoMessageId: "m2" });
       expect(isHistoryReply(message)).toBe(true);
     }
+  });
+
+  it("saves the connector preview for replay with its recovery reference expired", () => {
+    const saved = keptToolResult(
+      {
+        name: "get_comments",
+        executionId: "call-1",
+        durationMs: 1,
+        result: {
+          content: [
+            { type: "text", text: `${toolResultRecoveryNotice("fixture-id")}\nComment preview` },
+          ],
+        },
+      },
+      [],
+    );
+    expect(saved).toContain("now unavailable.]\nComment preview");
+    expect(saved).not.toContain("fixture-id");
   });
 
   it("replays a long kept result as it was saved, with how much was left out", () => {
