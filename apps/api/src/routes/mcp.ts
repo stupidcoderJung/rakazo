@@ -35,6 +35,7 @@ import {
   resolveMcpApprovalCards,
   revertConnectedMcpApprovals,
 } from "../integrations/mcp-approval.js";
+import { saveMemberMcpAssignments } from "../integrations/mcp-assignment-write.js";
 import { buildMcpUpdateMaterial, legacyMcpArgs } from "../integrations/mcp-material.js";
 import {
   assertMcpOAuthTemplates,
@@ -94,11 +95,10 @@ export function mcpRoutes(ctx: RouterContext) {
         ]);
         if (!bot || !server) throw new IsolationError();
         const owner = { botId: bot.id, serverId: server.id, userId: actor.userId };
-        const assignment = await tx.botMcpServer.upsert({
-          where: { botId_serverId_userId: owner },
-          create: { ...owner, spaceId: actor.spaceId },
-          update: {},
-        });
+        const [assignment] = await saveMemberMcpAssignments(tx, [
+          { ...owner, spaceId: actor.spaceId },
+        ]);
+        if (!assignment) throw new IsolationError();
         const runId =
           input.threadId && decision.resolved
             ? await queueMcpConnectedRun(tx, actor, {
@@ -141,10 +141,10 @@ export function mcpRoutes(ctx: RouterContext) {
     // A bot named in the choice is never removed, even one restored since the read above.
     const removed = previous.map((row) => row.botId).filter((botId) => !requested.includes(botId));
     await tx.botMcpServer.deleteMany({ where: { ...owner, serverId, botId: { in: removed } } });
-    await tx.botMcpServer.createMany({
-      data: chosen.map((botId) => ({ ...owner, botId, serverId })),
-      skipDuplicates: true,
-    });
+    await saveMemberMcpAssignments(
+      tx,
+      chosen.map((botId) => ({ ...owner, botId, serverId })),
+    );
     return (
       await Promise.all(
         removed.map((botId) =>
@@ -807,8 +807,9 @@ export function mcpRoutes(ctx: RouterContext) {
               },
             });
             if (input.assignments.length)
-              await tx.botMcpServer.createMany({
-                data: input.assignments.map((assignment) => ({
+              await saveMemberMcpAssignments(
+                tx,
+                input.assignments.map((assignment) => ({
                   spaceId: context.actor.spaceId,
                   userId: context.actor.userId,
                   botId: bot.id,
@@ -816,7 +817,7 @@ export function mcpRoutes(ctx: RouterContext) {
                   allowAllTools: assignment.allowAllTools,
                   allowedTools: assignment.allowedTools as Prisma.InputJsonValue,
                 })),
-              });
+              );
             const seqs = (
               await Promise.all(
                 removed.map((serverId) =>

@@ -8,6 +8,7 @@ import {
 import type { Actor, ConnectionCatalogItem } from "@rakazo/contracts";
 import { availableInSpace, lockOwner, runAsSystemInTransaction } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { saveMemberMcpAssignments } from "./integrations/mcp-assignment-write.js";
 import type { RouterContext } from "./routes/context.js";
 import { computerContext } from "./routes/shared.js";
 
@@ -128,11 +129,8 @@ export async function connectDeploymentApp(
           });
         }
         if (bot)
-          await tx.botMcpServer.upsert({
-            where: {
-              botId_serverId_userId: { botId: bot.id, serverId: server.id, userId: actor.userId },
-            },
-            create: {
+          await saveMemberMcpAssignments(tx, [
+            {
               spaceId: actor.spaceId,
               userId: actor.userId,
               botId: bot.id,
@@ -140,8 +138,7 @@ export async function connectDeploymentApp(
               allowAllTools: true,
               allowedTools: [],
             },
-            update: {},
-          });
+          ]);
         return server;
       }),
     );
