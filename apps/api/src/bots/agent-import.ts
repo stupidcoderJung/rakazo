@@ -1,4 +1,7 @@
-import { createHash } from "node:crypto";
+import { requestDigest } from "./agent-import-digest.js";
+
+export { requestDigest } from "./agent-import-digest.js";
+
 import { ORPCError } from "@orpc/server";
 import type { SecretStore } from "@rakazo/adapter-kit";
 import type { AgentImportSettings, ImportedMcpServer } from "@rakazo/adapters";
@@ -936,26 +939,6 @@ export async function agentImportSetupState(
       input.routineIds.map((id) => [id, routines.some((row) => row.id === id && row.active)]),
     ),
   };
-}
-
-/** Every list in a create request is a set, so keys and lists are sorted before hashing. */
-export function requestDigest(request: unknown): string {
-  const canonical = (value: unknown): unknown =>
-    Array.isArray(value)
-      ? value
-          .map((item) => JSON.stringify(canonical(item)))
-          .sort()
-          .map((item) => JSON.parse(item) as unknown)
-      : value && typeof value === "object"
-        ? Object.fromEntries(
-            Object.keys(value)
-              .sort()
-              .map((key) => [key, canonical((value as Record<string, unknown>)[key])]),
-          )
-        : value;
-  return createHash("sha256")
-    .update(JSON.stringify(canonical(request)))
-    .digest("hex");
 }
 
 /** The provider's own error text is never passed on: it can echo details of the request. */

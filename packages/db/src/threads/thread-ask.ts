@@ -20,7 +20,6 @@ import {
   callIdFromClientNonce,
   instructionUpdateDiff,
   isApprovalAskBlock,
-  isConversationalRun,
   isSecretAskBlock,
   messageReaction,
   resolveAskChoice,
@@ -52,6 +51,7 @@ import {
   retireIntroTurnCheckpoint,
 } from "../runs/run-turn-checkpoint.js";
 import { publishSpaceChange } from "../spaces/space-changes.js";
+import { choiceAskCheckpoint, resumeChoiceLabel, resumePrompt } from "./ask-resume.js";
 import { notifyCommittedEvent, notifyRealtime } from "./event-stream.js";
 import type { FinalizeRunResult } from "./events.js";
 import { appendEventInTransaction, transientRunEventsWhere } from "./events.js";
@@ -92,50 +92,6 @@ export interface PauseRunForInput {
   offeredActions?: Array<{ id: string; label: string }>;
   /** Commits with the pause, as a job that must exist once the run waits. */
   onPaused?: (tx: Prisma.TransactionClient) => Promise<void>;
-}
-
-const CHOICE_ASK_CHECKPOINT_KIND = "choice_ask_v1";
-
-function choiceAskCheckpoint(actions: Array<{ id: string; label: string }>): string {
-  return JSON.stringify({ kind: CHOICE_ASK_CHECKPOINT_KIND, actions });
-}
-
-function resumeChoiceLabel(
-  selected: { id: string; label: string },
-  checkpoint: string | null | undefined,
-): string {
-  if (!checkpoint) return selected.label;
-  try {
-    const parsed = JSON.parse(checkpoint) as {
-      kind?: string;
-      actions?: Array<{ id?: unknown; label?: unknown }>;
-    };
-    if (parsed.kind !== CHOICE_ASK_CHECKPOINT_KIND || !Array.isArray(parsed.actions)) {
-      return selected.label;
-    }
-    const offered = parsed.actions.find((action) => action.id === selected.id);
-    return typeof offered?.label === "string" && offered.label.length > 0
-      ? offered.label
-      : selected.label;
-  } catch {
-    return selected.label;
-  }
-}
-
-/**
- * A conversational run's request and earlier answers stay in thread history, so its resumed
- * attempt gets just the answer. A background run's prompt never reaches the thread, so it keeps
- * its instructions and every earlier answer; otherwise the resumed attempt forgets them.
- */
-function resumePrompt(
-  run: { trigger: string; task?: { prompt: string } | null },
-  question: string,
-  answer: string,
-): string {
-  if (isConversationalRun(run.trigger)) return answer;
-  return [run.task?.prompt.trim(), `${question.trim()}\nAnswer: ${answer}`]
-    .filter(Boolean)
-    .join("\n\n");
 }
 
 export interface AnswerRunInput {

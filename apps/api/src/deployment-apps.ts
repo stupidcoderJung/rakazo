@@ -129,7 +129,9 @@ export async function connectDeploymentApp(
         }
         if (bot)
           await tx.botMcpServer.upsert({
-            where: { botId_serverId: { botId: bot.id, serverId: server.id } },
+            where: {
+              botId_serverId_userId: { botId: bot.id, serverId: server.id, userId: actor.userId },
+            },
             create: {
               spaceId: actor.spaceId,
               userId: actor.userId,

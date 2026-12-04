@@ -120,6 +120,7 @@ describe("deployment apps", () => {
     const { serverId } = await connectDeploymentApp(ctx, actor, "drive", "bot-a");
     expect(prisma.botMcpServer.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
+        where: { botId_serverId_userId: { botId: "bot-a", serverId, userId: actor.userId } },
         create: expect.objectContaining({
           serverId,
           botId: "bot-a",

@@ -146,7 +146,7 @@ export function mountPageAppRoutes(
       );
       if (!body.success) return c.json({ error: "Invalid values" }, 400, PAGE_APP_HEADERS);
       return c.json(
-        await savePageReaderState(deps.prisma, access.actor, access.pageId, body.data.values),
+        await savePageReaderState(deps, access.actor, access.pageId, body.data.values),
         200,
         PAGE_APP_HEADERS,
       );
