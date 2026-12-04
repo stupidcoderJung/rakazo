@@ -69,6 +69,7 @@ import {
   isInRunCheckpointPrompt,
   shouldCreateInRunCheckpoint,
 } from "./in-run-checkpoint.js";
+import { withModelServerCheck } from "./models/pi-model-server-check.js";
 import { estimatePiImageTokens } from "./pi-image-context.js";
 import {
   ANSWERED_ON_RESUME,
@@ -367,6 +368,8 @@ export class PiAgentRuntime implements AgentRuntime {
               mode === "computer" && computer ? computer.model : model,
             )
           : undefined;
+        if (restored?.foundConnectorTools)
+          host.foundConnectorTools = new Map(restored.foundConnectorTools);
         const history =
           restored?.messages ??
           toHistory(
@@ -1036,6 +1039,7 @@ export class PiAgentRuntime implements AgentRuntime {
             modelId: activeStreamTarget.model.id,
             systemPrompt,
             representedHistoryIds,
+            foundConnectorTools: host.foundConnectorTools,
           });
         host.captureCheckpoint = async (toolCallId, executionId) => {
           if (!request.onCheckpoint) return;
@@ -1523,6 +1527,9 @@ export class PiAgentRuntime implements AgentRuntime {
           (!host.pausePending || signal.aborted)
         ) {
           let message = sanitizeProviderError(activeStreamTarget.model.provider, error);
+          const failedAfterAccepting =
+            terminalMessage?.role === "assistant" &&
+            providerFailures.get(terminalMessage.content) === true;
           if (
             !signal.aborted &&
             terminalMessage?.role === "assistant" &&
@@ -1539,13 +1546,13 @@ export class PiAgentRuntime implements AgentRuntime {
             message = modelFallbackFailure(fallbackState.primaryFailure, [
               ...fallbackState.backupOutcomes.values(),
             ]);
+          } else if (!failedAfterAccepting) {
+            message = await withModelServerCheck(message, activeStreamTarget.config, signal);
           }
           const failure = modelFailure(error, message, {
             provider: activeStreamTarget.config.provider,
             primaryProvider: fallbackState.request.model.provider,
-            failedAfterAccepting:
-              terminalMessage?.role === "assistant" &&
-              providerFailures.get(terminalMessage.content) === true,
+            failedAfterAccepting,
           });
           // Only a rejection nothing explains needs its request's shape to be reproduced.
           throw failure.constructor === Error

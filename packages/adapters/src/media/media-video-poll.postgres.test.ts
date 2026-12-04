@@ -12,6 +12,7 @@ import { MediaGenerationError } from "@rakazo/adapter-kit";
 import type { PrismaClient } from "@rakazo/db";
 import {
   asSystem,
+  chargeMedia,
   clearThread,
   createDb,
   runAsSystem,
@@ -268,9 +269,13 @@ describePostgres("background video delivery (PostgreSQL)", () => {
     const a = await setup();
     const organizationId = a.user.id;
     const b = await setup(organizationId);
-    const quote: NonNullable<Parameters<typeof generateMediaFromTool>[0]["price"]> = (_, tx) =>
+    const quote: NonNullable<Parameters<typeof generateMediaFromTool>[0]["price"]> = (
+      _,
+      held,
+      tx,
+    ) =>
       runAsSystemInTransaction(tx, "test organization's last generation", async () =>
-        (await queuedMediaMicros(tx, organizationId)) > 0
+        (await queuedMediaMicros(tx, organizationId, held)) > (held ? 1 : 0)
           ? { error: "Allowance exhausted." }
           : { charge: { organizationId, micros: 1 } },
       );
@@ -362,7 +367,11 @@ describePostgres("background video delivery (PostgreSQL)", () => {
 
   it("reports a video failed once the connection that made it is gone", async () => {
     const h = await setup();
-    const jobId = await h.submit("completed", { kind: "connection", connectionId: randomUUID() });
+    const jobId = await h.submit("completed", {
+      kind: "connection",
+      connectionId: randomUUID(),
+      model: "m",
+    });
     h.media.remote = "completed";
     await h.poll(jobId);
     expect(h.media.polls).toBe(0);
@@ -480,6 +489,67 @@ describePostgres("background video delivery (PostgreSQL)", () => {
     expect((await h.job(image.id)).status).toBe("media_polling");
     expect(await h.messages()).toHaveLength(0);
     expect(await h.wakes()).toHaveLength(0);
+  });
+
+  it("holds an image's price on the balance until it is charged", async () => {
+    const h = await setup();
+    const image = await runAsSystem("test fixture", () =>
+      prisma.externalEffect.create({
+        data: {
+          spaceId: h.user.id,
+          runId: h.user.run.id,
+          kind: "media_generation_job",
+          idempotencyKey: `media:${h.user.run.id}:0`,
+          status: "media_submitting",
+          request: {
+            tool: "generate_image",
+            prompt: "a lighthouse",
+            executionId: "image",
+            charge: { organizationId: h.user.id, micros: 40_000 },
+          },
+          result: { provider: h.media.id },
+        },
+      }),
+    );
+    expect(await queuedMediaMicros(prisma, h.user.id)).toBe(40_000);
+    await prisma.$transaction((tx) =>
+      chargeMedia(tx, {
+        organizationId: h.user.id,
+        source: `media:${image.id}`,
+        kind: "image",
+        amountMicros: 40_000,
+      }),
+    );
+    expect(await queuedMediaMicros(prisma, h.user.id)).toBe(0);
+  });
+
+  it("counts only the image holds made before the one being checked", async () => {
+    const h = await setup();
+    const hold = (slot: number, createdAt: Date) =>
+      runAsSystem("test fixture", () =>
+        prisma.externalEffect.create({
+          data: {
+            spaceId: h.user.id,
+            runId: h.user.run.id,
+            kind: "media_generation_job",
+            idempotencyKey: `media:${h.user.run.id}:image:${slot}`,
+            status: "media_submitting",
+            createdAt,
+            request: {
+              tool: "generate_image",
+              prompt: "a lighthouse",
+              executionId: `image-${slot}`,
+              charge: { organizationId: h.user.id, micros: 40_000 },
+            },
+            result: { provider: h.media.id },
+          },
+        }),
+      );
+    const now = Date.now();
+    await hold(0, new Date(now - 2_000));
+    const middle = await hold(1, new Date(now - 1_000));
+    await hold(2, new Date(now));
+    expect(await queuedMediaMicros(prisma, h.user.id, middle)).toBe(80_000);
   });
 
   it("still delivers when the turn that asked was stopped or closed", async () => {

@@ -8,7 +8,7 @@ import { currentDbContext } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { reactToThreadMessage } from "./thread-reactions.js";
 import { threadSnapshot } from "./thread-snapshot.js";
-import { stopThreadRuns } from "./thread-stop.js";
+import { cancelThreadRuns, stopThreadRuns } from "./thread-stop.js";
 import type { ThreadTarget } from "./thread-target.js";
 import {
   cancelSupersededQueuedRuns,
@@ -1765,7 +1765,11 @@ describe("sendThreadMessage", () => {
         bot: { computer: null },
       } as ThreadTarget;
       const enqueue = vi.fn().mockResolvedValue(undefined);
-      const analytics = { capture: vi.fn(), flush: async () => undefined };
+      const analytics = {
+        capture: vi.fn(),
+        setPersonProperties: vi.fn(),
+        flush: async () => undefined,
+      };
 
       await expect(
         sendThreadMessage(
@@ -2079,7 +2083,11 @@ describe("sendThreadMessage", () => {
       threadId: "thread-1",
       bot: { computer: null },
     } as ThreadTarget;
-    const analytics = { capture: vi.fn(), flush: async () => undefined };
+    const analytics = {
+      capture: vi.fn(),
+      setPersonProperties: vi.fn(),
+      flush: async () => undefined,
+    };
 
     await expect(
       sendThreadMessage(
@@ -2570,7 +2578,7 @@ describe("sendThreadMessage", () => {
             runId: null,
             createdAt: new Date(),
           }),
-          findMany: vi.fn(),
+          findMany: vi.fn().mockResolvedValue([]),
           findFirst: vi.fn(),
           update: vi.fn(),
         },
@@ -4715,6 +4723,36 @@ describe("sendThreadMessage", () => {
 });
 
 describe("stopThreadRuns", () => {
+  it("scopes a routine Stop to the selected run and keeps chat steering", async () => {
+    const findMany = vi.fn().mockResolvedValue([]);
+    const deleteMany = vi.fn();
+    const tx = {
+      $queryRaw: vi.fn(),
+      run: { findMany },
+      steeringMessage: { deleteMany },
+    } as unknown as Parameters<ReturnType<typeof cancelThreadRuns>>[0];
+
+    await cancelThreadRuns(
+      { spaceId: "space-1" },
+      { kind: "bot", botId: "bot-1", threadId: "thread-1" },
+      undefined,
+      { routineId: "routine-1", runId: "run-1" },
+    )(tx);
+
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          spaceId: "space-1",
+          threadId: "thread-1",
+          id: "run-1",
+          routineId: "routine-1",
+          status: { in: expect.arrayContaining(["running"]) },
+        },
+      }),
+    );
+    expect(deleteMany).not.toHaveBeenCalled();
+  });
+
   it("keeps each lease and prompts cancelled tasks in their owners’ scopes", async () => {
     const releaseScreen = vi.fn().mockResolvedValue(undefined);
     const execute = vi.fn(async function* () {

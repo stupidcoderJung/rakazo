@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJob } from "@rakazo/adapter-kit";
+import { APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
   asSystem,
@@ -67,6 +68,7 @@ describePostgres("queued turns share a chat one at a time (PostgreSQL)", () => {
     startedAt?: Date;
     createdAt?: Date;
     routineId?: string;
+    clientNonce?: string;
   }) {
     const userId = data.userId ?? identity.userId;
     const task = await system.task.create({
@@ -84,6 +86,7 @@ describePostgres("queued turns share a chat one at a time (PostgreSQL)", () => {
         startedAt: data.startedAt,
         createdAt: data.createdAt,
         routineId: data.routineId,
+        clientNonce: data.clientNonce,
         leaseOwner: data.status === "running" ? "worker" : null,
         leaseFence: data.status === "running" ? 1 : 0,
       },
@@ -167,7 +170,40 @@ describePostgres("queued turns share a chat one at a time (PostgreSQL)", () => {
     }
   });
 
-  it.each(["routine", "bot_message"])(
+  it("answers a person's waiting message before another bot's message queued for the chat", async () => {
+    const reply = await createRun({ trigger: "bot_message", status: "queued" });
+    const { id: messageId } = await createThreadMessage(system, {
+      threadId: identity.threadId,
+      role: "user",
+      blocks: [{ kind: "text", text: "Who manages the coding threads?" }],
+      botId: identity.botId,
+    });
+    await system.steeringMessage.create({
+      data: { messageId, botId: identity.botId, userId: identity.userId },
+    });
+    try {
+      const followUpId = await system.$transaction((tx) =>
+        createPendingSteeringRun(tx, {
+          spaceId: identity.spaceId,
+          threadId: identity.threadId,
+          botId: identity.botId,
+        }),
+      );
+      expect(followUpId).not.toBeNull();
+      const followUp = await system.run.findUniqueOrThrow({
+        where: { id: followUpId! },
+        include: { routine: { select: { name: true, inChat: true } } },
+      });
+
+      expect(await claimRun(deps, reply, "worker-2")).toBeUndefined();
+      expect(await claimRun(deps, followUp, "worker-2")).toBeDefined();
+    } finally {
+      await system.steeringMessage.deleteMany({ where: { messageId } });
+      await system.message.deleteMany({ where: { id: messageId } });
+    }
+  });
+
+  it.each(["routine", "bot_message", "follow_up"])(
     "waits for the chat's working run, then starts a %s run when that run lets go",
     async (trigger) => {
       const working = await createRun({
@@ -175,7 +211,12 @@ describePostgres("queued turns share a chat one at a time (PostgreSQL)", () => {
         status: "running",
         startedAt: new Date(),
       });
-      const waiting = await createRun({ trigger, status: "queued" });
+      const waiting = await createRun({
+        trigger,
+        status: "queued",
+        clientNonce:
+          trigger === "follow_up" ? `${APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX}card` : undefined,
+      });
 
       expect(await claimRun(deps, waiting, "worker-2")).toBeUndefined();
       await holdRunForChat(deps, waiting);
@@ -198,6 +239,33 @@ describePostgres("queued turns share a chat one at a time (PostgreSQL)", () => {
       expect(await claimRun(deps, waiting, "worker-2")).toBeDefined();
     },
   );
+
+  it("wakes a due app follow-up when the chat frees before its wait is recorded", async () => {
+    const working = await createRun({
+      trigger: "user",
+      status: "running",
+      startedAt: new Date(),
+    });
+    const waiting = await createRun({
+      trigger: "follow_up",
+      status: "queued",
+      clientNonce: `${APP_CONNECTION_FOLLOW_UP_NONCE_PREFIX}due-card`,
+    });
+    await system.run.update({
+      where: { id: waiting.id },
+      data: { wakeAt: new Date(Date.now() - 1_000) },
+    });
+    expect(await claimRun(deps, waiting, "worker-2")).toBeUndefined();
+
+    await system.run.update({ where: { id: working.id }, data: { status: "completed" } });
+    await startRunsWaitingOnChat(deps, working);
+    await holdRunForChat(deps, waiting);
+
+    expect(jobs.map((job) => [job.payload, job.availableAt])).toEqual([
+      [expect.objectContaining({ runId: waiting.id }), undefined],
+    ]);
+    expect(await claimRun(deps, waiting, "worker-2")).toBeDefined();
+  });
 
   it("starts replies from other bots that arrived during a run one at a time, in arrival order", async () => {
     const working = await createRun({

@@ -24,6 +24,7 @@ function setup(
   // The task the send names: in a shared Space, another member's run can hold the chat.
   sentTaskId = "task-sent",
   messageRun: { id: string; userId: string; taskId: string } | null = null,
+  pausedSpaces: string[] = [],
 ) {
   const listedFor: string[] = [];
   const sentAs: Array<{ actor: Actor; botId: string }> = [];
@@ -59,6 +60,11 @@ function setup(
   const prisma = {
     $queryRaw: async () => [],
     $transaction: async (work: (tx: unknown) => unknown) => work(prisma),
+    space: {
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => ({
+        pausedAt: pausedSpaces.includes(where.id) ? at : null,
+      })),
+    },
     taskCallback: {
       findUnique: vi.fn(
         async ({ where }: { where: { taskId: string } }) => callbacks.get(where.taskId) ?? null,
@@ -76,7 +82,10 @@ function setup(
     },
     spaceMember: {
       findMany: vi.fn(async () =>
-        MEMBER_OF.map((spaceId) => ({ spaceId, space: { name: spaceId } })),
+        MEMBER_OF.map((spaceId) => ({
+          spaceId,
+          space: { name: spaceId, pausedAt: pausedSpaces.includes(spaceId) ? at : null },
+        })),
       ),
       findFirst: vi.fn(async ({ where }: { where: { spaceId: string } }) =>
         MEMBER_OF.includes(where.spaceId) ? { spaceId: where.spaceId } : null,
@@ -93,6 +102,25 @@ function setup(
     message: {
       findMany: vi.fn(async () => []),
       findFirst: vi.fn(async () => (messageRun ? { runId: messageRun.id } : { runId: null })),
+    },
+    bot: {
+      count: vi.fn(
+        async ({
+          where,
+        }: {
+          where: {
+            OR: [{ id: string }, { name: { equals: string } }];
+            spaceId: { in: string[] };
+          };
+        }) => {
+          const [{ id }, { name }] = where.OR;
+          return where.spaceId.in.filter((spaceId) =>
+            BOTS[spaceId]?.some(
+              (bot) => bot.id === id || bot.name.toLowerCase() === name.equals.toLowerCase(),
+            ),
+          ).length;
+        },
+      ),
     },
     run: {
       findFirst: vi.fn(async ({ where }: { where: { id: string; userId: string } }) =>
@@ -204,6 +232,28 @@ describe("bot access", () => {
       });
     expect(sentAs).toEqual([]);
   });
+
+  it("leaves a paused Space's bots out of the list", async () => {
+    const { access, caller, listedFor } = setup(undefined, undefined, null, ["space-team"]);
+    const bots = await access.listBots(caller);
+    expect(bots.map((bot) => bot.id)).toEqual(["bot-a", "bot-b"]);
+    expect(listedFor).toEqual(["space-mine"]);
+  });
+
+  it.each([
+    { bot: "bot-c", paused: ["space-team"] },
+    { bot: "Twin", paused: MEMBER_OF },
+  ])(
+    "refuses a task for a paused Space's bot named $bot with the paused error",
+    async ({ bot, paused }) => {
+      const { access, caller, sentAs } = setup(undefined, undefined, null, paused);
+      await expect(access.createTask(caller, { bot, text: "hi" })).rejects.toMatchObject({
+        code: "SPACE_PAUSED",
+        message: "This space is paused",
+      });
+      expect(sentAs).toEqual([]);
+    },
+  );
 
   it("reports a follow-up's new task to the address the first one used", async () => {
     const { access, caller, callbacks, enqueueIn } = setup(undefined, "task-next");

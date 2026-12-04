@@ -23,7 +23,7 @@ function fixture() {
         where.id === "bot-a" && where.spaceId === actor.spaceId ? { id: "bot-a" } : null,
       ),
     },
-    botMcpServer: { upsert: vi.fn(async () => ({})) },
+    botMcpServer: { createManyAndReturn: vi.fn(async ({ data }) => data) },
     mcpServer: {
       findMany: vi.fn(async ({ where }) => rows.filter((row) => row.userId === where.userId)),
       findFirst: vi.fn(async ({ where }) =>
@@ -118,14 +118,17 @@ describe("deployment apps", () => {
     });
     expect(put).not.toHaveBeenCalled();
     const { serverId } = await connectDeploymentApp(ctx, actor, "drive", "bot-a");
-    expect(prisma.botMcpServer.upsert).toHaveBeenCalledWith(
+    expect(prisma.botMcpServer.createManyAndReturn).toHaveBeenCalledWith(
       expect.objectContaining({
-        create: expect.objectContaining({
-          serverId,
-          botId: "bot-a",
-          spaceId: actor.spaceId,
-          userId: actor.userId,
-        }),
+        data: [
+          expect.objectContaining({
+            serverId,
+            botId: "bot-a",
+            spaceId: actor.spaceId,
+            userId: actor.userId,
+          }),
+        ],
+        skipDuplicates: true,
       }),
     );
     await connectDeploymentApp(ctx, actor, "drive", "bot-a");

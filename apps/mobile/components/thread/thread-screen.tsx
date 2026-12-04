@@ -3,24 +3,25 @@ import { useLingui } from "@lingui/react/macro";
 import type { AgentSkillCatalogEntry } from "@rakazo/contracts";
 import {
   buildComposerMentionOptions,
-  channelMessageSender,
   chatUserBubbleColors,
   isRunWaitingOnUser,
   isRunWorking,
   liveActivityLine,
   liveMessageComposing,
+  messageAuthorName,
   newClientId,
   newestPageCards,
-  otherAuthor,
   displayName as safeDisplayName,
   workingRoutineName,
 } from "@rakazo/core";
 import { cronLabels } from "@rakazo/i18n/cron";
-import { useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
+import { bestEffort } from "@rakazo/logging/best-effort";
+import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { useCallback, useContext, useMemo, useRef, useState } from "react";
 import { I18nManager, Platform, View } from "react-native";
-import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { KeyboardAvoidingView, useKeyboardContext } from "react-native-keyboard-controller";
+import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLiveStream } from "../../lib/api/roster-signals";
 import { mobileTokens } from "../../lib/appearance/appearance";
@@ -48,7 +49,7 @@ import {
   threadHeaderFloats,
 } from "../../lib/thread/scroll/thread-edges";
 import { useThreadKeyboard } from "../../lib/thread/scroll/thread-keyboard";
-import { threadKeyboardAvoidance } from "../../lib/thread/scroll/thread-keyboard-offset";
+import { threadKeyboardVerticalOffset } from "../../lib/thread/scroll/thread-keyboard-offset";
 import { useThreadListScroll } from "../../lib/thread/scroll/thread-list-scroll";
 import {
   isOwnThreadMessage,
@@ -91,6 +92,7 @@ import { ThreadErrorNotice, ThreadFetchErrorNotice } from "./thread-error-notice
 import { useThreadHeader } from "./thread-header";
 import { LoadEarlierButton, ThreadWorkingFooter } from "./thread-list-controls";
 import { ThreadMessageList } from "./thread-message-list";
+import { useThreadPins } from "./thread-pins";
 import { useLatestRowActions, useThreadRows } from "./thread-rows";
 import { useThreadRunError } from "./thread-run-error";
 
@@ -157,6 +159,16 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
   // clear of it. A read-only chat has no composer.
   const [dockHeight, setDockHeight] = useState(0);
   const keyboard = useThreadKeyboard();
+  const avoidKeyboard = !rootAvoidsKeyboard && keyboard.avoiding;
+  const isAndroid = Platform.OS === "android";
+  const {
+    reanimated: { height: keyboardHeight },
+  } = useKeyboardContext();
+  // The Android thread runs to the edge of the window in both layouts. Use the IME
+  // inset directly so a stale measurement of the header can't put the dock under it.
+  const androidKeyboardPadding = useAnimatedStyle(() => ({
+    paddingBottom: isAndroid && avoidKeyboard ? -keyboardHeight.value : 0,
+  }));
   const bottomInset = Math.max(dockHeight, readOnly ? contentBottomInset : 0);
   const activeBotId = useRef(botId);
   activeBotId.current = botId;
@@ -241,6 +253,7 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
         includeEveryone: inGroup,
         currentGroupId: groupId,
         groupMemberNames: groupMembers?.map((member) => member.name),
+        groupMemberBotIds: groupMembers?.map((member) => member.botId),
         bots: mentionBots.map((bot) => ({
           id: bot.id,
           name: bot.name,
@@ -336,20 +349,6 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
     ),
   });
 
-  useThreadHeader({
-    botId,
-    groupId,
-    inGroup,
-    readOnly,
-    displayName,
-    titleBot,
-    titleName,
-    groupMembers,
-    currentBotStatus,
-    composingBots,
-    onCleared: history.clear,
-  });
-
   useThreadFocus({
     botId,
     readOnly,
@@ -410,8 +409,7 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
     // The voice hook below owns bot switching; a send only switches after this render.
     openBotChat: (target, ring) => openBotChat(target, ring),
   });
-  const { replyTarget, setReplyTarget, replyQuote, setReplyQuote, quoteTarget, setQuoteTarget } =
-    composer;
+  const { replyTarget, replyToMessage, replyQuotes, quoteTarget, setQuoteTarget } = composer;
   // A reply tapped on one of this chat's pages, full screen, lands in the composer unsent.
   useFocusEffect(composer.receivePageReply);
   useIncomingShareImport({
@@ -456,12 +454,45 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
     useThreadRunError(snap?.run, { botId, groupId, userId, isCurrentTarget });
 
   // Event actions read the latest committed screen state without invalidating settled rows.
+  const jump = useCallback(
+    (id: string) => {
+      void bestEffort(
+        "jump to thread message",
+        applyMessageJump({
+          botId,
+          groupId,
+          messageId: reactionView.foldedInto.get(id) ?? id,
+        }),
+      );
+    },
+    [applyMessageJump, botId, groupId, reactionView.foldedInto],
+  );
+  const pins = useThreadPins({
+    target: groupId ? { groupId } : { botId },
+    enabled: Boolean(botId || groupId),
+    focused,
+    readOnly,
+    jump,
+  });
+
+  const headerOptions = useThreadHeader({
+    botId,
+    groupId,
+    inGroup,
+    readOnly,
+    displayName,
+    titleBot,
+    titleName,
+    groupMembers,
+    currentBotStatus,
+    composingBots,
+    onShowPins: pins.show,
+    onCleared: history.clear,
+  });
+
   const rowActions = useLatestRowActions({
     helperToggle: scroll.helperToggle,
-    reply: (message) => {
-      setReplyTarget(message);
-      setReplyQuote(null);
-    },
+    reply: replyToMessage,
     quote: setQuoteTarget,
     select: setSelectableText,
     startSelection: selection.start,
@@ -492,13 +523,8 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
             : {}),
         },
       }),
-    jump: (messageId) => {
-      void applyMessageJump({
-        botId,
-        groupId,
-        messageId: reactionView.foldedInto.get(messageId) ?? messageId,
-      }).catch(() => undefined);
-    },
+    jump,
+    setPin: pins.set,
     dismissChoice: transcript.dismissChoice,
     openPeerChat: (peer) => {
       if (!botId) return;
@@ -521,6 +547,7 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
     userId,
     transcript,
     rowActions,
+    pinnedIds: pins.ids,
     botId,
     groupId,
     inGroup,
@@ -605,21 +632,19 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
   );
 
   return (
-    <View style={{ flex: 1 }}>
+    <Animated.View style={[{ flex: 1 }, androidKeyboardPadding]}>
+      <Stack.Screen options={headerOptions} />
       <KeyboardAvoidingView
-        enabled={!rootAvoidsKeyboard && keyboard.avoiding}
+        enabled={!isAndroid && avoidKeyboard}
         // Padding always settles to zero. "height" stays shrunk when the keyboard hides without
         // move frames, such as when a pushed screen closes with its own keyboard up.
         behavior="padding"
-        {...threadKeyboardAvoidance({
+        keyboardVerticalOffset={threadKeyboardVerticalOffset({
           os: Platform.OS,
           floatingHeader: threadHeaderFloats(),
           nativeHeaderHeight,
         })}
-        style={{
-          flex: 1,
-          backgroundColor: tokens.background,
-        }}
+        style={{ flex: 1, backgroundColor: tokens.background }}
       >
         {/* The keyboard's padding shrinks this, so the floating composer rides above it. */}
         <View style={{ flex: 1 }}>
@@ -658,21 +683,20 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
             notice={<ThreadFetchErrorNotice error={error} showingSaved={showingSaved} />}
             onHeight={setDockHeight}
             replyTarget={replyTarget}
-            replyAuthor={
-              replyTarget?.role === "user"
-                ? (otherAuthor(replyTarget.author, userId)?.name ??
-                  channelMessageSender(replyTarget.blocks) ??
-                  t`You`)
-                : (botDisplayName(snap?.members, mentionBots, replyTarget?.botId) ??
-                  displayName ??
-                  t`Bot`)
+            authorOf={(message) =>
+              messageAuthorName(
+                message ?? {},
+                userId,
+                (replyBotId) =>
+                  botDisplayName(snap?.members, mentionBots, replyBotId) ?? displayName,
+                { you: t`You`, bot: t`Bot` },
+              )
             }
-            replyQuote={replyQuote}
+            replyQuotes={replyQuotes}
+            onRemoveQuote={composer.removeQuote}
+            onCommentQuote={composer.setQuoteComment}
             threadTarget={artifactTarget}
-            onDismissReply={() => {
-              setReplyTarget(null);
-              setReplyQuote(null);
-            }}
+            onDismissReply={() => replyToMessage(null)}
             attachmentNotice={attachments.attachmentNotice}
             attachments={attachments.activePendingAttachments}
             selectionBar={
@@ -699,7 +723,11 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
               onMentionRequested={onMentionRequested}
               composerPrompt={composerPrompt}
               replyTargetId={replyTarget?.id}
-              replyQuote={replyQuote}
+              replyQuotes={replyQuotes.map(({ message, text, comment }) => ({
+                messageId: message.id,
+                text,
+                ...(comment ? { comment } : {}),
+              }))}
               attachmentIds={attachments.activePendingAttachments.map(
                 (attachment) => attachment.id,
               )}
@@ -731,13 +759,12 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
             message={quoteTarget}
             onCancel={() => setQuoteTarget(null)}
             onQuote={(excerpt) => {
-              setReplyTarget(quoteTarget);
-              setReplyQuote(excerpt);
+              composer.addQuote(quoteTarget, excerpt);
               setQuoteTarget(null);
             }}
           />
         ) : null}
       </KeyboardAvoidingView>
-    </View>
+    </Animated.View>
   );
 }

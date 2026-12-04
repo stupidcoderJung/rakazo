@@ -9,6 +9,7 @@ import {
   pageStateRefresh,
   pageStateRequest,
 } from "@rakazo/core";
+import { unavailablePageReviewText } from "@rakazo/i18n/page-review";
 import { queryOptions } from "@tanstack/react-query";
 import { useLocalSearchParams } from "expo-router";
 import { useMemo, useRef, useState } from "react";
@@ -149,7 +150,7 @@ function Review({ pageId }: { pageId: string }) {
           <PageLoadFailure
             error={error}
             fallback={t`Could not load this page.`}
-            gone={t`This page isn't available`}
+            gone={review.isError ? unavailablePageReviewText() : t`This page isn't available`}
             onRetry={() => void (draftId ? draft : review).refetch()}
           />
         ) : (
