@@ -47,30 +47,40 @@ describe("readRemoteMcpDetails", () => {
     });
   });
 
-  it("reads the initialize response after other SSE events", async () => {
+  it("reads the initialize response after other SSE events without waiting for the stream to close", async () => {
+    const frames = [
+      'data: {"jsonrpc":"2.0","method":"notifications/message"}',
+      "",
+      'data: {"jsonrpc":"2.0","id":9,"result":{"serverInfo":{"name":"Wrong response"}}}',
+      "",
+      "event: message",
+      'data: {"jsonrpc":"2.0","id":1,',
+      'data: "result":{"serverInfo":{"name":"acme","title":"Acme Tasks","version":"1"}}}',
+      "",
+      "",
+    ].join("\r\n");
+    const bytes = new TextEncoder().encode(frames);
+    let cancelled = false;
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, 45));
+        controller.enqueue(bytes.subarray(45));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
     const details = await readRemoteMcpDetails("https://mcp.acme.com/mcp", {
       resolveHostname,
       fetch: sites({
         "POST https://mcp.acme.com/mcp": () =>
-          new Response(
-            [
-              'data: {"jsonrpc":"2.0","method":"notifications/message"}',
-              "",
-              'data: {"jsonrpc":"2.0","id":9,"result":{"serverInfo":{"name":"Wrong response"}}}',
-              "",
-              "event: message",
-              'data: {"jsonrpc":"2.0","id":1,',
-              'data: "result":{"serverInfo":{"name":"acme","title":"Acme Tasks","version":"1"}}}',
-              "",
-              "",
-            ].join("\r\n"),
-            { headers: { "content-type": "text/event-stream" } },
-          ),
+          new Response(stream, { headers: { "content-type": "text/event-stream" } }),
         "GET https://acme.com/": homepage,
       }),
     });
     expect(details.name).toBe("Acme Tasks");
     expect(details.description).toBe("Plan work with Acme.");
+    expect(cancelled).toBe(true);
   });
 
   it("refuses a URL that is not an MCP server", async () => {

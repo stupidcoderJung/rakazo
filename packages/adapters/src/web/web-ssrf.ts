@@ -7,7 +7,12 @@ import {
   isNonPublicAddress,
   normalizeHost,
 } from "@rakazo/contracts";
-import { parseRetryAfter, ResponseTooLargeError, readBoundedResponseBytes } from "@rakazo/core";
+import {
+  cancelResponseBody as cancelUnreadResponseBody,
+  parseRetryAfter,
+  ResponseTooLargeError,
+  readBoundedResponseBytes,
+} from "@rakazo/core";
 import type { Dispatcher } from "undici";
 import type { ResolvedAddress, ResolveHostname } from "../network/network-address.js";
 import { egressRefused } from "../network/network-address.js";
@@ -188,16 +193,35 @@ export interface SafeHttpResponse {
   truncated: boolean;
 }
 
-/**
- * One request with any method. A redirect is returned, never followed, so a body or payment
- * is only ever sent to the URL it was meant for.
- */
+type SafeHttpRequest = { method: string; headers?: Record<string, string>; body?: string };
+type SafeHttpOptions = Omit<SafeWebFetchOptions, "headers" | "maxRedirects" | "truncate">;
+
+/** One request with any method. Redirects are returned without following them. */
 export async function fetchSafeHttpRequest(
   url: string,
-  request: { method: string; headers?: Record<string, string>; body?: string },
-  options: Omit<SafeWebFetchOptions, "headers" | "maxRedirects" | "truncate"> = {},
+  request: SafeHttpRequest,
+  options: SafeHttpOptions = {},
 ): Promise<SafeHttpResponse> {
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  return withSafeHttpResponse(url, request, options, async (response, signal, validatedUrl) => {
+    const body = await readBodyPrefix(response, maxBytes + 1, signal);
+    return {
+      url: validatedUrl,
+      status: response.status,
+      headers: response.headers,
+      body: body.slice(0, maxBytes),
+      truncated: body.byteLength > maxBytes,
+    };
+  });
+}
+
+/** Consume a response under the same egress checks and deadline as a buffered request. */
+export async function withSafeHttpResponse<T>(
+  url: string,
+  request: SafeHttpRequest,
+  options: SafeHttpOptions,
+  read: (response: Response, signal: AbortSignal, validatedUrl: string) => Promise<T>,
+): Promise<T> {
   return withSafeEgress(options, async ({ baseFetch, resolve, dispatcher, signal }) => {
     const validated = await assertSafeWebUrl(url, resolve, signal, options.allowedPorts);
     const response = await withAbort(
@@ -211,14 +235,11 @@ export async function fetchSafeHttpRequest(
       } as RequestInit & { dispatcher: Dispatcher }),
       signal,
     );
-    const body = await readBodyPrefix(response, maxBytes + 1, signal);
-    return {
-      url: validated.href,
-      status: response.status,
-      headers: response.headers,
-      body: body.slice(0, maxBytes),
-      truncated: body.byteLength > maxBytes,
-    };
+    try {
+      return await read(response, signal, validated.href);
+    } finally {
+      cancelUnreadResponseBody(response);
+    }
   });
 }
 

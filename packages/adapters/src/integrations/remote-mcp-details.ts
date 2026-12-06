@@ -1,9 +1,9 @@
-import { isRecord } from "@rakazo/core";
+import { isRecord, readResponseWithin, withAbort } from "@rakazo/core";
 import { registrableDomain } from "@rakazo/core/egress";
 import { bestEffort } from "@rakazo/logging";
 import { createParser } from "eventsource-parser";
 import type { ResolveHostname } from "../network/network-address.js";
-import { fetchSafeHttpRequest, fetchSafeWebText } from "../web/web-ssrf.js";
+import { fetchSafeWebText, withSafeHttpResponse } from "../web/web-ssrf.js";
 
 export type RemoteMcpDetails = {
   name: string | null;
@@ -70,9 +70,9 @@ type ServerDetails = {
 
 async function readServer(
   endpoint: string,
-  options: Parameters<typeof fetchSafeHttpRequest>[2],
+  options: Parameters<typeof withSafeHttpResponse>[2],
 ): Promise<ServerDetails> {
-  const response = await fetchSafeHttpRequest(
+  const response = await withSafeHttpResponse(
     endpoint,
     {
       method: "POST",
@@ -91,12 +91,17 @@ async function readServer(
         },
       }),
     },
-    { ...options, maxBytes: JSON_MAX_BYTES },
+    options,
+    async (response, signal) => ({
+      status: response.status,
+      challenge: response.headers.get("www-authenticate"),
+      info: response.status === 200 ? await initializeServerInfo(response, signal) : undefined,
+    }),
   );
   if (response.status === 401) {
-    return readResourceMetadata(endpoint, response.headers.get("www-authenticate"), options);
+    return readResourceMetadata(endpoint, response.challenge, options);
   }
-  const info = response.status === 200 ? initializeServerInfo(response) : undefined;
+  const { info } = response;
   if (!info) throw new NotRemoteMcpServerError();
   const icon = Array.isArray(info.icons)
     ? info.icons.find((icon) => isRecord(icon) && httpsUrl(icon.src))
@@ -110,19 +115,38 @@ async function readServer(
   };
 }
 
-function initializeServerInfo(response: { headers: Headers; body: Uint8Array }) {
-  const body = new TextDecoder().decode(response.body);
-  if (!response.headers.get("content-type")?.includes("text/event-stream")) {
-    return initializeResult(body);
+async function initializeServerInfo(response: Response, signal: AbortSignal) {
+  if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+    const body = await readResponseWithin(response, {
+      maxBytes: JSON_MAX_BYTES,
+      tooLargeMessage: "MCP initialize response is too large",
+      signal,
+    });
+    return initializeResult(new TextDecoder().decode(body));
   }
+
   let info: ReturnType<typeof initializeResult>;
   const parser = createParser({
     onEvent: ({ data }) => {
       info ??= initializeResult(data);
     },
   });
-  parser.feed(body);
-  return info;
+  const decoder = new TextDecoder();
+  const reader = response.body.getReader();
+  let remaining = JSON_MAX_BYTES;
+  try {
+    while (!info && remaining > 0) {
+      const { done, value } = await withAbort(reader.read(), signal);
+      if (done) break;
+      const chunk = value.subarray(0, remaining);
+      parser.feed(decoder.decode(chunk, { stream: true }));
+      remaining -= chunk.byteLength;
+    }
+    return info;
+  } finally {
+    void bestEffort("close the MCP initialize stream", reader.cancel());
+    reader.releaseLock();
+  }
 }
 
 function initializeResult(json: string) {
@@ -145,7 +169,7 @@ function initializeResult(json: string) {
 async function readResourceMetadata(
   endpoint: string,
   challenge: string | null,
-  options: Parameters<typeof fetchSafeHttpRequest>[2],
+  options: Parameters<typeof withSafeHttpResponse>[2],
 ): Promise<ServerDetails> {
   const url = new URL(endpoint);
   const metadataUrl =
