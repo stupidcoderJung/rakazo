@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { emulatorMediaCodec } from "./media-codec.js";
 
+const CALL = "CA-emulator-1";
+
 describe("emulatorMediaCodec", () => {
   it("parses media stream messages", () => {
     const parse = (value: unknown) => emulatorMediaCodec.parse(JSON.stringify(value));
