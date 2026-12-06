@@ -1,0 +1,257 @@
+import { isRecord, readResponseWithin, withAbort } from "@rakazo/core";
+import { registrableDomain } from "@rakazo/core/egress";
+import { bestEffort } from "@rakazo/logging";
+import { createParser } from "eventsource-parser";
+import type { ResolveHostname } from "../network/network-address.js";
+import { fetchSafeWebText, withSafeHttpResponse } from "../web/web-ssrf.js";
+
+export type RemoteMcpDetails = {
+  name: string | null;
+  description: string | null;
+  website: string | null;
+  logo: string | null;
+};
+
+type Options = {
+  signal?: AbortSignal;
+  fetch?: typeof globalThis.fetch;
+  resolveHostname?: ResolveHostname;
+};
+
+const PAGE_MAX_BYTES = 256 * 1024;
+const JSON_MAX_BYTES = 64 * 1024;
+const TIMEOUT_MS = 4_000;
+const INITIALIZE_ID = 1;
+const MCP_NAME_SUFFIX = /\s+(?:remote\s+)?mcp(?:\s+server)?(?:\s*\([^)]*\))?$/i;
+
+/** The URL answered neither like an MCP server nor like one asking for sign-in. */
+export class NotRemoteMcpServerError extends Error {
+  constructor() {
+    super("This URL is not an MCP server");
+    this.name = "NotRemoteMcpServerError";
+  }
+}
+
+/**
+ * What a listing can say about a remote MCP server without signing in to it. A server that
+ * answers `initialize` names itself; one that wants OAuth first only names itself in its public
+ * resource metadata. The product's homepage, on the endpoint's registrable domain, fills the rest.
+ */
+export async function readRemoteMcpDetails(
+  endpoint: string,
+  options: Options = {},
+): Promise<RemoteMcpDetails> {
+  const fetchOptions = {
+    fetch: options.fetch,
+    resolveHostname: options.resolveHostname,
+    signal: options.signal,
+    timeoutMs: TIMEOUT_MS,
+  };
+  const [server, site] = await Promise.all([
+    readServer(endpoint, fetchOptions),
+    bestEffort("read MCP server's homepage", readSite(endpoint, fetchOptions)),
+  ]);
+  const name = server.title ?? server.name ?? site?.name ?? null;
+  return {
+    name: name?.replace(MCP_NAME_SUFFIX, "").trim() || name,
+    description: server.description ?? site?.description ?? null,
+    website: server.website ?? site?.website ?? null,
+    logo: server.logo ?? site?.logo ?? null,
+  };
+}
+
+type ServerDetails = {
+  title?: string;
+  name?: string;
+  description?: string;
+  website?: string;
+  logo?: string;
+};
+
+async function readServer(
+  endpoint: string,
+  options: Parameters<typeof withSafeHttpResponse>[2],
+): Promise<ServerDetails> {
+  const response = await withSafeHttpResponse(
+    endpoint,
+    {
+      method: "POST",
+      headers: {
+        accept: "application/json, text/event-stream",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: INITIALIZE_ID,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-06-18",
+          capabilities: {},
+          clientInfo: { name: "Rakazo", version: "1" },
+        },
+      }),
+    },
+    options,
+    async (response, signal) => ({
+      status: response.status,
+      challenge: response.headers.get("www-authenticate"),
+      info: response.status === 200 ? await initializeServerInfo(response, signal) : undefined,
+    }),
+  );
+  if (response.status === 401) {
+    return readResourceMetadata(endpoint, response.challenge, options);
+  }
+  const { info } = response;
+  if (!info) throw new NotRemoteMcpServerError();
+  const icon = Array.isArray(info.icons)
+    ? info.icons.find((icon) => isRecord(icon) && httpsUrl(icon.src))
+    : undefined;
+  return {
+    title: text(info.title),
+    name: text(info.name),
+    description: text(info.description),
+    website: httpsUrl(info.websiteUrl),
+    logo: isRecord(icon) ? httpsUrl(icon.src) : undefined,
+  };
+}
+
+async function initializeServerInfo(response: Response, signal: AbortSignal) {
+  if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+    const body = await readResponseWithin(response, {
+      maxBytes: JSON_MAX_BYTES,
+      tooLargeMessage: "MCP initialize response is too large",
+      signal,
+    });
+    return initializeResult(new TextDecoder().decode(body));
+  }
+
+  let info: ReturnType<typeof initializeResult>;
+  const parser = createParser({
+    onEvent: ({ data }) => {
+      info ??= initializeResult(data);
+    },
+  });
+  const decoder = new TextDecoder();
+  const reader = response.body.getReader();
+  let remaining = JSON_MAX_BYTES;
+  try {
+    while (!info && remaining > 0) {
+      const { done, value } = await withAbort(reader.read(), signal);
+      if (done) break;
+      const chunk = value.subarray(0, remaining);
+      parser.feed(decoder.decode(chunk, { stream: true }));
+      remaining -= chunk.byteLength;
+    }
+    return info;
+  } finally {
+    void bestEffort("close the MCP initialize stream", reader.cancel());
+    reader.releaseLock();
+  }
+}
+
+function initializeResult(json: string) {
+  try {
+    const message: unknown = JSON.parse(json);
+    if (
+      isRecord(message) &&
+      message.jsonrpc === "2.0" &&
+      message.id === INITIALIZE_ID &&
+      isRecord(message.result) &&
+      isRecord(message.result.serverInfo)
+    ) {
+      return message.result.serverInfo;
+    }
+  } catch {
+    // Ignore this message and look for the initialize response.
+  }
+}
+
+async function readResourceMetadata(
+  endpoint: string,
+  challenge: string | null,
+  options: Parameters<typeof withSafeHttpResponse>[2],
+): Promise<ServerDetails> {
+  const url = new URL(endpoint);
+  const metadataUrl =
+    /resource_metadata="([^"]+)"/.exec(challenge ?? "")?.[1] ??
+    `${url.origin}/.well-known/oauth-protected-resource${url.pathname.replace(/\/$/, "")}`;
+  try {
+    const response = await fetchSafeWebText(new URL(metadataUrl, endpoint).href, {
+      ...options,
+      maxBytes: JSON_MAX_BYTES,
+      headers: { accept: "application/json" },
+    });
+    const metadata: unknown = JSON.parse(response.body);
+    if (!isRecord(metadata)) return {};
+    return {
+      name: text(metadata.resource_name),
+      website: httpsUrl(metadata.resource_documentation),
+    };
+  } catch {
+    return {};
+  }
+}
+
+async function readSite(
+  endpoint: string,
+  options: Parameters<typeof fetchSafeWebText>[1],
+): Promise<RemoteMcpDetails | null> {
+  const site = registrableDomain(new URL(endpoint).hostname);
+  if (!site) return null;
+  const page = await fetchSafeWebText(`https://${site}/`, {
+    ...options,
+    maxBytes: PAGE_MAX_BYTES,
+    truncate: true,
+    maxRedirects: 3,
+  });
+  const { JSDOM } = await import("jsdom");
+  const document = JSDOM.fragment(page.body);
+  const meta = (key: string) =>
+    text(
+      document
+        .querySelector(`meta[property="${key}"], meta[name="${key}"]`)
+        ?.getAttribute("content"),
+    );
+  const title = text(document.querySelector("title")?.textContent);
+  return {
+    name: meta("og:site_name") ?? title?.split(/\s+[|·–—-]\s+|:\s/)[0] ?? null,
+    description: meta("og:description") ?? meta("description") ?? null,
+    website: `${new URL(page.url).origin}/`,
+    logo: siteIcon(document, page.url) ?? null,
+  };
+}
+
+/** The largest declared icon, since listings show it bigger than a browser tab does. */
+function siteIcon(document: DocumentFragment, pageUrl: string): string | undefined {
+  let best: { url: string; size: number } | undefined;
+  for (const link of document.querySelectorAll("link[rel][href]")) {
+    const rel = link.getAttribute("rel")!.toLowerCase().split(/\s+/);
+    const touch = rel.includes("apple-touch-icon") || rel.includes("apple-touch-icon-precomposed");
+    if (!touch && !rel.includes("icon")) continue;
+    let url: string | undefined;
+    try {
+      url = httpsUrl(new URL(link.getAttribute("href")!, pageUrl).href);
+    } catch {
+      continue;
+    }
+    if (!url) continue;
+    const declared = Number(/(\d+)x\d+/.exec(link.getAttribute("sizes") ?? "")?.[1]);
+    const size = declared || (touch ? 180 : link.getAttribute("type")?.includes("svg") ? 512 : 16);
+    if (!best || size > best.size) best = { url, size };
+  }
+  return best?.url;
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function httpsUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
