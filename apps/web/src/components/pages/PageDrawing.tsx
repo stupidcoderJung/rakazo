@@ -75,6 +75,7 @@ export function PageDrawing({
             onSections={onSections}
             onSaveState={onSaveState}
             onHeight={onDrawn}
+            onEscape={onClose}
           />
         </div>
       ) : null}
