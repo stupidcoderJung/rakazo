@@ -1,6 +1,7 @@
 import { isRecord } from "@rakazo/core";
 import { registrableDomain } from "@rakazo/core/egress";
 import { bestEffort } from "@rakazo/logging";
+import { createParser } from "eventsource-parser";
 import type { ResolveHostname } from "../network/network-address.js";
 import { fetchSafeHttpRequest, fetchSafeWebText } from "../web/web-ssrf.js";
 
@@ -20,6 +21,7 @@ type Options = {
 const PAGE_MAX_BYTES = 256 * 1024;
 const JSON_MAX_BYTES = 64 * 1024;
 const TIMEOUT_MS = 4_000;
+const INITIALIZE_ID = 1;
 const MCP_NAME_SUFFIX = /\s+(?:remote\s+)?mcp(?:\s+server)?(?:\s*\([^)]*\))?$/i;
 
 /** The URL answered neither like an MCP server nor like one asking for sign-in. */
@@ -80,7 +82,7 @@ async function readServer(
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
-        id: 1,
+        id: INITIALIZE_ID,
         method: "initialize",
         params: {
           protocolVersion: "2025-06-18",
@@ -110,19 +112,33 @@ async function readServer(
 
 function initializeServerInfo(response: { headers: Headers; body: Uint8Array }) {
   const body = new TextDecoder().decode(response.body);
-  const json = response.headers.get("content-type")?.includes("text/event-stream")
-    ? body
-        .split("\n")
-        .find((line) => line.startsWith("data:"))
-        ?.slice(5)
-    : body;
+  if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+    return initializeResult(body);
+  }
+  let info: ReturnType<typeof initializeResult>;
+  const parser = createParser({
+    onEvent: ({ data }) => {
+      info ??= initializeResult(data);
+    },
+  });
+  parser.feed(body);
+  return info;
+}
+
+function initializeResult(json: string) {
   try {
-    const message: unknown = JSON.parse(json ?? "");
-    if (isRecord(message) && isRecord(message.result) && isRecord(message.result.serverInfo)) {
+    const message: unknown = JSON.parse(json);
+    if (
+      isRecord(message) &&
+      message.jsonrpc === "2.0" &&
+      message.id === INITIALIZE_ID &&
+      isRecord(message.result) &&
+      isRecord(message.result.serverInfo)
+    ) {
       return message.result.serverInfo;
     }
   } catch {
-    // Not JSON-RPC, so not an MCP server.
+    // Ignore this message and look for the initialize response.
   }
 }
 

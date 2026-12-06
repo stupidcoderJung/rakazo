@@ -92,7 +92,11 @@ export function phoneCallFixture() {
   }
 
   function service(
-    options: { limits?: Partial<TelephonyLimits>; realtime?: Pick<RealtimeFanout, "publish"> } = {},
+    options: {
+      limits?: Partial<TelephonyLimits>;
+      providerId?: string;
+      realtime?: Pick<RealtimeFanout, "publish">;
+    } = {},
   ) {
     const jobs = fakeJobs();
     const calls = new PhoneCallService({
@@ -101,7 +105,7 @@ export function phoneCallFixture() {
       jobs,
       realtime: options.realtime,
       telephony,
-      providerId: "emulator",
+      providerId: options.providerId ?? "emulator",
       publicOrigin: "http://127.0.0.1:3110",
       limits: { maxNumbers: 10, dailyCalls: 10, maxCallMinutes: 5, ...options.limits },
     });

@@ -50,6 +50,39 @@ postgres("phone calls (PostgreSQL)", () => {
     expect(lines[0]?.calls).toHaveLength(2);
   });
 
+  it("allows only one first-time purchase across workers with one number left", async () => {
+    const firstRun = await seed();
+    const otherRun = await seed();
+    const providerId = `capacity-${firstRun.userId}`;
+    const options = { providerId, limits: { maxNumbers: 1 } };
+    const { calls, telephony } = service(options);
+    const otherWorker = service(options).calls;
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const buyNumber = telephony.buyNumber.bind(telephony);
+    const buy = vi.spyOn(telephony, "buyNumber").mockImplementationOnce(async (...args) => {
+      started.resolve();
+      await finish.promise;
+      return buyNumber(...args);
+    });
+
+    const first = place(calls, firstRun);
+    try {
+      await Promise.race([started.promise, first]);
+      expect(await place(otherWorker, otherRun)).toHaveProperty("error");
+    } finally {
+      finish.resolve();
+      await first;
+    }
+    expect(await first).toMatchObject({ ok: true });
+    expect(await place(otherWorker, otherRun)).toHaveProperty("error");
+    expect(buy).toHaveBeenCalledOnce();
+    expect(
+      await fixture(() => db.prisma.phoneLine.count({ where: { provider: providerId } })),
+    ).toBe(1);
+    buy.mockRestore();
+  });
+
   it("refuses a call once the user reached the daily limit", async () => {
     const run = await seed();
     const { calls, telephony } = service({ limits: { dailyCalls: 2 } });

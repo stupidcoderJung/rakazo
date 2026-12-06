@@ -47,17 +47,23 @@ describe("readRemoteMcpDetails", () => {
     });
   });
 
-  it("prefers what an open server says about itself", async () => {
+  it("reads the initialize response after other SSE events", async () => {
     const details = await readRemoteMcpDetails("https://mcp.acme.com/mcp", {
       resolveHostname,
       fetch: sites({
         "POST https://mcp.acme.com/mcp": () =>
           new Response(
-            `event: message\ndata: ${JSON.stringify({
-              jsonrpc: "2.0",
-              id: 1,
-              result: { serverInfo: { name: "acme", title: "Acme Tasks", version: "1" } },
-            })}\n\n`,
+            [
+              'data: {"jsonrpc":"2.0","method":"notifications/message"}',
+              "",
+              'data: {"jsonrpc":"2.0","id":9,"result":{"serverInfo":{"name":"Wrong response"}}}',
+              "",
+              "event: message",
+              'data: {"jsonrpc":"2.0","id":1,',
+              'data: "result":{"serverInfo":{"name":"acme","title":"Acme Tasks","version":"1"}}}',
+              "",
+              "",
+            ].join("\r\n"),
             { headers: { "content-type": "text/event-stream" } },
           ),
         "GET https://acme.com/": homepage,

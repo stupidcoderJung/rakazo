@@ -54,6 +54,8 @@ const RING_SECONDS = 45;
 export const PHONE_CALL_LEASE_MS = 30_000;
 const RECOVER_MARGIN_MS = 15_000;
 const MAX_FACTS = 12;
+const BUY_NUMBER_TIMEOUT_MS = 30_000;
+const NUMBER_SETUP_ERROR = "A phone number could not be set up. Try again later.";
 
 export function phoneCallLeaseKey(callId: string): string {
   return `phone-call:${callId}`;
@@ -382,43 +384,71 @@ export class PhoneCallService {
       this.deps.prisma.phoneLine.findUnique({ where, select: { id: true, number: true } }),
     );
     if (existing) return existing;
-    const lines = await runAsSystem("count the deployment's phone lines", () =>
-      this.deps.prisma.phoneLine.count({ where: { provider: this.deps.providerId } }),
-    );
-    if (lines >= this.deps.limits.maxNumbers) {
-      return { error: "This deployment has no phone numbers left to give out." };
-    }
-    const bought = await this.deps.telephony
-      .buyNumber({ voiceUrl: this.inboundUrl() }, AbortSignal.timeout(30_000))
-      .catch((error: unknown) => {
-        getLogger().warn("phone_call.buy_number_failed", { error });
-        return undefined;
-      });
-    if (!bought) return { error: "A phone number could not be set up. Try again later." };
+    let purchasedId: string | undefined;
     try {
-      return await runAsSystem("record a user's phone line", () =>
-        this.deps.prisma.phoneLine.create({
-          data: {
-            spaceId: run.spaceId,
-            userId: run.userId,
-            provider: this.deps.providerId,
-            externalId: bought.externalId,
-            number: bought.number,
+      return await runAsSystem("set up a user's phone line", () =>
+        this.deps.prisma.$transaction(
+          async (tx) => {
+            // Existing lines never take this lock. New lines contend only with purchases
+            // from the same provider, and a busy provider does not hold waiting DB slots.
+            const [reservation] = await tx.$queryRaw<{ locked: boolean }[]>`
+            SELECT pg_try_advisory_xact_lock(hashtext('phone-line-capacity'), hashtext(${this.deps.providerId})) AS locked
+          `;
+            if (!reservation?.locked) return { error: NUMBER_SETUP_ERROR };
+
+            const assigned = await tx.phoneLine.findUnique({
+              where,
+              select: { id: true, number: true },
+            });
+            if (assigned) return assigned;
+            const lines = await tx.phoneLine.count({ where: { provider: this.deps.providerId } });
+            if (lines >= this.deps.limits.maxNumbers) {
+              return { error: "This deployment has no phone numbers left to give out." };
+            }
+
+            const bought = await this.deps.telephony
+              .buyNumber(
+                { voiceUrl: this.inboundUrl() },
+                AbortSignal.timeout(BUY_NUMBER_TIMEOUT_MS),
+              )
+              .catch((error: unknown) => {
+                getLogger().warn("phone_call.buy_number_failed", { error });
+                return undefined;
+              });
+            if (!bought) return { error: NUMBER_SETUP_ERROR };
+            purchasedId = bought.externalId;
+            return tx.phoneLine.create({
+              data: {
+                spaceId: run.spaceId,
+                userId: run.userId,
+                provider: this.deps.providerId,
+                externalId: bought.externalId,
+                number: bought.number,
+              },
+              select: { id: true, number: true },
+            });
           },
-          select: { id: true, number: true },
-        }),
+          { timeout: BUY_NUMBER_TIMEOUT_MS + 5_000 },
+        ),
       );
     } catch (error) {
-      // Another call bought one first: keep theirs and give this number back.
-      const raced = await runAsSystem("find a user's phone line", () =>
-        this.deps.prisma.phoneLine.findUnique({ where, select: { id: true, number: true } }),
+      if (!purchasedId) throw error;
+      // An uncertain commit may already have saved the line. Release only a purchase
+      // that the database confirms was not saved.
+      const assigned = await runAsSystem("check whether the phone line was saved", () =>
+        this.deps.prisma.phoneLine.findUnique({
+          where,
+          select: { id: true, number: true, externalId: true },
+        }),
       );
-      await this.deps.telephony
-        .releaseNumber(bought.externalId, AbortSignal.timeout(30_000))
-        .catch((releaseError: unknown) =>
-          getLogger().error("phone_call.release_failed", { error: releaseError }),
-        );
-      if (raced) return raced;
+      if (assigned?.externalId !== purchasedId) {
+        await this.deps.telephony
+          .releaseNumber(purchasedId, AbortSignal.timeout(BUY_NUMBER_TIMEOUT_MS))
+          .catch((releaseError: unknown) =>
+            getLogger().error("phone_call.release_failed", { error: releaseError }),
+          );
+      }
+      if (assigned) return { id: assigned.id, number: assigned.number };
       throw error;
     }
   }
