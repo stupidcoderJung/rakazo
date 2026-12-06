@@ -115,10 +115,10 @@ function parseSubmissionEndpoint(source: string): string {
 const LISTED_SERVER_SOURCE = "https://rakazo.com/mcp/";
 
 function listedServerPlugin(
-  row: Pick<PluginSubmissionRow, "name" | "description" | "website">,
+  row: Pick<PluginSubmissionRow, "id" | "name" | "description" | "website">,
   endpoint: string,
 ) {
-  const name = pluginSlug(row.name);
+  const name = pluginSlug(row.name, row.id);
   const files = [
     {
       path: "plugin.json",
@@ -158,11 +158,14 @@ export function withListedServers(
   };
 }
 
-function pluginSlug(name: string): string {
-  return name
+function pluginSlug(name: string, listingId: string): string {
+  const slug = name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "");
+    .replace(/^-/, "")
+    .slice(0, 64)
+    .replace(/-$/, "");
+  return slug || `listing-${createHash("sha256").update(listingId).digest("hex").slice(0, 16)}`;
 }
 
 /** A claimant who reads mail at the website's domain speaks for the app. */
@@ -682,7 +685,7 @@ export async function approvedPluginEntries(
     const installedSource = sourceString(parsePluginSource(source), undefined);
     if (listed.has(installedSource)) return [];
     listed.add(installedSource);
-    const name = pluginSlug(row.name);
+    const name = pluginSlug(row.name, row.id);
     return [
       {
         id: `${PLUGIN_REGISTRY}:${source}`,

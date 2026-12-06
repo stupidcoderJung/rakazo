@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type {
   PhoneCallObservation,
   PhoneStreamTarget,
@@ -20,6 +21,7 @@ export class TelephonyEmulator implements TelephonyProvider {
   readonly media = emulatorMediaCodec;
   readonly numbers = new Map<string, { number: string; voiceUrl: string }>();
   readonly calls = new Map<string, EmulatedCall>();
+  private readonly instanceId = randomUUID();
   private sequence = 0;
 
   describe() {
@@ -32,7 +34,7 @@ export class TelephonyEmulator implements TelephonyProvider {
   }
 
   async buyNumber({ voiceUrl }: { voiceUrl: string }) {
-    const externalId = `PN-emulator-${++this.sequence}`;
+    const externalId = `PN-emulator-${this.instanceId}-${++this.sequence}`;
     const number = `+1555${String(this.sequence).padStart(7, "0")}`;
     this.numbers.set(externalId, { number, voiceUrl });
     return { externalId, number };
@@ -43,7 +45,7 @@ export class TelephonyEmulator implements TelephonyProvider {
   }
 
   async placeCall(request: PlacePhoneCallRequest) {
-    const externalId = `CA-emulator-${++this.sequence}`;
+    const externalId = `CA-emulator-${this.instanceId}-${++this.sequence}`;
     this.calls.set(externalId, { ...request, externalId, status: "answered", redirects: [] });
     return { externalId };
   }

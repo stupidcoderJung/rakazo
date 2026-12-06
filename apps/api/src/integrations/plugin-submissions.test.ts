@@ -275,10 +275,14 @@ describe("public plugin submissions", () => {
     expect(rows[0]).toMatchObject({ source: null, endpoint: "https://mcp.acme.test/mcp" });
   });
 
-  it("installs an approved MCP server listing as a plugin with one connector", async () => {
+  it.each([
+    ["Acme Tickets", "acme-tickets"],
+    ["日程管理", /^listing-[a-f0-9]{16}$/],
+    [`${"a".repeat(63)} Long title`, "a".repeat(63)],
+  ])("installs an approved MCP server listing named %s", async (name, slug) => {
     const listing = {
       id: "sub-1",
-      name: "Acme Tickets",
+      name,
       description: "Track tickets.",
       website: "https://acme.test/",
       endpoint: "https://mcp.acme.test/mcp",
@@ -287,6 +291,8 @@ describe("public plugin submissions", () => {
     const fetch = withListedServers(prisma as never, fetchAnonymousGitHubRepo);
     const repo = await fetch(parsePluginSource("https://rakazo.com/mcp/sub-1"));
     const plugin = parsePluginDirectory({ ...repo, fallbackName: "sub-1" });
+    if (typeof slug === "string") expect(plugin.name).toBe(slug);
+    else expect(plugin.name).toMatch(slug);
     expect(plugin.skills).toEqual([]);
     expect(plugin.mcpServers).toEqual([
       expect.objectContaining({ transport: "streamable_http", endpoint: listing.endpoint }),
