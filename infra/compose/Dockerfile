@@ -87,8 +87,9 @@ RUN /tmp/apt-security.sh
 # Prisma's migration engine detects and links against OpenSSL. A stdio MCP server that runs on
 # another machine is launched over ssh, which the slim base image does not ship.
 # Sharp bundles the font libraries. Supply the configuration and fonts for plot labels.
+# Agent CLIs that verify TLS through the system store need CA certificates.
 RUN apt-get update && apt-get upgrade -y --no-install-recommends \
-  && apt-get install -y --no-install-recommends openssl libfido2-1 libedit2 libgssapi-krb5-2 fontconfig-config fonts-dejavu-core \
+  && apt-get install -y --no-install-recommends ca-certificates openssl libfido2-1 libedit2 libgssapi-krb5-2 fontconfig-config fonts-dejavu-core \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=ssh-client /client/ /
 RUN ssh -V && ssh -G localhost >/dev/null

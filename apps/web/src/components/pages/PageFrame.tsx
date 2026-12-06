@@ -36,6 +36,7 @@ export function PageFrame({
   onSections,
   onSaveState,
   readerState,
+  onEscape,
 }: {
   document: string;
   title: string;
@@ -50,6 +51,7 @@ export function PageFrame({
   onSections?: (sections: PageSectionAnchor[]) => void;
   onSaveState?: (values: PageState) => void;
   readerState?: PageState;
+  onEscape?: () => void;
 }) {
   const { open, dialog } = useExternalLinkOpener();
   const box = useRef<HTMLDivElement>(null);
@@ -137,6 +139,7 @@ export function PageFrame({
           previewScrollTop={previewScrollTop}
           hostMessage={hostMessage}
           onFrameMessage={receive}
+          onEscape={interactive ? onEscape : undefined}
         />
       </div>
       {dialog}
