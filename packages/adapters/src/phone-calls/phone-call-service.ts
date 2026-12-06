@@ -83,7 +83,7 @@ export interface PhoneCallServiceDeps {
   realtime?: Pick<RealtimeFanout, "publish">;
   notifications?: NotificationProvider;
   telephony: TelephonyProvider;
-  /** Which provider rows belong to, e.g. "twilio". */
+  /** Which provider owns the phone lines and calls. */
   providerId: string;
   /** HTTPS origin the provider reaches this deployment at. */
   publicOrigin: string;

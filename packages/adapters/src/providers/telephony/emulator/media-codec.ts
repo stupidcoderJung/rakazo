@@ -1,11 +1,7 @@
 import type { PhoneCallObservation, PhoneMediaCodec, PhoneMediaEvent } from "@rakazo/adapter-kit";
 import { z } from "zod";
 
-/**
- * The Twilio wire format: status callback fields and Media Streams messages. The Twilio provider
- * speaks it, and the emulator speaks it too so tests drive the same socket.
- */
-
+// Webhook and media messages emitted by the local telephony emulator.
 const STATUSES: Record<string, PhoneCallObservation["status"]> = {
   queued: "ringing",
   initiated: "ringing",
@@ -17,7 +13,7 @@ const STATUSES: Record<string, PhoneCallObservation["status"]> = {
   failed: "failed",
   canceled: "canceled",
 };
-export function observation(
+function observation(
   externalId: string | null,
   status: string | null,
   duration?: string | null,
@@ -58,7 +54,7 @@ const streamMessage = z.discriminatedUnion("event", [
 ]);
 
 /** Twilio Media Streams messages. */
-export const twilioMediaCodec: PhoneMediaCodec = {
+export const emulatorMediaCodec: PhoneMediaCodec = {
   parse(message): PhoneMediaEvent | undefined {
     let json: unknown;
     try {

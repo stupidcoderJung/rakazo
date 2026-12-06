@@ -7,6 +7,7 @@ import type {
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { InMemoryRealtimeFanout } from "../notifications/realtime.js";
+import { emulatorMediaCodec } from "../providers/telephony/emulator/media-codec.js";
 import {
   CALLER_NAME,
   fakeJobs,
@@ -14,7 +15,6 @@ import {
   postgresOnly,
 } from "./phone-call.test-support.js";
 import { PhoneCallBridge } from "./phone-call-bridge.js";
-import { twilioMediaCodec } from "./twilio-wire-format.js";
 
 const postgres = postgresOnly ? describe : describe.skip;
 const STREAM = "MZ-test";
@@ -145,7 +145,7 @@ postgres("phone call bridge (PostgreSQL)", () => {
     expect(session.audio).toEqual([GREETING, "cGFydHk="]);
     // The stream starts once the far end answers, whichever status arrived first.
     expect((await db.row(callId)).status).toBe("connected");
-    expect(socket.sent).toContain(twilioMediaCodec.audio(STREAM, "YWdlbnQ="));
+    expect(socket.sent).toContain(emulatorMediaCodec.audio(STREAM, "YWdlbnQ="));
 
     socket.receive({ event: "stop" });
     await vi.waitFor(() => expect(socket.closedWith).toBe(1000));

@@ -4,10 +4,7 @@ import type {
   PlacePhoneCallRequest,
   TelephonyProvider,
 } from "@rakazo/adapter-kit";
-import {
-  statusCallbackObservation,
-  twilioMediaCodec,
-} from "../../../phone-calls/twilio-wire-format.js";
+import { emulatorMediaCodec, statusCallbackObservation } from "./media-codec.js";
 
 interface EmulatedCall extends PlacePhoneCallRequest {
   externalId: string;
@@ -20,7 +17,7 @@ interface EmulatedCall extends PlacePhoneCallRequest {
  * socket speaks the Twilio format, and status callbacks are form bodies accepted unsigned.
  */
 export class TelephonyEmulator implements TelephonyProvider {
-  readonly media = twilioMediaCodec;
+  readonly media = emulatorMediaCodec;
   readonly numbers = new Map<string, { number: string; voiceUrl: string }>();
   readonly calls = new Map<string, EmulatedCall>();
   private sequence = 0;
