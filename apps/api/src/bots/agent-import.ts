@@ -41,7 +41,9 @@ import {
   agentImportUncheckedByDefault,
   ClientError,
   importedInstructions,
+  isAbortError,
   isRecord,
+  isTimeoutError,
   looksLikeCredential,
   mapConcurrent,
   messagingProviderName,
@@ -958,7 +960,7 @@ function keyCheckFailure(error: unknown, providerName: string) {
 }
 
 function signalAborted(error: unknown): boolean {
-  return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
+  return isAbortError(error) || isTimeoutError(error);
 }
 
 function refused(
