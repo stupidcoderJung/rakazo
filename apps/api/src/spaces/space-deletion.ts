@@ -185,10 +185,7 @@ export async function deleteSpaceWithContent(
     }
     for (const computer of await listClaimedSpaceComputers(deps.prisma, claimedInput)) {
       await teardown(
-        () =>
-          deps.sandbox.destroy(toComputerRef(computer), context(computer.homeKey), {
-            discardUnsaved: true,
-          }),
+        () => deps.sandbox.destroy(toComputerRef(computer), context(computer.homeKey)),
         "Space sandbox teardown timed out",
       );
       // Never clear a provider handle after this worker loses its lease or claim.

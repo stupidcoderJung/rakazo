@@ -23,7 +23,6 @@ import {
   assertHostCommandsAllowed,
   DesktopSandboxProvider,
 } from "../../providers/computer/desktop/desktop-sandbox.js";
-import type { RemoteDiskAgentHomeStore } from "../../storage/home-remote-disk.js";
 import { cancelComputerRunWork, providerKeepsHome } from "../computer-idle.js";
 import { computerProviderDescriptor } from "../computer-provider-registry.js";
 import { manageComputerWorkspaceDirectories } from "../computer-workspace.js";
@@ -36,7 +35,6 @@ import {
   loadComputerOwnerSettings,
   loadComputerProviderSelection,
 } from "./configured-sandbox.js";
-import { RemoteDiskSandbox } from "./remote-disk-sandbox.js";
 import type { SandboxProviderOptions } from "./sandbox-factory.js";
 import { createSandboxProvider } from "./sandbox-factory.js";
 import { sandboxKindCapabilities } from "./sandbox-kind-capabilities.js";
@@ -46,7 +44,6 @@ export async function createRunSandbox(
   opts: SandboxProviderOptions & {
     prisma?: PrismaClient;
     secrets?: Pick<SecretStore, "load" | "put" | "onChange">;
-    remoteDiskHome?: RemoteDiskAgentHomeStore;
   },
 ): Promise<SandboxProvider> {
   const base = await createBaseRunSandbox(kind, opts);
@@ -86,10 +83,7 @@ export async function createRunSandbox(
 
 async function createBaseRunSandbox(
   kind: string,
-  opts: SandboxProviderOptions & {
-    prisma?: PrismaClient;
-    remoteDiskHome?: RemoteDiskAgentHomeStore;
-  },
+  opts: SandboxProviderOptions & { prisma?: PrismaClient },
 ): Promise<SandboxProvider> {
   if (kind === "desktop") {
     assertHostCommandsAllowed();
@@ -99,7 +93,7 @@ async function createBaseRunSandbox(
     });
   }
   const prisma = opts.prisma;
-  const rawPrimary = await createSandboxProvider(kind, {
+  const primary = await createSandboxProvider(kind, {
     ...opts,
     referenceInUse: prisma
       ? async (computer) =>
@@ -140,9 +134,6 @@ async function createBaseRunSandbox(
         }
       : opts.onUnsafeStop,
   });
-  const primary = opts.remoteDiskHome
-    ? new RemoteDiskSandbox(rawPrimary, opts.remoteDiskHome)
-    : rawPrimary;
   if (!sandboxKindCapabilities(kind).offersHostComputer || !opts.prisma) return primary;
   return new HostAwareSandbox(
     primary,
@@ -355,10 +346,7 @@ export class HostAwareSandbox implements SandboxProvider {
     return this.route(computer).stop(computer, context, options);
   }
 
-  destroy(computer: ComputerRef, context: AdapterContext, options?: { discardUnsaved?: boolean }) {
-    const provider = this.route(computer);
-    return options
-      ? provider.destroy(computer, context, options)
-      : provider.destroy(computer, context);
+  destroy(computer: ComputerRef, context: AdapterContext) {
+    return this.route(computer).destroy(computer, context);
   }
 }

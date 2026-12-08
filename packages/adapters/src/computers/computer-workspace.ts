@@ -20,7 +20,6 @@ import { assertLeaseHeld, LeaseHeldError, withLease } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { createStagingDirectory, LocalAgentHomeStore } from "../storage/home.js";
 import { ObjectAgentHomeStore } from "../storage/home-object-store.js";
-import { RemoteDiskAgentHomeStore } from "../storage/home-remote-disk.js";
 import {
   shouldSkipPortableWorkspaceFile,
   WORKSPACE_SAVE_LIMITS,
@@ -126,7 +125,7 @@ const FREE_DISK_CHECK_BYTES = 256 * 1024 * 1024;
 /** Disk a file costs beyond its contents, so many small files still trigger the check. */
 const FILE_DISK_OVERHEAD_BYTES = 4096;
 
-/** The computer already reads and writes the stored home directly, so there is nothing to copy. */
+/** The computer already reads and writes the server's home directory, so there is nothing to copy. */
 async function homeIsMounted(
   home: AgentHomeStore,
   sandbox: SandboxProvider,
@@ -134,13 +133,7 @@ async function homeIsMounted(
   context: AdapterContext,
 ) {
   if (!(home instanceof LocalAgentHomeStore)) return false;
-  const { serverHomeMount, remoteDiskMount } = sandboxKindCapabilities(computer.kind);
-  // A remote POSIX disk mounted inside the sandbox holds the live home directly.
-  if (home instanceof RemoteDiskAgentHomeStore) {
-    return (
-      remoteDiskMount === "in-guest" && (await sandbox.hasMountedHome?.(computer, context)) === true
-    );
-  }
+  const { serverHomeMount } = sandboxKindCapabilities(computer.kind);
   // An "always" computer mounts the server's home directory whichever store keeps it.
   if (serverHomeMount === "always") return true;
   // Object-backed homes must hydrate and export even when a claim was configured.
@@ -157,14 +150,6 @@ export async function restoreComputerWorkspace(
   computer: ComputerRef,
   context: AdapterContext,
 ): Promise<void> {
-  // Server-mounted homes (Docker) backed by a remote disk were already hydrated atomically into
-  // DATA_DIR/homes/<homeKey> before provision; importing again would not remove stale files.
-  if (
-    home instanceof RemoteDiskAgentHomeStore &&
-    sandboxKindCapabilities(computer.kind).serverHomeMount === "always"
-  ) {
-    return;
-  }
   if (await homeIsMounted(home, sandbox, computer, context)) return;
   await sandbox.importWorkspace(computer, home.exportHome(homeKey, context), context);
 }
@@ -510,12 +495,6 @@ export async function checkpointComputerWorkspace(
       await rm(path.join(staging.path, folder), { recursive: true, force: true });
     }
     revision = await home.commit(homeKey, staging.path, context);
-    if (
-      home instanceof RemoteDiskAgentHomeStore &&
-      sandboxKindCapabilities(computer.kind).serverHomeMount === "always"
-    ) {
-      await home.markHostCacheRevision(homeKey, revision);
-    }
   } finally {
     await staging.remove();
   }

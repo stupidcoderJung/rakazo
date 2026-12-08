@@ -27,7 +27,6 @@ export const boatComputer: ComputerProviderDefinition = {
     readStoppedFiles: true,
     sizedUsage: true,
     browserVmMemory: true,
-    remoteDiskMount: "in-guest",
   },
   env: {
     boatApiKey: { name: "BOAT_API_KEY", required: true },

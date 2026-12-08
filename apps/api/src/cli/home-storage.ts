@@ -79,16 +79,10 @@ async function runHomes<Status extends string>(
 async function localize(home: ObjectAgentHomeStore, dryRun: boolean) {
   const computers = await runAsSystem("list stored homes for localization", () =>
     prisma.computer.findMany({
-      where: { OR: [{ homeStorageId: { not: null } }, { homeDiskId: { not: null } }] },
-      select: { homeKey: true, homeDiskId: true },
+      where: { homeStorageId: { not: null } },
+      select: { homeKey: true },
     }),
   );
-  const remoteDiskCount = computers.filter((entry) => entry.homeDiskId != null).length;
-  if (remoteDiskCount > 0) {
-    throw new Error(
-      `Cannot localize from object storage while ${remoteDiskCount} computer(s) use remote disks; export remote-disk homes before switching storage modes`,
-    );
-  }
   const counts = { localized: 0, "would-localize": 0, failed: 0 };
   await runHomes(
     computers.map(({ homeKey }) => homeKey),
@@ -111,7 +105,6 @@ try {
   const home = createAgentHomeStore(process.env.DATA_DIR ?? "./data", prisma, {
     ...process.env,
     HOME_STORAGE: "object",
-    REMOTE_DISK_PROVIDER: "none",
   });
   if (!(home instanceof ObjectAgentHomeStore))
     throw new Error("Set OBJECT_STORAGE_BUCKET and its credentials first");

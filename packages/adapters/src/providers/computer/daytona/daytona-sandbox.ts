@@ -331,9 +331,7 @@ export class DaytonaSandboxProvider extends LinuxDesktopSandbox implements Sandb
     try {
       const result = await sandbox.process.executeCommand(
         sandboxCommandArgv(request).map(shellQuote).join(" "),
-        request.outsideWorkspace
-          ? "/tmp"
-          : workspaceCwd(root, request.cwd, ["/home/user", "/home/daytona"]),
+        workspaceCwd(root, request.cwd, ["/home/user", "/home/daytona"]),
         request.env,
         Math.max(1, Math.ceil(timeoutMs / 1_000)),
       );
