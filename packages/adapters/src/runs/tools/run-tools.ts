@@ -5,6 +5,10 @@ import {
   isTerminatingReplyResult,
 } from "../../approvals/approval-effect.js";
 import { argumentGiven } from "../../bots/update-bot-patch.js";
+import {
+  credentialProxySignUpHeld,
+  credentialProxyTools,
+} from "../../credential-proxy/credential-proxy-tools.js";
 import { phoneAppUsage } from "../../devices/tools/phone-app-usage.js";
 import { PHONE_APP_USAGE_TOOL } from "../../devices/tools/phone-app-usage.tool-definition.js";
 import { listChatTranscripts, readChatMeeting } from "../../meetings/meeting-chat.js";
@@ -35,6 +39,7 @@ import {
   BUILTIN_AGENT_TOOL_NAMES,
   COMPUTER_TOOL_NAMES,
   PAGE_BROWSER_TOOL_NAMES,
+  PRIVATE_CHAT_HIDDEN_TOOLS,
   SUBAGENT_HIDDEN_TOOLS,
 } from "./run-tool-selection.js";
 import { computerUnavailableToolReason } from "./run-tool-selection.prompt.js";
@@ -92,6 +97,7 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
   ...Object.entries(messagingTools),
   ...Object.entries(phoneCallTools),
   ...Object.entries(secretTools),
+  ...Object.entries(credentialProxyTools),
   ...Object.entries(fleetTools),
   ["user_computer_list", userComputerList],
   [USER_COMPUTER_SHELL_TOOL, userComputerShell],
@@ -280,6 +286,12 @@ async function dispatchTool(
       ),
     );
   }
+  // Offered nowhere in a private chat. A catalog call cannot reach these local handlers either.
+  if (ctx.privateMemberUserId && PRIVATE_CHAT_HIDDEN_TOOLS.has(name)) {
+    return refuse(
+      refusal("private_chat_tool_unavailable", `${name} is not available in a private chat.`),
+    );
+  }
   if (name === ROUTINE_ITEMS_TOOL && !ctx.tools.routineItems) {
     return refuse(
       refusal("routine_items_unavailable", "Item tracking is unavailable in this run."),
@@ -320,6 +332,10 @@ async function dispatchTool(
   }
   const refused = await prepareToolRequest(ctx, request);
   if (refused) return refuse(refused, request.name);
+  if (await credentialProxySignUpHeld(ctx, request.name)) {
+    request.heldForApproval = true;
+    request.ignoresAllowRules = true;
+  }
   noteComputerTaskStep(ctx.state.reply, request.name);
   const gate = await gateToolCall(ctx, request, observer);
   if ("result" in gate) {
