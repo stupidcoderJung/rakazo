@@ -6,6 +6,7 @@ import type {
   AutoReviewProvider,
   BrowserProvider,
   ConnectorProvider,
+  CredentialProxyProvider,
   JobPublisher,
   ManagedConnectorProvider,
   MediaGenerationProvider,
@@ -85,7 +86,14 @@ export interface ExecutorDeps {
   phoneCallRingSeconds?: number;
   /** Messaging surface; absent means zero identity queries and no chat prompts. */
   messaging?: {
-    hasIdentity(botId: string): Promise<boolean>;
+    /**
+     * Whether this chat reaches a chat app: a member's private chat their own link, a shared
+     * chat its owner's.
+     */
+    hasIdentity(
+      bot: { id: string; userId: string; conversationMode: string },
+      privateMemberUserId: string | null,
+    ): Promise<boolean>;
     /** Names of the chat apps people can connect on this deployment. */
     chatApps?(): string[];
   };
@@ -98,6 +106,7 @@ export interface ExecutorDeps {
   web?: WebProvider;
   mediaGeneration?: MediaGenerationProvider;
   paidServices?: PaidServiceProvider;
+  credentialProxy?: CredentialProxyProvider;
   /** Page browser (DOM refs) on the bot computer. Defaults to the sandbox live browser when supported. */
   browser?: BrowserProvider;
   secretHttp?: RemoteTransportDependencies;

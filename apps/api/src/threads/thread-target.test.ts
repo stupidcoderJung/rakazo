@@ -151,7 +151,7 @@ describe("reaction messages", () => {
     } as unknown as PrismaClient;
     const jobs = { enqueue: vi.fn() };
     const actor = { spaceId: "space-1", userId: "user-1" } as Actor;
-    const target = { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget;
+    const target = { kind: "bot", botId: "bot-1", threadId: "thread-1", bot: {} } as ThreadTarget;
     for (const [clientNonce, reaction] of [
       ["first", "❤️"],
       ["second", "👍"],
@@ -3805,7 +3805,7 @@ describe("sendThreadMessage", () => {
       $transaction: vi.fn(),
     } as unknown as PrismaClient;
     const actor = { spaceId: "workspace-1", userId: "user-1" } as Actor;
-    const target = { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget;
+    const target = { kind: "bot", botId: "bot-1", threadId: "thread-1", bot: {} } as ThreadTarget;
 
     await expect(
       sendThreadMessage(
@@ -3873,7 +3873,7 @@ describe("sendThreadMessage", () => {
       $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
     } as unknown as PrismaClient;
     const actor = { spaceId: "workspace-1", userId: "user-1" } as Actor;
-    const target = { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget;
+    const target = { kind: "bot", botId: "bot-1", threadId: "thread-1", bot: {} } as ThreadTarget;
 
     const result = await sendThreadMessage(
       {
@@ -3981,7 +3981,7 @@ describe("sendThreadMessage", () => {
           notifications: { send: vi.fn() } as never,
         },
         { spaceId: "workspace-1", userId: "user-1" } as Actor,
-        { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget,
+        { kind: "bot", botId: "bot-1", threadId: "thread-1", bot: {} } as ThreadTarget,
         { text: "book the flight", clientNonce: nonce },
       );
     await send(clientNonce);
@@ -4052,7 +4052,7 @@ describe("sendThreadMessage", () => {
         jobs: { enqueue: vi.fn().mockResolvedValue(undefined) } as never,
       },
       { spaceId: "workspace-1", userId: "user-1" } as Actor,
-      { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget,
+      { kind: "bot", botId: "bot-1", threadId: "thread-1", bot: {} } as ThreadTarget,
       { text: "hello", clientNonce: "nonce-1" },
     );
 
@@ -4117,7 +4117,7 @@ describe("sendThreadMessage", () => {
         $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
       } as unknown as PrismaClient;
       const actor = { spaceId: "workspace-1", userId: "user-1" } as Actor;
-      const target = { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget;
+      const target = { kind: "bot", botId: "bot-1", threadId: "thread-1", bot: {} } as ThreadTarget;
 
       const result = await sendThreadMessage(
         {
@@ -4199,7 +4199,7 @@ describe("sendThreadMessage", () => {
       $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
     } as unknown as PrismaClient;
     const actor = { spaceId: "workspace-1", userId: "user-1" } as Actor;
-    const target = { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget;
+    const target = { kind: "bot", botId: "bot-1", threadId: "thread-1", bot: {} } as ThreadTarget;
 
     const result = await sendThreadMessage(
       {
@@ -4300,7 +4300,7 @@ describe("sendThreadMessage", () => {
         $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
       } as unknown as PrismaClient;
       const actor = { spaceId: "workspace-1", userId: "user-1" } as Actor;
-      const target = { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget;
+      const target = { kind: "bot", botId: "bot-1", threadId: "thread-1", bot: {} } as ThreadTarget;
 
       const result = await sendThreadMessage(
         {
@@ -4411,7 +4411,7 @@ describe("sendThreadMessage", () => {
         $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
       } as unknown as PrismaClient;
       const actor = { spaceId: "workspace-1", userId: "user-1" } as Actor;
-      const target = { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget;
+      const target = { kind: "bot", botId: "bot-1", threadId: "thread-1", bot: {} } as ThreadTarget;
 
       const result = await sendThreadMessage(
         {
@@ -4507,7 +4507,7 @@ describe("sendThreadMessage", () => {
       $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
     } as unknown as PrismaClient;
     const actor = { spaceId: "workspace-1", userId: "user-1" } as Actor;
-    const target = { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget;
+    const target = { kind: "bot", botId: "bot-1", threadId: "thread-1", bot: {} } as ThreadTarget;
 
     for (const replyQuote of [
       "C is fast",
@@ -4596,7 +4596,7 @@ describe("sendThreadMessage", () => {
       $transaction: vi.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
     } as unknown as PrismaClient;
     const actor = { spaceId: "workspace-1", userId: "user-1" } as Actor;
-    const target = { kind: "bot", botId: "bot-1", threadId: "thread-1" } as ThreadTarget;
+    const target = { kind: "bot", botId: "bot-1", threadId: "thread-1", bot: {} } as ThreadTarget;
 
     const result = await sendThreadMessage(
       {

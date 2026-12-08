@@ -11,6 +11,7 @@ import type { MessagingDelivery, MessagingInstallations, TeamChat } from "@rakaz
 import {
   applyMessagingOutboundStatus,
   createMessagingTeamChatHistory,
+  messagingAddresses,
   taskCallbackRootKey,
 } from "@rakazo/adapters";
 import type { PrismaClient, ThreadEvents } from "@rakazo/db";
@@ -62,6 +63,27 @@ export async function workspaceChannelBot(
   });
   // Moved meanwhile by a bot change: answer as wherever it went.
   return moved.count ? event.installationBotId : workspaceChannelBot(prisma, event);
+}
+
+/** Status view of the mounted messaging surface passed into the RPC router. */
+export function messagingRouterStatus(
+  messaging: MessagingSurface | undefined,
+  openSignup: boolean,
+) {
+  return {
+    enabled: Boolean(messaging),
+    get providers() {
+      return messaging?.platforms().map((platform) => platform.provider) ?? [];
+    },
+    resolveProviders: messaging?.resolvePlatforms
+      ? async () => (await messaging.resolvePlatforms!()).map((platform) => platform.provider)
+      : undefined,
+    get addresses() {
+      return messagingAddresses(messaging?.platforms() ?? []);
+    },
+    resolveAddresses: messaging?.resolveAddresses?.bind(messaging),
+    openSignup,
+  };
 }
 
 export async function startMessagingRuntime({
