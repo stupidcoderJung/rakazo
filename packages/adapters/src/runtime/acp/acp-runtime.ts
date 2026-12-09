@@ -541,7 +541,13 @@ async function runAcpTurn(
       usedAt: Date.now(),
     };
     const takesImages = Boolean((capabilities.promptCapabilities as Update | undefined)?.image);
-    const turn = turnText(request, current, fresh, includeOwnReplies, seesImages && takesImages);
+    const turn = turnText(
+      request,
+      current,
+      fresh,
+      includeOwnReplies || Boolean(request.model.cliProfile),
+      seesImages && takesImages,
+    );
     if (turn.leftOut) {
       getLogger().warn("The agent CLI does not take images; the message's images were left out", {
         agent: descriptor.id,
@@ -634,6 +640,7 @@ async function runAcpTurn(
     // Helpers read the answer from here.
     push(replyText.trim() ? { type: "done", text: replyText } : { type: "done" });
   } catch (error) {
+    if (controller.signal.reason instanceof ClientError) throw controller.signal.reason;
     if (error instanceof TurnAborted || (signal.aborted && !violation)) {
       // Stopped before the CLI said anything about the new message: it may never have received
       // it, so the next turn starts over from the chat rather than skip what it was sent.

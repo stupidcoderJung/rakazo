@@ -19,7 +19,12 @@ import type { ProbedCliModels } from "../runtime/acp/acp-probe.js";
 import { probeAcpAgent, raceAbort } from "../runtime/acp/acp-probe.js";
 
 import { agentCli, connectableAgentClis, hasOwnerCliProfiles } from "./agent-clis.js";
-import { checkOwnerProfileRoot, legacyProfileDirectory, ownerCliHome, ownerProfileDirectory } from "./owner-cli-profile.js";
+import {
+  checkOwnerProfileRoot,
+  legacyProfileDirectory,
+  ownerCliHome,
+  ownerProfileDirectory,
+} from "./owner-cli-profile.js";
 import { PERSONAL_CLI_BILLING_REFUSAL, personalCliAccessCheck } from "./personal-access.js";
 
 export { removeOwnerCliAccounts } from "./owner-cli-profile.js";
@@ -82,7 +87,7 @@ export async function finishOwnerCliCleanup(
 export async function signInOwnerCli(
   provider: string,
   ownerId: string,
-  deps: { prisma: PrismaClient; billingEnabled?: boolean },
+  deps: { prisma: PrismaClient; billingEnabled?: boolean; jobs: JobPublisher },
   authorize: (url: string) => Promise<string>,
   signal: AbortSignal,
 ) {
@@ -98,9 +103,12 @@ export async function signInOwnerCli(
     throw new ConnectionSetupError("Personal CLI sign-in is unavailable.");
   }
   const profileId = randomUUID();
+  const cleanup = ownerCliCleanupJob(provider, ownerId, profileId);
+  // Longer than the login session. Saving the credential cancels this in the same transaction.
+  await deps.jobs.enqueue({ ...cleanup, availableAt: new Date(Date.now() + 24 * 60 * 60_000) });
   const home = await ownerCliHome(root, provider, ownerId, profileId);
   const discard = () =>
-    bestEffort("remove unused personal CLI profile", rm(home, { recursive: true, force: true }));
+    bestEffort("remove unused personal CLI profile", finishOwnerCliCleanup(deps.jobs, cleanup));
   try {
     await info.descriptor.signInOwner(home, authorize, signal);
     const models = await probeAcpAgent(info.descriptor.forOwnerHome(home), { signal });
