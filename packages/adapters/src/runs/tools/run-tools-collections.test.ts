@@ -23,7 +23,7 @@ it.each([
   const call = {
     args,
     finish: async (result: unknown) => result,
-  } as ToolCall;
+  } as unknown as ToolCall;
 
   const result = await collectionTools[name]!(ctx, call);
 
