@@ -62,7 +62,7 @@ export type SpaceDeletionDeps = {
     "disconnectSpace" | "disconnectOwner" | "disconnectUser"
   >;
   /** Removes deleted page links' tokens from a remote secret store. */
-  secrets?: Pick<SecretStore, "delete">;
+  secrets?: Pick<SecretStore, "delete"> & Partial<Pick<SecretStore, "load">>;
 };
 
 /** Keep provider handles available until the disconnect has been confirmed. */

@@ -35,7 +35,7 @@ export function accountDeletionHooks(
     beforeDeleteUser: async (userId) => {
       // Calendar cleanup and billing run under the Space claims, before content teardown.
       await deleteAccountContent({ ...spaceDeletion, events: deps.events, billing }, userId);
-      await removeOwnerCliAccounts(userId);
+      await removeOwnerCliAccounts(userId, prisma, spaceDeletion.secrets);
       await removePiUserSessions(dataDir, userId);
       await logged("push token removal failed", pushTokens.remove(userId));
       // Before the rows go with the account, so its phones' cards end too.
