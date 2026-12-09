@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { enabledWorkspaceApps, toggleStoredLab, WORKSPACE_APPS } from "./labs.js";
+import {
+  enabledWorkspaceApps,
+  hasLab,
+  resolveLabs,
+  toggleStoredLab,
+  WORKSPACE_APPS,
+} from "./labs.js";
 
 describe("labs helpers", () => {
   it("toggleStoredLab updates only the named feature while preserving unknown keys", () => {
@@ -22,9 +28,10 @@ describe("labs helpers", () => {
     expect(enabledWorkspaceApps([])).toEqual([]);
     expect(enabledWorkspaceApps(["brief_updates"])).toEqual([]);
     expect(enabledWorkspaceApps(["board"])).toEqual([WORKSPACE_APPS[2]]);
-    expect(enabledWorkspaceApps(["collections", "calendar", "board", "mail"])).toEqual(
-      WORKSPACE_APPS,
-    );
+    expect(enabledWorkspaceApps(["collections", "calendar", "board", "mail"])).toEqual([
+      WORKSPACE_APPS[0],
+      WORKSPACE_APPS[2],
+    ]);
     expect(WORKSPACE_APPS.map((app) => app.id)).toEqual([
       "mail",
       "calendar",
