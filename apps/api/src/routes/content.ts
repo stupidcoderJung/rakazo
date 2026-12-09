@@ -6,9 +6,14 @@ import {
   attachmentMaxBytes,
 } from "@rakazo/contracts";
 import { AttachmentValidationError, ClientError } from "@rakazo/core";
-import { IsolationError, LISTED_ARTIFACT, memberVisibleWhere } from "@rakazo/db";
+import {
+  IsolationError,
+  LISTED_ARTIFACT,
+  MEDIA_OPERATION_KINDS,
+  memberVisibleWhere,
+  readUsageBreakdown,
+} from "@rakazo/db";
 import { requireIdentityConfirmation } from "../auth/identity-confirmation.js";
-import { MEDIA_OPERATION_KINDS, readUsageBreakdown } from "../billing/usage-breakdown.js";
 import { exportBotManifest } from "../bots/bot-export.js";
 import {
   createOwnedArtifact,
@@ -144,13 +149,20 @@ export function contentRoutes(ctx: RouterContext) {
           createdAt: row.createdAt.toISOString(),
         }));
       }),
-      limits: authed.usage.limits.handler(({ context }) =>
+      limits: authed.usage.limits.handler(({ context, input }) =>
         readMemberPlanLimits(
           deps.prisma,
           deps.secrets,
           context.actor.userId,
           deps.planLimits ?? planLimitsReader,
           (secretId, provider) => refreshExpiredCredential(context.actor, secretId, provider),
+          input
+            ? {
+                refresh: input.refresh,
+                credentialId: input.credentialId,
+                includeUnavailable: input.includeUnavailable,
+              }
+            : undefined,
         ),
       ),
       summary: authed.usage.summary.handler(async ({ context }) => {

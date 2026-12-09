@@ -1,9 +1,17 @@
 import { z } from "zod";
 
 /** Finished features each account opts into from Settings, so they stay out of everyone's way. */
-export const LAB_FEATURES = ["board", "brief_updates"] as const;
-export const LabFeatureSchema = z.enum(LAB_FEATURES);
+export const LabFeatureSchema = z.enum([
+  "mail",
+  "calendar",
+  "board",
+  "collections",
+  "brief_updates",
+]);
 export type LabFeature = z.infer<typeof LabFeatureSchema>;
+
+// Calendar and collections remain recognizable to clients until their data can move with an account.
+export const LAB_FEATURES: readonly LabFeature[] = ["mail", "board", "brief_updates"];
 
 /** The saved list, keeping only features this release still knows. */
 export function parseLabs(stored: readonly string[] | null | undefined): LabFeature[] {
@@ -19,7 +27,7 @@ export function resolveLabs(
 }
 
 export function hasLab(stored: readonly string[] | null | undefined, feature: LabFeature) {
-  return Boolean(stored?.includes(feature));
+  return LAB_FEATURES.includes(feature) && Boolean(stored?.includes(feature));
 }
 
 export function withLab(
@@ -28,4 +36,36 @@ export function withLab(
   enabled: boolean,
 ): LabFeature[] {
   return LAB_FEATURES.filter((lab) => (lab === feature ? enabled : hasLab(stored, lab)));
+}
+
+/** Updates one feature on the stored array while keeping every other key, including unknown ones. */
+export function toggleStoredLab(
+  stored: readonly string[] | null | undefined,
+  feature: LabFeature,
+  enabled: boolean,
+): string[] {
+  const rest = (stored ?? []).filter((lab) => lab !== feature);
+  return enabled ? [...rest, feature] : rest;
+}
+
+export type WorkspaceAppDescriptor = {
+  readonly id: LabFeature;
+  readonly webPath: `/app/${string}`;
+  readonly mobilePath: `/${string}`;
+};
+
+/** Workspace apps in their fixed rail and menu order. */
+export const WORKSPACE_APPS = [
+  { id: "mail", webPath: "/app/mail", mobilePath: "/mail" },
+  { id: "calendar", webPath: "/app/calendar", mobilePath: "/calendar" },
+  { id: "board", webPath: "/app/board", mobilePath: "/board" },
+  { id: "collections", webPath: "/app/collections", mobilePath: "/collections" },
+] as const satisfies readonly WorkspaceAppDescriptor[];
+
+export type WorkspaceAppId = (typeof WORKSPACE_APPS)[number]["id"];
+
+export function enabledWorkspaceApps(
+  labs: readonly string[] | null | undefined,
+): readonly WorkspaceAppDescriptor[] {
+  return WORKSPACE_APPS.filter((app) => hasLab(labs, app.id));
 }

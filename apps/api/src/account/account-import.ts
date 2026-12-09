@@ -734,10 +734,11 @@ class AccountImporter implements ArchiveSink {
       }
       case "page": {
         space.pageVersions.set(record.id, 0);
-        const id = newId();
+        const pageId = newId();
+        const pinnedAt = date(record.pinnedAt);
         await prisma.page.create({
           data: {
-            id,
+            id: pageId,
             spaceId,
             userId,
             botId: space.optional(record.botId),
@@ -745,7 +746,7 @@ class AccountImporter implements ArchiveSink {
             title: record.title,
             icon: isPageIcon(record.icon) ? record.icon : null,
             iconColor: record.iconColor ?? null,
-            pinnedAt: date(record.pinnedAt),
+            pinnedAt,
             currentVersion: record.currentVersion,
             createdAt: new Date(record.createdAt),
             updatedAt: new Date(record.updatedAt),
@@ -754,7 +755,7 @@ class AccountImporter implements ArchiveSink {
         const values = record.readerState;
         if (values && Object.keys(values).length) {
           await runAsSystem("restore saved values for the importing page owner", () =>
-            savePageState(prisma, { id, spaceId }, userId, values),
+            savePageState(prisma, { id: pageId, spaceId }, userId, values),
           );
         }
         return;
