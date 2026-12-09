@@ -541,6 +541,7 @@ export async function listCollectionRecords(
           ...baseWhere,
           OR: [
             ...tokenSets.map((tokens) => ({ searchTokens: { hasEvery: tokens } })),
+            { searchTokens: { isEmpty: true } },
             { keys: { some: { value: { contains: rawQuery, mode: "insensitive" } } } },
           ],
         }

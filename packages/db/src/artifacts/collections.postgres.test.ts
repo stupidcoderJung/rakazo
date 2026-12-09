@@ -1,9 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "../database/client.js";
 import { createDb } from "../database/client.js";
 import { asSystem, runAsSystem, runAsTenant } from "../database/row-security.js";
 import { provisionMessagingIdentity } from "../messaging/messaging.js";
+import { LocalKeyProvider, masterKeysFromEnv } from "../encryption/content-keys.js";
 import { createThreadEvents } from "../threads/events.js";
 import {
   createWorkspaceCalendarEntry,
@@ -246,6 +247,49 @@ describe.skipIf(!enabled)("collections & calendar (PostgreSQL)", () => {
         listCollectionRecordRelations(prisma, ownerActor, people.id, person.id),
       ),
     ).toEqual([]);
+  });
+
+  it("finds plaintext records in a collection that also contains encrypted records", async () => {
+    const actor = { spaceId: owner.spaceId, userId: owner.userId };
+    const keyProvider = new LocalKeyProvider([
+      { id: "collection-search-test", key: randomBytes(32) },
+      ...masterKeysFromEnv(),
+    ]);
+    const encrypted = createDb(databaseUrl!, { keyProvider, encryptContent: true });
+    const plaintext = createDb(databaseUrl!, { keyProvider, encryptContent: false });
+    try {
+      const collection = await runAsTenant(actor, () =>
+        createCollection(encrypted.prisma, actor, {
+          name: "Contacts",
+          fields: [{ id: "title", name: "Name", type: "text", primary: true }],
+        }),
+      );
+      const collectionId = collection.id;
+      await runAsTenant(actor, () =>
+        saveCollectionRecord(encrypted.prisma, actor, {
+          collectionId,
+          values: { title: "Ada Lovelace" },
+        }),
+      );
+      const record = await runAsTenant(actor, () =>
+        saveCollectionRecord(plaintext.prisma, actor, {
+          collectionId,
+          values: { title: "Grace Hopper" },
+        }),
+      );
+
+      const found = await runAsTenant(actor, () =>
+        listCollectionRecords(encrypted.prisma, actor, { collectionId, query: "Grace" }),
+      );
+      expect(found.map((candidate) => candidate.id)).toEqual([record.id]);
+    } finally {
+      await Promise.all(
+        [encrypted, plaintext].map(async (db) => {
+          await db.prisma.$disconnect();
+          await db.pool.end();
+        }),
+      );
+    }
   });
 
   it("notifies pinned collection readers after a metadata change", async () => {
