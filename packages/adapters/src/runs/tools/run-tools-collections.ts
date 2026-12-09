@@ -9,6 +9,7 @@ import {
   IsoDate,
   UpdateCollectionInput,
 } from "@rakazo/contracts";
+import { containsSecret } from "@rakazo/core";
 import {
   archiveCollectionRecord,
   createCollection,
@@ -103,6 +104,11 @@ export const collectionTools: ToolHandlers = {
   save_collection: async (ctx, call) => {
     const parsed = SaveCollectionArgs.safeParse(call.args);
     if (!parsed.success) return call.finish({ error: "Invalid arguments for save_collection." });
+    if (containsSecret(parsed.data, ctx.secrets)) {
+      return call.finish({
+        error: "The collection changes contain a secret value. Remove it and try again.",
+      });
+    }
     const actor = actorOf(ctx);
     const { collection_id, name, icon, fields, views, records } = parsed.data;
     const hasSchemaUpdate =
@@ -217,6 +223,11 @@ export const collectionTools: ToolHandlers = {
         includeCancelled: data.include_cancelled,
       });
       return call.finish({ entries });
+    }
+    if (containsSecret(data, ctx.secrets)) {
+      return call.finish({
+        error: "The calendar changes contain a secret value. Remove it and try again.",
+      });
     }
     if (data.action === "create") {
       if (!data.title || !data.starts_at) {
