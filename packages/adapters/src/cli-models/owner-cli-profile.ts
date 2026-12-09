@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, watch } from "node:fs";
-import { lstat, mkdir, rm } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { lstat, mkdir, rename, rm } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { ConnectionSetupError } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 
@@ -14,17 +14,30 @@ export async function removeOwnerCliAccounts(ownerId: string) {
     await rm(ownerDirectory(root, ownerId), { recursive: true, force: true });
 }
 
+export function legacyProfileDirectory(
+  root: string,
+  provider: string,
+  ownerId: string,
+  profileId: string,
+) {
+  return join(
+    root,
+    createHash("sha256")
+      .update(JSON.stringify([provider, ownerId, profileId]))
+      .digest("hex"),
+  );
+}
+
 export function ownerProfileDirectory(
   root: string,
   provider: string,
   ownerId: string,
   profileId: string,
 ) {
-  const name = createHash("sha256")
-    .update(JSON.stringify([provider, ownerId, profileId]))
-    .digest("hex")
-    .slice(0, 32);
-  return join(ownerDirectory(root, ownerId), name);
+  return join(
+    ownerDirectory(root, ownerId),
+    basename(legacyProfileDirectory(root, provider, ownerId, profileId)).slice(0, 32),
+  );
 }
 
 /** Stop this turn as soon as the owner or generation is removed on the shared volume. */
@@ -59,6 +72,20 @@ export async function ownerCliHome(
   await checkDirectory(root);
   const owner = ownerDirectory(root, ownerId);
   const home = ownerProfileDirectory(root, provider, ownerId, profileId);
+  if (!create && !existsSync(home)) {
+    const legacy = legacyProfileDirectory(root, provider, ownerId, profileId);
+    if (existsSync(legacy)) {
+      await mkdir(owner, { mode: 0o700, recursive: true });
+      await checkDirectory(owner);
+      try {
+        await checkDirectory(legacy);
+        await rename(legacy, home);
+      } catch (error) {
+        // Another worker may have just moved this same immutable generation.
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !existsSync(home)) throw error;
+      }
+    }
+  }
   for (const directory of [owner, home, join(home, "run"), join(home, "tmp")]) {
     if (create)
       try {

@@ -19,7 +19,11 @@ import type { ProbedCliModels } from "../runtime/acp/acp-probe.js";
 import { probeAcpAgent, raceAbort } from "../runtime/acp/acp-probe.js";
 
 import { agentCli, connectableAgentClis, hasOwnerCliProfiles } from "./agent-clis.js";
-import { ownerCliHome, ownerProfileDirectory } from "./owner-cli-profile.js";
+import {
+  legacyProfileDirectory,
+  ownerCliHome,
+  ownerProfileDirectory,
+} from "./owner-cli-profile.js";
 import { PERSONAL_CLI_BILLING_REFUSAL, personalCliAccessCheck } from "./personal-access.js";
 
 export { removeOwnerCliAccounts } from "./owner-cli-profile.js";
@@ -54,6 +58,10 @@ export async function removeOwnerCliProfile(provider: string, ownerId: string, p
     throw new ConnectionSetupError("Mount the personal CLI volume to retire this profile.");
   const home = ownerProfileDirectory(root, provider, ownerId, profileId);
   await rm(home, { recursive: true, force: true });
+  await rm(legacyProfileDirectory(root, provider, ownerId, profileId), {
+    recursive: true,
+    force: true,
+  });
 }
 
 export function ownerCliCleanupJob(provider: string, userId: string, profileId: string) {
