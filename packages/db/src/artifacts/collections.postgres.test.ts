@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { provisionMessagingIdentity } from "../messaging/messaging.js";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "../database/client.js";
 import { createDb } from "../database/client.js";
 import { asSystem, runAsSystem, runAsTenant } from "../database/row-security.js";
+import { provisionMessagingIdentity } from "../messaging/messaging.js";
+import { createThreadEvents } from "../threads/events.js";
 import {
   createWorkspaceCalendarEntry,
   listWorkspaceCalendarRange,
+  updateWorkspaceCalendarEntry,
 } from "./calendar.js";
 import {
   archiveCollectionRecord,
@@ -15,6 +17,7 @@ import {
   listCollectionRecords,
   listCollections,
   saveCollectionRecord,
+  updateCollection,
 } from "./collections.js";
 
 const databaseUrl = process.env.DATABASE_URL;
@@ -243,6 +246,54 @@ describe.skipIf(!enabled)("collections & calendar (PostgreSQL)", () => {
         listCollectionRecordRelations(prisma, ownerActor, people.id, person.id),
       ),
     ).toEqual([]);
+  });
+
+  it("notifies pinned collection readers after a metadata change", async () => {
+    const actor = { spaceId: owner.spaceId, userId: owner.userId };
+    const collection = await runAsTenant(actor, () =>
+      createCollection(prisma, actor, {
+        name: "Contacts",
+        fields: [{ id: "title", name: "Name", type: "text", primary: true }],
+      }),
+    );
+    const publishSpaceChange = vi.fn(async () => {});
+    const events = { ...createThreadEvents(prisma), publishSpaceChange };
+
+    await runAsTenant(actor, () =>
+      updateCollection(prisma, actor, { collectionId: collection.id, name: "Customers" }, events),
+    );
+
+    expect(publishSpaceChange.mock.calls).toEqual([
+      [actor.spaceId, "collections"],
+      [actor.spaceId, "pins"],
+    ]);
+  });
+
+  it("preserves distinct partial calendar updates made concurrently", async () => {
+    const actor = { spaceId: owner.spaceId, userId: owner.userId };
+    const entry = await runAsTenant(actor, () =>
+      createWorkspaceCalendarEntry(prisma, actor, {
+        title: "Launch review",
+        startsAt: "2026-07-10T14:00:00.000Z",
+        allDay: false,
+        status: "planned",
+      }),
+    );
+    const recordId = entry.recordId!;
+
+    await Promise.all([
+      runAsTenant(actor, () =>
+        updateWorkspaceCalendarEntry(prisma, actor, { recordId, title: "Launch check" }),
+      ),
+      runAsTenant(actor, () =>
+        updateWorkspaceCalendarEntry(prisma, actor, { recordId, status: "done" }),
+      ),
+    ]);
+
+    const record = await runAsTenant(actor, () =>
+      prisma.collectionRecord.findUniqueOrThrow({ where: { id: recordId } }),
+    );
+    expect(record.values).toMatchObject({ title: "Launch check", status: "done" });
   });
 
   it("projects dated records and calendar entries into calendar range", async () => {

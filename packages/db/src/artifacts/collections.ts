@@ -395,6 +395,9 @@ export async function updateCollection(
     },
   });
   await events?.publishSpaceChange?.(actor.spaceId, "collections");
+  if (input.name !== undefined || input.icon !== undefined || input.iconColor !== undefined) {
+    await events?.publishSpaceChange?.(actor.spaceId, "pins");
+  }
   return toCollectionDto(row);
 }
 

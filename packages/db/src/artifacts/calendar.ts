@@ -405,62 +405,72 @@ export async function updateWorkspaceCalendarEntry(
   input: UpdateCalendarEntryInput,
   events?: ThreadEvents,
 ): Promise<CalendarEntry> {
-  const existing = await prisma.collectionRecord.findFirst({
-    where: {
-      id: input.recordId,
-      spaceId: actor.spaceId,
-      archivedAt: null,
-      collection: {
+  const entry = await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw`
+      SELECT "id" FROM "collection_records"
+      WHERE "id" = ${input.recordId} AND "spaceId" = ${actor.spaceId} AND "archivedAt" IS NULL
+      FOR UPDATE
+    `;
+    const existing = await tx.collectionRecord.findFirst({
+      where: {
+        id: input.recordId,
+        spaceId: actor.spaceId,
         archivedAt: null,
-        ...memberVisibilityFilter(actor),
+        collection: {
+          archivedAt: null,
+          ...memberVisibilityFilter(actor),
+        },
       },
-    },
-    include: {
-      collection: { select: { id: true, fields: true, kind: true, memberUserId: true } },
-    },
-  });
-  if (!existing) throw new ClientError("NOT_FOUND", "Calendar entry not found");
-  if (actor.privateWritesOnly && existing.collection.memberUserId === null) {
-    throw new ClientError("FORBIDDEN", "Private chats can only modify private calendar entries");
-  }
-  if (existing.collection.kind !== CALENDAR_COLLECTION_KIND) {
-    throw new ClientError("BAD_REQUEST", "Only calendar entries can be edited from the calendar");
-  }
+      include: {
+        collection: { select: { id: true, fields: true, kind: true, memberUserId: true } },
+      },
+    });
+    if (!existing) throw new ClientError("NOT_FOUND", "Calendar entry not found");
+    if (actor.privateWritesOnly && existing.collection.memberUserId === null) {
+      throw new ClientError("FORBIDDEN", "Private chats can only modify private calendar entries");
+    }
+    if (existing.collection.kind !== CALENDAR_COLLECTION_KIND) {
+      throw new ClientError("BAD_REQUEST", "Only calendar entries can be edited from the calendar");
+    }
 
-  const nextStartsAt = input.startsAt !== undefined ? new Date(input.startsAt) : existing.startsAt;
-  const nextEndsAt =
-    input.endsAt !== undefined ? (input.endsAt ? new Date(input.endsAt) : null) : existing.endsAt;
-  if (!nextStartsAt) {
-    throw new ClientError("BAD_REQUEST", "Calendar entry requires a start time");
-  }
-  if (nextEndsAt && nextEndsAt.getTime() < nextStartsAt.getTime()) {
-    throw new ClientError("BAD_REQUEST", "End time must be after start time");
-  }
+    const nextStartsAt =
+      input.startsAt !== undefined ? new Date(input.startsAt) : existing.startsAt;
+    const nextEndsAt =
+      input.endsAt !== undefined ? (input.endsAt ? new Date(input.endsAt) : null) : existing.endsAt;
+    if (!nextStartsAt) {
+      throw new ClientError("BAD_REQUEST", "Calendar entry requires a start time");
+    }
+    if (nextEndsAt && nextEndsAt.getTime() < nextStartsAt.getTime()) {
+      throw new ClientError("BAD_REQUEST", "End time must be after start time");
+    }
 
-  const currentValues = readRecordValues(existing.id, existing.values);
-  const nextValues: Record<string, unknown> = {
-    ...currentValues,
-    ...(input.title !== undefined ? { title: input.title } : {}),
-    ...(input.status !== undefined ? { status: input.status } : {}),
-    ...(input.notes !== undefined ? { notes: input.notes } : {}),
-  };
+    const currentValues = readRecordValues(existing.id, existing.values);
+    const nextValues: Record<string, unknown> = {
+      ...currentValues,
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.status !== undefined ? { status: input.status } : {}),
+      ...(input.notes !== undefined ? { notes: input.notes } : {}),
+    };
 
-  const updated = await prisma.collectionRecord.update({
-    where: { id: existing.id },
-    data: {
-      values: nextValues as Prisma.InputJsonValue,
-      startsAt: nextStartsAt,
-      endsAt: nextEndsAt,
-      ...(input.allDay !== undefined ? { allDay: input.allDay } : {}),
-    },
+    const updated = await tx.collectionRecord.update({
+      where: { id: existing.id },
+      data: {
+        values: nextValues as Prisma.InputJsonValue,
+        startsAt: nextStartsAt,
+        endsAt: nextEndsAt,
+        ...(input.allDay !== undefined ? { allDay: input.allDay } : {}),
+      },
+    });
+
+    return recordToCalendarEntry(
+      { ...updated, startsAt: nextStartsAt },
+      existing.collection.fields,
+      existing.collection.kind,
+    );
   });
 
   await events?.publishSpaceChange?.(actor.spaceId, "collections");
-  return recordToCalendarEntry(
-    { ...updated, startsAt: nextStartsAt },
-    existing.collection.fields,
-    existing.collection.kind,
-  );
+  return entry;
 }
 
 export async function deleteWorkspaceCalendarEntry(
