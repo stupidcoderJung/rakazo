@@ -12,7 +12,7 @@ import type {
   AgentRuntime,
   AgentRuntimeEvent,
 } from "@rakazo/adapter-kit";
-import { abortableDelay, pollUntil } from "@rakazo/core";
+import { abortableDelay, ClientError, pollUntil } from "@rakazo/core";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { isTerminatingReplyResult, terminatingReplyText } from "../../approvals/approval-effect.js";
 import { cliEnv, privateFolder } from "../../cli-models/cli-process.js";
@@ -78,7 +78,10 @@ type Update = Record<string, unknown>;
 
 interface AcpAgentRuntimeOptions {
   accessCheck?: PersonalCliAccessCheck;
-  ownerAgent?: (request: AgentRunRequest) => Promise<AcpAgentDescriptor>;
+  ownerAgent?: (
+    request: AgentRunRequest,
+    controller: AbortController,
+  ) => Promise<AcpAgentDescriptor>;
 }
 
 /**
@@ -111,7 +114,19 @@ export function acpAgentRuntime(
       const signal = context?.signal
         ? AbortSignal.any([context.signal, controller.signal])
         : controller.signal;
-      const turn = runAcpTurn(descriptor, request, context, signal, queue.push, options).then(
+      let authorized = !request.model.cliProfile;
+      const turn = runAcpTurn(
+        descriptor,
+        request,
+        context,
+        signal,
+        queue.push,
+        options,
+        controller,
+        () => {
+          authorized = true;
+        },
+      ).then(
         () => queue.close(),
         (error: unknown) => queue.fail(error instanceof Error ? error : new Error(String(error))),
       );
@@ -139,7 +154,8 @@ export function acpAgentRuntime(
         started ||
         context?.signal?.aborted ||
         failure instanceof OwnToolUseError ||
-        request.model.cliProfile !== undefined ||
+        !authorized ||
+        controller.signal.reason instanceof ClientError ||
         !backup ||
         !request.resolveFallbackModel
       ) {
@@ -173,10 +189,13 @@ async function runAcpTurn(
   signal: AbortSignal,
   push: (event: AgentRuntimeEvent) => void,
   options: AcpAgentRuntimeOptions,
+  controller: AbortController,
+  onAuthorized: () => void,
 ): Promise<void> {
   if (request.model.cliProfile) {
-    if (!options.ownerAgent) throw new Error("Connect your CLI account again.");
-    descriptor = await options.ownerAgent(request);
+    if (!options.ownerAgent) throw new ClientError("FORBIDDEN", "Connect your CLI account again.");
+    descriptor = await options.ownerAgent(request, controller);
+    onAuthorized();
   } else {
     const refusal = options.accessCheck
       ? await options.accessCheck()
@@ -522,7 +541,13 @@ async function runAcpTurn(
       usedAt: Date.now(),
     };
     const takesImages = Boolean((capabilities.promptCapabilities as Update | undefined)?.image);
-    const turn = turnText(request, current, fresh, includeOwnReplies, seesImages && takesImages);
+    const turn = turnText(
+      request,
+      current,
+      fresh,
+      includeOwnReplies || Boolean(request.model.cliProfile),
+      seesImages && takesImages,
+    );
     if (turn.leftOut) {
       getLogger().warn("The agent CLI does not take images; the message's images were left out", {
         agent: descriptor.id,
@@ -615,6 +640,7 @@ async function runAcpTurn(
     // Helpers read the answer from here.
     push(replyText.trim() ? { type: "done", text: replyText } : { type: "done" });
   } catch (error) {
+    if (controller.signal.reason instanceof ClientError) throw controller.signal.reason;
     if (error instanceof TurnAborted || (signal.aborted && !violation)) {
       // Stopped before the CLI said anything about the new message: it may never have received
       // it, so the next turn starts over from the chat rather than skip what it was sent.

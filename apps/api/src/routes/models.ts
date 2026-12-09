@@ -10,19 +10,20 @@ import {
   assertPersonalCliAvailable,
   compatibleEndpointPreset,
   connectablePersonalCli,
+  finishOwnerCliCleanup,
   hasOwnerCliProfiles,
   listModelCredentials,
   listPiCatalog,
   ModelSignInError,
   mediaModelsView,
   oauthCredentialEmail,
+  ownerCliCleanupJob,
   parseModelSecret,
   prepareStoredModelAuth,
   probeCatalogProviderModels,
   probeOpenAiCompatibleModels,
   probePersonalCliModels,
   providerCatalogCache,
-  removeOwnerCliProfile,
   selectDefaultCredentialId,
   serializeModelSecret,
   setMediaModel,
@@ -63,6 +64,7 @@ import { bestEffort, getLogger } from "@rakazo/logging";
 import { markExpectedFailure } from "@rakazo/logging/hono";
 import {
   assertCompatibleDefaultChange,
+  assertNoDanglingModelPins,
   disconnectedModelChoices,
   modelDisconnectPreview,
 } from "../bots/model-pins.js";
@@ -488,6 +490,7 @@ export function modelsRoutes(ctx: RouterContext) {
                       actor.userId,
                       {
                         prisma: deps.prisma,
+                        jobs: deps.jobs,
                         billingEnabled: deps.billing?.modelCreditsEnabled,
                       },
                       authorize,
@@ -506,6 +509,44 @@ export function modelsRoutes(ctx: RouterContext) {
                           target?.id ?? null,
                         );
                         const retained = await prepareModelReconnectSettings(deps, actor, current);
+                        const preference =
+                          current &&
+                          (await deps.prisma.userModelPreference.findUnique({
+                            where: {
+                              userId_credentialId: {
+                                userId: actor.userId,
+                                credentialId: current.id,
+                              },
+                            },
+                            select: { modelId: true },
+                          }));
+                        const modelId =
+                          [input.modelId, preference?.modelId, login.defaultModelId].find(
+                            (id): id is string => !!id && ids.includes(id),
+                          ) ?? ids[0];
+                        const secret = {
+                          kind: "cli" as const,
+                          profileId: login.profileId,
+                          enabledModelIds: ids,
+                          ...retained.settings,
+                        };
+                        if (current) {
+                          const targetScope = await modelRoleTarget(
+                            deps.prisma,
+                            actor,
+                            input.scope,
+                          );
+                          await assertNoDanglingModelPins(
+                            deps,
+                            actor,
+                            current,
+                            secret,
+                            modelId ?? "",
+                            input.makeDefault === false
+                              ? undefined
+                              : { spaceId: targetScope.scope === "space" ? actor.spaceId : null },
+                          );
+                        }
                         const saved = await persistModelCredential(
                           deps,
                           actor,
@@ -513,16 +554,10 @@ export function modelsRoutes(ctx: RouterContext) {
                             provider: input.provider,
                             credentialId: target?.id ?? null,
                             expectedSecret: retained.expectedSecret,
-                            plaintext: serializeModelSecret({
-                              kind: "cli",
-                              profileId: login.profileId,
-                              enabledModelIds: ids,
-                              ...retained.settings,
-                            }),
-                            modelId:
-                              input.modelId && ids.includes(input.modelId)
-                                ? input.modelId
-                                : (login.defaultModelId ?? ids[0]),
+                            retireCliProfileId: retained.oldProfileId,
+                            plaintext: serializeModelSecret(secret),
+                            claimCliProfileId: login.profileId,
+                            modelId,
                             label:
                               input.label ??
                               connectablePersonalCli(input.provider)?.connection.displayName,
@@ -537,10 +572,13 @@ export function modelsRoutes(ctx: RouterContext) {
                         if (retained.oldProfileId)
                           await bestEffort(
                             "remove replaced CLI profile",
-                            removeOwnerCliProfile(
-                              input.provider,
-                              actor.userId,
-                              retained.oldProfileId,
+                            finishOwnerCliCleanup(
+                              deps.jobs,
+                              ownerCliCleanupJob(
+                                input.provider,
+                                actor.userId,
+                                retained.oldProfileId,
+                              ),
                             ),
                           );
                         await bestEffort(
@@ -852,7 +890,7 @@ export function modelsRoutes(ctx: RouterContext) {
           provider: input.provider,
           credentialId: input.credentialId,
         });
-        const retired = await withTransactionRetry(() =>
+        const cleanup = await withTransactionRetry(() =>
           deps.prisma.$transaction(
             async (tx) => {
               const provider = modelCredentialProviderFilter(input.provider);
@@ -894,6 +932,19 @@ export function modelsRoutes(ctx: RouterContext) {
                     select: { id: true, ciphertext: true },
                   })
                 : [];
+              const jobs = [];
+              for (const row of secrets) {
+                const saved = parseModelSecret(await deps.secrets.load(row.ciphertext, row.id));
+                if (saved.kind === "cli" && saved.profileId) {
+                  const job = ownerCliCleanupJob(
+                    input.provider,
+                    context.actor.userId,
+                    saved.profileId,
+                  );
+                  await deps.jobs.enqueueIn(tx, job);
+                  jobs.push(job);
+                }
+              }
               await tx.userModelCredential.deleteMany({
                 where: { userId: context.actor.userId, id: { in: ids } },
               });
@@ -904,22 +955,16 @@ export function modelsRoutes(ctx: RouterContext) {
                   secretId: row.secretId,
                 });
               }
-              return secrets;
+              return jobs;
             },
             { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
           ),
         );
-        for (const row of retired ?? []) {
+        for (const job of cleanup ?? [])
           await bestEffort(
             "remove disconnected CLI profile",
-            (async () => {
-              const saved = parseModelSecret(await deps.secrets.load(row.ciphertext, row.id));
-              if (saved.kind === "cli" && saved.profileId) {
-                await removeOwnerCliProfile(input.provider, context.actor.userId, saved.profileId);
-              }
-            })(),
+            finishOwnerCliCleanup(deps.jobs, job),
           );
-        }
         (deps.providerCatalog ?? providerCatalogCache).invalidate(
           canonicalPiProviderId(input.provider),
         );

@@ -1,7 +1,70 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { existsSync, watch } from "node:fs";
+import { lstat, mkdir, rename } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { ConnectionSetupError } from "@rakazo/contracts";
+import { ClientError } from "@rakazo/core";
+
+export const ownerDirectory = (root: string, ownerId: string) =>
+  join(root, createHash("sha256").update(ownerId).digest("hex").slice(0, 32));
+
+/** Every ancestor must prevent other local users from replacing the next path component. */
+export async function checkOwnerProfileRoot(root: string) {
+  if (
+    process.platform !== "linux" ||
+    !isAbsolute(root) ||
+    root.split("/").some((part) => part === ".." || part === ".")
+  ) {
+    throw new ConnectionSetupError("Use an absolute, private Linux profile volume.");
+  }
+  const uid = process.getuid?.();
+  for (let path = root; ; path = dirname(path)) {
+    const info = await lstat(path);
+    const privateRoot = path === root;
+    const trusted = info.uid === uid || (!privateRoot && info.uid === 0);
+    const writable = (info.mode & 0o022) !== 0 && (info.mode & 0o1000) === 0;
+    if (!info.isDirectory() || !trusted || writable || (privateRoot && (info.mode & 0o077) !== 0))
+      throw new ConnectionSetupError("Mount the private CLI volume under a trusted directory.");
+    if (dirname(path) === path) break;
+  }
+}
+
+export function legacyProfileDirectory(
+  root: string,
+  provider: string,
+  ownerId: string,
+  profileId: string,
+) {
+  return join(
+    root,
+    createHash("sha256")
+      .update(JSON.stringify([provider, ownerId, profileId]))
+      .digest("hex"),
+  );
+}
+
+export function ownerProfileDirectory(
+  root: string,
+  provider: string,
+  ownerId: string,
+  profileId: string,
+) {
+  return join(
+    ownerDirectory(root, ownerId),
+    basename(legacyProfileDirectory(root, provider, ownerId, profileId)).slice(0, 32),
+  );
+}
+
+/** Stop this turn as soon as the owner or generation is removed on the shared volume. */
+export function watchOwnerProfile(home: string, controller: AbortController) {
+  const revoke = () =>
+    controller.abort(new ClientError("FORBIDDEN", "Your CLI connection was disconnected."));
+  const listener = watch(dirname(home), { signal: controller.signal }, (event) => {
+    if (event === "rename" && !existsSync(home)) revoke();
+  });
+  listener.on("error", revoke);
+  if (!existsSync(home)) revoke();
+}
 
 /** The configured volume is provisioned by the operator, shared by API and workers. */
 export async function ownerCliHome(
@@ -9,6 +72,7 @@ export async function ownerCliHome(
   provider: string,
   ownerId: string,
   profileId: string,
+  create = true,
 ): Promise<string> {
   if (process.platform !== "linux" || !isAbsolute(root) || !ownerId || !profileId || !provider) {
     throw new ConnectionSetupError("Personal CLI profiles require a private Linux volume.");
@@ -20,17 +84,30 @@ export async function ownerCliHome(
       throw new ConnectionSetupError("The personal CLI volume must be private to the server.");
     }
   }
-  await checkDirectory(root);
-  const name = createHash("sha256")
-    .update(JSON.stringify([provider, ownerId, profileId]))
-    .digest("hex");
-  const home = join(root, name);
-  for (const directory of [home, join(home, "run"), join(home, "tmp")]) {
-    try {
-      await mkdir(directory, { mode: 0o700 });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  await checkOwnerProfileRoot(root);
+  const owner = ownerDirectory(root, ownerId);
+  const home = ownerProfileDirectory(root, provider, ownerId, profileId);
+  if (!create && !existsSync(home)) {
+    const legacy = legacyProfileDirectory(root, provider, ownerId, profileId);
+    if (existsSync(legacy)) {
+      await mkdir(owner, { mode: 0o700, recursive: true });
+      await checkDirectory(owner);
+      try {
+        await checkDirectory(legacy);
+        await rename(legacy, home);
+      } catch (error) {
+        // Another worker may have just moved this same immutable generation.
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !existsSync(home)) throw error;
+      }
     }
+  }
+  for (const directory of [owner, home, join(home, "run"), join(home, "tmp")]) {
+    if (create)
+      try {
+        await mkdir(directory, { mode: 0o700 });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
     await checkDirectory(directory);
   }
   return home;

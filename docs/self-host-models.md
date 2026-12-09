@@ -253,7 +253,7 @@ system prompt rather than replacing it. Rakazo never reads or refreshes your Goo
 Install the official `agy` binary in the API and worker images or mount it on their
 `PATH`. Use the same version in both. Mount private persistent storage at the same
 absolute path in both services and set `RAKAZO_CLI_PROFILE_ROOT` to that directory.
-The directory must belong to the API and worker OS user with mode `0700`. In Kubernetes
+The directory must belong to the API and worker OS user with mode `0700`. Mount it under a path whose components cannot be replaced by other local users. In Kubernetes
 use a persistent volume accessible to every replica. Keep the volume out of bot computers
 and restrict access to backups, since the CLI stores Google sign-ins there.
 Leave model credit billing off. If a provider allowlist is configured, include `antigravity-cli`.
@@ -263,7 +263,7 @@ opens the Google sign-in link, and pastes the authorization code into Rakazo.
 Rakazo asks the signed-in CLI which models the account can run. In the bot's model
 settings choose a model on that connection to use Antigravity. Choose a regular
 model connection to use Pi. Members using the same bot each need their own connection
-for its CLI model. A scheduled run uses its routine owner's connection and delegated
+for its CLI model. After moving a Space to a different server, members must reconnect their CLI accounts there. A scheduled run uses its routine owner's connection and delegated
 work requires an identifiable originating run.
 
 ### Single-account host profile
