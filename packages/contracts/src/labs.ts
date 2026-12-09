@@ -1,9 +1,17 @@
 import { z } from "zod";
 
 /** Finished features each account opts into from Settings, so they stay out of everyone's way. */
-export const LAB_FEATURES = ["mail", "calendar", "board", "collections", "brief_updates"] as const;
-export const LabFeatureSchema = z.enum(LAB_FEATURES);
+export const LabFeatureSchema = z.enum([
+  "mail",
+  "calendar",
+  "board",
+  "collections",
+  "brief_updates",
+]);
 export type LabFeature = z.infer<typeof LabFeatureSchema>;
+
+// Calendar and collections remain recognizable to clients until their data can move with an account.
+export const LAB_FEATURES: readonly LabFeature[] = ["mail", "board", "brief_updates"];
 
 /** The saved list, keeping only features this release still knows. */
 export function parseLabs(stored: readonly string[] | null | undefined): LabFeature[] {
@@ -19,7 +27,7 @@ export function resolveLabs(
 }
 
 export function hasLab(stored: readonly string[] | null | undefined, feature: LabFeature) {
-  return Boolean(stored?.includes(feature));
+  return LAB_FEATURES.includes(feature) && Boolean(stored?.includes(feature));
 }
 
 export function withLab(

@@ -72,12 +72,17 @@ describe.skipIf(!enabled)("sidebar pins (PostgreSQL)", () => {
     }
   });
 
-  async function createPage(id: { spaceId: string; userId: string }, title: string) {
+  async function createPage(
+    id: { spaceId: string; userId: string },
+    title: string,
+    pinnedAt?: Date,
+  ) {
     return system.page.create({
       data: {
         spaceId: id.spaceId,
         userId: id.userId,
         title,
+        pinnedAt,
         versions: {
           create: {
             version: 1,
@@ -90,6 +95,26 @@ describe.skipIf(!enabled)("sidebar pins (PostgreSQL)", () => {
       select: { id: true, title: true },
     });
   }
+
+  it("mirrors the previous release's pinnedAt inserts and updates", async () => {
+    const actor = actorFor(owner, "owner@rakazo.test");
+    const pinnedAt = new Date("2026-07-01T12:00:00.000Z");
+    const inserted = await createPage(owner, "Imported page", pinnedAt);
+    const updated = await createPage(owner, "Pinned later");
+
+    await runAsTenant(actor, async () => {
+      const pin = await pinSidebarPage(prisma, actor, inserted.id);
+      expect(pin.createdAt).toBe(pinnedAt.toISOString());
+
+      await prisma.page.update({ where: { id: updated.id }, data: { pinnedAt } });
+      expect((await listSidebarPins(prisma, actor)).map((pin) => pin.pageId)).toEqual([
+        inserted.id,
+        updated.id,
+      ]);
+      await prisma.page.update({ where: { id: inserted.id }, data: { pinnedAt: null } });
+      expect((await listSidebarPins(prisma, actor)).map((pin) => pin.pageId)).toEqual([updated.id]);
+    });
+  });
 
   it("pins, reorders, unpins, dual-writes Page.pinnedAt, and signals pins changes", async () => {
     const actor = actorFor(owner, "owner@rakazo.test");

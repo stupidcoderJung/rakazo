@@ -295,18 +295,16 @@ export async function pinPage(
     pinsChanged,
   } = await stillThere(
     prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`
+        SELECT "id" FROM "pages"
+        WHERE "id" = ${pageId} AND "spaceId" = ${actor.spaceId} AND "userId" = ${actor.userId}
+        FOR UPDATE
+      `;
       const current = await tx.page.findUniqueOrThrow({
         where: { id: pageId },
         select: summarySelect,
       });
       const needsPageUpdate = (current.pinnedAt !== null) !== pinned;
-      const savedPage = needsPageUpdate
-        ? await tx.page.update({
-            where: { id: pageId },
-            data: { pinnedAt: pinned ? new Date() : null },
-            select: summarySelect,
-          })
-        : current;
       let pinMutated = false;
       if (pinned) {
         const existing = await tx.sidebarPin.findUnique({
@@ -341,6 +339,13 @@ export async function pinPage(
         });
         pinMutated = deleted.count > 0;
       }
+      const savedPage = needsPageUpdate
+        ? await tx.page.update({
+            where: { id: pageId },
+            data: { pinnedAt: pinned ? new Date() : null },
+            select: summarySelect,
+          })
+        : current;
       return { page: savedPage, pageChanged: needsPageUpdate, pinsChanged: pinMutated };
     }),
   );

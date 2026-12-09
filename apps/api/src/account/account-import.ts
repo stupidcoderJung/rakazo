@@ -758,22 +758,6 @@ class AccountImporter implements ArchiveSink {
             savePageState(prisma, { id: pageId, spaceId }, userId, values),
           );
         }
-        if (pinnedAt) {
-          const last = await prisma.sidebarPin.findFirst({
-            where: { spaceId, userId },
-            orderBy: { position: "desc" },
-            select: { position: true },
-          });
-          await prisma.sidebarPin.create({
-            data: {
-              spaceId,
-              userId,
-              pageId,
-              position: (last?.position ?? 0) + 1024,
-              createdAt: pinnedAt,
-            },
-          });
-        }
         return;
       }
       case "page_version": {

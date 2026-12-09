@@ -22,7 +22,7 @@ import type {
   SettingsScope,
   SpaceChangeKind,
 } from "@rakazo/contracts";
-import { toggleStoredLab } from "@rakazo/contracts";
+import { LAB_FEATURES, toggleStoredLab } from "@rakazo/contracts";
 import {
   abortableDelay,
   approvalModeFromPreference,
@@ -268,6 +268,7 @@ export function accountRoutes(ctx: RouterContext) {
         const computeNextLabs = (currentLabs: readonly string[]) => {
           if (input.labToggle !== undefined) {
             const { feature, enabled } = input.labToggle;
+            if (!LAB_FEATURES.includes(feature)) return undefined;
             return toggleStoredLab(
               currentLabs,
               feature,

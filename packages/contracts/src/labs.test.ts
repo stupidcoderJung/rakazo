@@ -33,3 +33,9 @@ describe("labs helpers", () => {
     ]);
   });
 });
+
+it("keeps collections and calendar unavailable while account archives omit their data", () => {
+  expect(resolveLabs(["collections", "mail"], ["calendar", "board"])).toEqual(["mail", "board"]);
+  expect(hasLab(["collections"], "collections")).toBe(false);
+  expect(hasLab(["calendar"], "calendar")).toBe(false);
+});

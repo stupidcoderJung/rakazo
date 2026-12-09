@@ -705,7 +705,7 @@ export function createRouterContext(deps: RouterDeps) {
   });
 
   const calendarEnabled = authed.use(async ({ context, next }) => {
-    if (deps.env?.deploymentLabs?.includes("calendar")) return next();
+    if (hasLab(deps.env?.deploymentLabs, "calendar")) return next();
     const user = await deps.prisma.user.findUnique({
       where: { id: context.actor.userId },
       select: { labs: true },
@@ -717,7 +717,7 @@ export function createRouterContext(deps: RouterDeps) {
   });
 
   const collectionsEnabled = authed.use(async ({ context, next }) => {
-    if (deps.env?.deploymentLabs?.includes("collections")) return next();
+    if (hasLab(deps.env?.deploymentLabs, "collections")) return next();
     const user = await deps.prisma.user.findUnique({
       where: { id: context.actor.userId },
       select: { labs: true },
