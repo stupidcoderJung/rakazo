@@ -340,8 +340,10 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       unreferencedMachines: machineCleanupRecords(jobs),
     }));
   const memoryProviders = new SpaceMemoryProviderResolver(prisma, secrets);
-  const oauthLogins = new PiOAuthLogins<ModelCredential>(undefined, { prisma, secrets }, (ended) =>
-    recordSignInEnded(analytics, ended),
+  const oauthLogins = new PiOAuthLogins<ModelCredential>(
+    undefined,
+    { prisma, secrets, realtime },
+    (ended) => recordSignInEnded(analytics, ended),
   );
   const home = createAgentHomeStore(env.dataDir, prisma, process.env, env.workspaceSaveLimits);
   void home.removeStaleStaging().catch((error) => getLogger().error("home staging cleanup", error));
