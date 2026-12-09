@@ -183,12 +183,12 @@ export function createPageAppController(api: PageAppApi, host: PageAppHost) {
     const pending = saving !== null || Object.keys(unsaved).length > 0;
     if (!force && key === shown && (!stateChanged || pending)) return;
     if (force || runtime === null) runtime = await api.runtime();
-    const sources = await imageSources(next.page);
+    const renderedImages = await imageSources(next.page);
     const state = { ...next.page.readerState, ...editsDuringRead };
     const document = pageViewerDocument({
       runtime,
       code: next.page.code,
-      images: sources,
+      images: renderedImages,
       theme: host.theme(),
       errorTitle: t("Page failed to load."),
       surface: host.surface(),
