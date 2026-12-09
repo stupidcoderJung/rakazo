@@ -422,9 +422,7 @@ export async function archiveCollection(
     },
   });
   await events?.publishSpaceChange?.(actor.spaceId, "collections");
-  if (archived) {
-    await events?.publishSpaceChange?.(actor.spaceId, "pins");
-  }
+  await events?.publishSpaceChange?.(actor.spaceId, "pins");
   return toCollectionDto(row);
 }
 

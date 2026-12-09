@@ -12,6 +12,7 @@ import {
   updateWorkspaceCalendarEntry,
 } from "./calendar.js";
 import {
+  archiveCollection,
   archiveCollectionRecord,
   createCollection,
   listCollectionRecordRelations,
@@ -292,7 +293,7 @@ describe.skipIf(!enabled)("collections & calendar (PostgreSQL)", () => {
     }
   });
 
-  it("notifies pinned collection readers after a metadata change", async () => {
+  it("notifies pinned collection readers after a rename and archive changes", async () => {
     const actor = { spaceId: owner.spaceId, userId: owner.userId };
     const collection = await runAsTenant(actor, () =>
       createCollection(prisma, actor, {
@@ -311,6 +312,18 @@ describe.skipIf(!enabled)("collections & calendar (PostgreSQL)", () => {
       [actor.spaceId, "collections"],
       [actor.spaceId, "pins"],
     ]);
+
+    for (const archived of [true, false]) {
+      publishSpaceChange.mockClear();
+      await runAsTenant(actor, () =>
+        archiveCollection(prisma, actor, collection.id, archived, events),
+      );
+
+      expect(publishSpaceChange.mock.calls).toEqual([
+        [actor.spaceId, "collections"],
+        [actor.spaceId, "pins"],
+      ]);
+    }
   });
 
   it("preserves distinct partial calendar updates made concurrently", async () => {
@@ -338,6 +351,49 @@ describe.skipIf(!enabled)("collections & calendar (PostgreSQL)", () => {
       prisma.collectionRecord.findUniqueOrThrow({ where: { id: recordId } }),
     );
     expect(record.values).toMatchObject({ title: "Launch check", status: "done" });
+  });
+
+  it("does not bring a cancelled meeting back through its calendar booking", async () => {
+    const actor = { spaceId: owner.spaceId, userId: owner.userId };
+    const startsAt = new Date("2026-07-10T14:00:00.000Z");
+    const session = await system.meetingSession.create({
+      data: {
+        ...actor,
+        botId: owner.botId,
+        provider: "fixture",
+        platform: "fixture",
+        status: "failed",
+        scheduledFor: startsAt,
+        expiresAt: new Date("2026-07-11T14:00:00.000Z"),
+      },
+    });
+    const connection = await system.meetingCalendarConnection.create({
+      data: {
+        ...actor,
+        id: randomUUID(),
+        provider: "fixture",
+        bookings: {
+          create: { eventId: "meeting", sessionId: session.id, startsAt, configDigest: "fixture" },
+        },
+      },
+    });
+
+    try {
+      const input = {
+        from: new Date("2026-07-01T00:00:00.000Z"),
+        to: new Date("2026-07-31T00:00:00.000Z"),
+      };
+      const entries = await runAsTenant(actor, () =>
+        listWorkspaceCalendarRange(prisma, actor, input),
+      );
+      expect(entries).toEqual([]);
+      const withCancelled = await runAsTenant(actor, () =>
+        listWorkspaceCalendarRange(prisma, actor, { ...input, includeCancelled: true }),
+      );
+      expect(withCancelled).toMatchObject([{ status: "cancelled", meetingSessionId: session.id }]);
+    } finally {
+      await system.meetingCalendarConnection.delete({ where: { id: connection.id } });
+    }
   });
 
   it("projects dated records and calendar entries into calendar range", async () => {
