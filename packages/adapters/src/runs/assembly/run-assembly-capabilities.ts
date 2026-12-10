@@ -39,6 +39,7 @@ import { sandboxKindCapabilities } from "../../computers/sandbox/sandbox-kind-ca
 import { grantedPhones } from "../../devices/registry/paired-phones.js";
 import { PHONE_APP_USAGE_TOOL } from "../../devices/tools/phone-app-usage.tool-definition.js";
 import type { RunMediaSources } from "../../media/media-sources.js";
+import { teamChatRunCapabilities } from "../../messaging/team-chat/team-chat-tools.js";
 import { approvedModelCreditOffering } from "../../model-credits/offerings.js";
 import { resolveDeploymentModel } from "../../models/deployment-model.js";
 import {
@@ -56,7 +57,11 @@ import { paymentWalletConnected } from "../../payments/payment-wallets.js";
 import { phoneCallToolAccess } from "../../phone-calls/phone-call-tool-access.js";
 import { backOffRoutineAfterAccountError } from "../../routines/routine-backoff.js";
 import { pauseRoutineAfterRepeatedFailures } from "../../routines/routine-failure-pause.js";
-import { ROUTINE_MCP_EVENT_NOTE_START } from "../../routines/routine-watch.prompt.js";
+import {
+  ROUTINE_APP_DATA_NOTE,
+  ROUTINE_MCP_EVENT_NOTE_START,
+  ROUTINE_RESTOCK_NOTE_START,
+} from "../../routines/routine-watch.prompt.js";
 import { filterStrategicInitiativeTools } from "../../routines/strategic-initiative.js";
 import {
   createEarlierFileQueue,
@@ -100,6 +105,7 @@ import { refreshTakeoverContinuePlan } from "../turn/takeover-resume.js";
 import { historyReplaysOutsideContent, historyToolResults } from "../turn/tool-step-calls.js";
 import type { ThreadHistory, TurnContext } from "./run-assembly-history.js";
 import type { ConnectedRun, RunRecords, SavedTurn } from "./run-assembly-records.js";
+import { runBrowserRouting } from "./run-browser-routing.js";
 import { lazyRunComputer } from "./run-computer.js";
 import { BOT_DIRECTORY_LIMIT } from "./run-instructions.prompt.js";
 import { runReplyMode } from "./run-replies.prompt.js";
@@ -111,7 +117,7 @@ export async function startTurnModel(
   parts: { saved: SavedTurn; records: RunRecords },
 ) {
   const { deps, run, runId, workerId, fence, attempt, secrets: runSecrets } = hold;
-  const { pinnedComputerFailure, pinnedComputerModels } = parts.saved;
+  const { pinnedTurnFailure, pinnedTurnModels } = parts.saved;
   const { bot, main, modelChoice, modelLocked, lockedTurnError, overrideCredential, settings } =
     parts.records;
   const runDeployment = deps.deploymentModelConfigured ? resolveDeploymentModel() : null;
@@ -124,7 +130,7 @@ export async function startTurnModel(
   };
   const runtimeFallback = runtimeFallbackModel(deps.runtime);
   const pinError =
-    !pinnedComputerModels &&
+    !pinnedTurnModels &&
     (run.modelPinned || modelLocked) &&
     !(
       (await modelCreditBillingEnabled(deps)) &&
@@ -135,6 +141,26 @@ export async function startTurnModel(
     )
       ? pinnedModelCredentialError(modelChoice, overrideCredential)
       : undefined;
+  const selected = pinnedTurnModels
+    ? {
+        provider: pinnedTurnModels.main.provider,
+        id: pinnedTurnModels.main.id,
+        thinkingLevel: pinnedTurnModels.main.thinkingLevel,
+        credential: null,
+        connectionId: pinnedTurnModels.main.connectionId,
+        fixedPersonalConnection: pinnedTurnModels.main.fixedPersonalConnection,
+      }
+    : selectConfiguredModel({
+        override: modelChoice,
+        overrideCredential,
+        main,
+        hostedProvider: (await modelCreditBillingEnabled(deps))
+          ? resolveDeploymentModel().provider
+          : undefined,
+        defaults,
+      });
+  const selectedProvider = selected.provider ?? runtimeFallback?.provider;
+  const selectedModelId = selected.id ?? runtimeFallback?.id;
   // A missing or refused connection of the user's own fails every scheduled run alike.
   const failRunBeforeModel = async (message: string, accountFailure = false) => {
     const failed = await failRunBeforeTurn(
@@ -156,7 +182,7 @@ export async function startTurnModel(
     }
   };
   if (
-    !pinnedComputerModels &&
+    !pinnedTurnModels &&
     modelChoice.modelProvider &&
     modelChoice.modelId &&
     agentCli(modelChoice.modelProvider)?.forOwnerHome &&
@@ -165,28 +191,8 @@ export async function startTurnModel(
     await failRunBeforeModel("Connect your CLI account before running this bot.", true);
     return;
   }
-  const selected = pinnedComputerModels
-    ? {
-        provider: pinnedComputerModels.main.provider,
-        id: pinnedComputerModels.main.id,
-        thinkingLevel: pinnedComputerModels.main.thinkingLevel,
-        credential: null,
-        connectionId: pinnedComputerModels.main.connectionId,
-        fixedPersonalConnection: pinnedComputerModels.main.fixedPersonalConnection,
-      }
-    : selectConfiguredModel({
-        override: modelChoice,
-        overrideCredential,
-        main,
-        hostedProvider: (await modelCreditBillingEnabled(deps))
-          ? resolveDeploymentModel().provider
-          : undefined,
-        defaults,
-      });
-  const selectedProvider = selected.provider ?? runtimeFallback?.provider;
-  const selectedModelId = selected.id ?? runtimeFallback?.id;
-  if (pinnedComputerFailure || lockedTurnError) {
-    await failRunBeforeModel((pinnedComputerFailure ?? lockedTurnError)!, !lockedTurnError);
+  if (pinnedTurnFailure || lockedTurnError) {
+    await failRunBeforeModel((pinnedTurnFailure ?? lockedTurnError)!, !lockedTurnError);
     return;
   }
   if (pinError) {
@@ -194,7 +200,7 @@ export async function startTurnModel(
     return;
   }
   if (
-    !pinnedComputerModels &&
+    !pinnedTurnModels &&
     (run.modelPinned || modelLocked) &&
     (selected.provider !== modelChoice.modelProvider || selected.id !== modelChoice.modelId)
   ) {
@@ -225,7 +231,7 @@ export async function startTurnModel(
       adminSettings: settings,
       thinkingLevel: selected.thinkingLevel,
     },
-    pinnedComputerModels,
+    pinnedTurnModels,
     backups,
     registerRunSecrets,
   );
@@ -271,6 +277,7 @@ export async function prepareRunComputer(
   if (!bot.computer) throw new Error("Bot has no computer");
   const storedComputer = bot.computer;
   const computerMode = parseComputerMode(storedComputer.scope);
+  const prepareBrowserRouting = runBrowserRouting(hold, parts.records, context, computerMode);
   const artifacts = deps.artifacts;
   const recentFilesInput = {
     context,
@@ -308,6 +315,7 @@ export async function prepareRunComputer(
         storedComputer.id,
         run.trigger === "routine" && computer.started === true ? routineSleepNotAfter() : undefined,
       );
+      await prepareBrowserRouting(computer);
       // Earlier attachments wait for the computer's first use; every start copies them
       // again, so they need no checkpoint, and each copy logs and skips its own failure.
       if (artifacts) {
@@ -478,12 +486,8 @@ export async function resolveRunCapabilities(
 ) {
   const { browser } = services;
   const { deps, run, runId } = hold;
-  const {
-    checkpointModelResolver,
-    pinnedComputerModels,
-    resolveCheckpointModel,
-    storedTurnCheckpoint,
-  } = parts.saved;
+  const { pinnedTurnModels, savedComputerMode, resolveCheckpointModel, storedTurnCheckpoint } =
+    parts.saved;
   const { bot, messagingChannelRun, nonOwnerChatRun, conversationRun, conversationThread, origin } =
     parts.records;
   const { cloudAgentPromise } = parts.connected;
@@ -545,7 +549,7 @@ export async function resolveRunCapabilities(
   // Pausing for the takeover saved nothing, so this turn saves the work from before and during it.
   if (hold.takeover.resumeCheckpoint) parts.computer.workspaceCheckpoint.markDirty();
   const { heldForTakeover } = hold.takeover;
-  const mainRunModel: AgentRunRequest["model"] = pinnedComputerModels?.main ?? {
+  const mainRunModel: AgentRunRequest["model"] = pinnedTurnModels?.main ?? {
     provider: runModelProvider,
     id: runModelId,
     ...(credential ? { connectionId: credential.id } : {}),
@@ -554,7 +558,7 @@ export async function resolveRunCapabilities(
   };
   // Saved identities win on resume, including when the setting was cleared meanwhile.
   const computerModel =
-    pinnedComputerModels?.computer ??
+    pinnedTurnModels?.computer ??
     // A paused turn resumes with the models it started with, even one saved before this setting.
     (scripted || storedTurnCheckpoint || !graphical
       ? undefined
@@ -606,7 +610,7 @@ export async function resolveRunCapabilities(
   const acceptsImages =
     deps.runtime.describe().capabilities.scripted ||
     modelSeesImages ||
-    Boolean(computerModel || checkpointModelResolver);
+    Boolean(computerModel || savedComputerMode);
   const graphicalToolsAllowed = graphical && acceptsImages && !heldForTakeover;
   const pageBrowserAllowed = graphical && browser.describe().capabilities.page && !heldForTakeover;
   const disabledBuiltinTools = disabledBuiltinToolSet(bot.disabledBuiltinTools);
@@ -825,6 +829,7 @@ export async function selectRunTools(
       ownPromptOnly: ownerComputerRoutine,
       routineItemsEnabled: Boolean(parts.records.routineItems),
       meetingTranscriptsAvailable: parts.meetingTranscriptsAvailable,
+      teamChatCapabilities: await teamChatRunCapabilities(deps, run, conversationThread),
       memoryArchiveAvailable: parts.turnContext.memoryArchiveAvailable,
       computerAvailable,
       graphicalToolsAllowed,
@@ -910,14 +915,19 @@ export async function selectRunTools(
   // Outbound destinations this run may reach without asking. See outboundSiteGate and
   // connectorReadRequiresApproval; approvals from earlier attempts are read back from effects.
   const searchResultUrls = new Set<string>();
-  // The task keeps the event note from when the run fired, even if the routine changes later.
-  const hasMcpEventInput =
-    run.trigger === "routine" && task.prompt.includes(ROUTINE_MCP_EVENT_NOTE_START);
+  // The task keeps the event, restock or app note from when the run fired, even if the routine
+  // changes later. Each carries text from outside: an event's payload, a product page's fields,
+  // what an app returned.
+  const hasWatchedOutsideInput =
+    run.trigger === "routine" &&
+    (task.prompt.includes(ROUTINE_MCP_EVENT_NOTE_START) ||
+      task.prompt.includes(ROUTINE_RESTOCK_NOTE_START) ||
+      task.prompt.includes(ROUTINE_APP_DATA_NOTE));
   const initiallyTainted =
     run.trigger === BACKGROUND_HELPER_TRIGGER ||
     run.trigger === HELPER_RESULT_TRIGGER ||
     !ownerStartedRun ||
-    hasMcpEventInput ||
+    hasWatchedOutsideInput ||
     Boolean(turnCheckpoint) ||
     Boolean(checkpointLoadError) ||
     historyReplaysOutsideContent(history);
