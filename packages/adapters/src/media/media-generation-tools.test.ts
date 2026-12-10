@@ -24,14 +24,12 @@ function setup() {
   };
   const externalEffect = {
     findFirst: vi.fn().mockResolvedValue(null),
-    create: vi
-      .fn()
-      .mockImplementation(async ({ data }) => ({
-        ...row,
-        request: data.request,
-        status: "media_submitting",
-        result: { provider: "fake" },
-      })),
+    create: vi.fn().mockImplementation(async ({ data }) => ({
+      ...row,
+      request: data.request,
+      status: "media_submitting",
+      result: { provider: "fake" },
+    })),
     update: vi.fn().mockResolvedValue(row),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     delete: vi.fn().mockResolvedValue({}),

@@ -2,7 +2,7 @@ import type { Api, Context, Message, Model, UserMessage } from "@earendil-works/
 import type { RuntimeContextDecision } from "../context/runtime-context.js";
 
 export const DEFAULT_IN_RUN_CHECKPOINT_CONTEXT_FRACTION = 0.6;
-export const MAX_IN_RUN_CHECKPOINT_CHARS = 20_000;
+const MAX_IN_RUN_CHECKPOINT_CHARS = 20_000;
 const MAX_RETAINED_USER_CHARS = 80_000;
 const RETAINED_USER_CONTEXT_SHARE = 0.2;
 const CHECKPOINT_CONTEXT_SHARE = 0.2;

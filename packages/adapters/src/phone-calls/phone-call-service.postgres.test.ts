@@ -1,5 +1,5 @@
 import { phoneCallRecoverJobKey } from "@rakazo/adapter-kit";
-import { ClientError } from "@rakazo/core";
+import { ClientError, deferred } from "@rakazo/core/test-async";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { phoneCallFixture, postgresOnly } from "./phone-call.test-support.js";
 import type { PlaceCallRun } from "./phone-call-service.js";
@@ -57,8 +57,8 @@ postgres("phone calls (PostgreSQL)", () => {
     const options = { providerId, limits: { maxNumbers: 1 } };
     const { calls, telephony } = service(options);
     const otherWorker = service(options).calls;
-    const started = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
+    const started = deferred<void>();
+    const finish = deferred<void>();
     const buyNumber = telephony.buyNumber.bind(telephony);
     const buy = vi.spyOn(telephony, "buyNumber").mockImplementationOnce(async (...args) => {
       started.resolve();

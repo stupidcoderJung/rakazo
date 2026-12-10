@@ -25,6 +25,11 @@ import {
   spacePaused,
 } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging/best-effort";
+import {
+  getMcpDefaultClients,
+  removeMcpDefaultClient,
+  saveMcpDefaultClient,
+} from "../integrations/mcp-default-clients.js";
 import type { McpMaterialUpdate, McpSecretMaterial } from "../integrations/mcp-material.js";
 import { buildMcpUpdateMaterial } from "../integrations/mcp-material.js";
 import type { RouterDeps } from "../router.js";
@@ -537,4 +542,19 @@ async function moveAccounts(
       await tx.secret.deleteMany({ where: ownAccountSecret(actor, move.secretId) });
   }
   return moved;
+}
+
+export function mcpDefaultClientRoutes({ authed, deps, mcpOAuthDefaults }: RouterContext) {
+  const defaultClientDeps = { ...deps, defaults: mcpOAuthDefaults };
+  return {
+    get: authed.mcp.defaultClients.get.handler(({ context }) =>
+      getMcpDefaultClients(defaultClientDeps, context.actor),
+    ),
+    save: authed.mcp.defaultClients.save.handler(({ context, input }) =>
+      saveMcpDefaultClient(defaultClientDeps, context.actor, input),
+    ),
+    remove: authed.mcp.defaultClients.remove.handler(({ context, input }) =>
+      removeMcpDefaultClient(defaultClientDeps, context.actor, input.issuer),
+    ),
+  };
 }

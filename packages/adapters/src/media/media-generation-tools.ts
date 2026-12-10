@@ -217,7 +217,12 @@ export async function generateMediaFromTool(options: {
                       return {
                         error: "Submission already attempted. Do not resubmit automatically.",
                       };
-                    const quoted = await price(video ? "video" : "image", undefined, tx, images.length);
+                    const quoted = await price(
+                      video ? "video" : "image",
+                      undefined,
+                      tx,
+                      images.length,
+                    );
                     if ("error" in quoted) return quoted;
                     return { job: await create(tx, slot, quoted.charge) };
                   },
