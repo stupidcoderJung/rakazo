@@ -203,7 +203,10 @@ function initializeResult(json: string) {
 function parseJsonRpcResponse(response: { headers: Headers; body: Uint8Array }): unknown {
   const body = new TextDecoder().decode(response.body);
   const json = response.headers.get("content-type")?.includes("text/event-stream")
-    ? body.split("\n").find((line) => line.startsWith("data:"))?.slice(5)
+    ? body
+        .split("\n")
+        .find((line) => line.startsWith("data:"))
+        ?.slice(5)
     : body;
   try {
     return JSON.parse(json ?? "");
@@ -292,7 +295,6 @@ async function readResourceMetadata(
   endpoint: string,
   challenge: string | null,
   options: Parameters<typeof withSafeHttpResponse>[2],
-  includeTools: boolean,
 ): Promise<ServerDetails> {
   const url = new URL(endpoint);
   const metadataUrl =

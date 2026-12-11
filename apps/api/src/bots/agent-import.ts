@@ -71,9 +71,8 @@ import { requestDigest } from "./agent-import-digest.js";
 import type { ImportRecord } from "./agent-import-setup.js";
 import { importedSkillNames, RENAMED_INSTRUCTIONS_TOO_LONG } from "./agent-import-skill-names.js";
 
-export { agentImportSetupState } from "./agent-import-setup.js";
-
 export { requestDigest } from "./agent-import-digest.js";
+export { agentImportSetupState } from "./agent-import-setup.js";
 
 type Reader = Pick<Prisma.TransactionClient, "memoryDocument" | "agentSkill" | "mcpServer">;
 type Stored = Awaited<ReturnType<SecretStore["put"]>> | null;

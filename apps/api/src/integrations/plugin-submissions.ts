@@ -954,8 +954,8 @@ async function approvedPublicPluginListings(
     const installedSource = sourceString(parsePluginSource(row.pinnedSource!), undefined);
     if (listedSources.has(installedSource)) return [];
     listedSources.add(installedSource);
-    const slug = pluginSlug(row.name);
-    if (!slug || slugs.has(slug)) return [];
+    const slug = pluginSlug(row.name, row.id);
+    if (slugs.has(slug)) return [];
     slugs.add(slug);
     const actions =
       row.actions == null
