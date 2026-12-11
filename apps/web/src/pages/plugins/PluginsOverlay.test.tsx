@@ -29,6 +29,7 @@ const api = vi.hoisted(() => ({
     assignments: { list: vi.fn(), approve: vi.fn() },
   },
   marketplace: { catalog: vi.fn() },
+  me: vi.fn(),
 }));
 
 vi.mock("../../lib/query/rpc", () => ({

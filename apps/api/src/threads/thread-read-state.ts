@@ -7,6 +7,7 @@ import {
   setThreadSnoozeFor,
   setThreadUnreadFor,
 } from "@rakazo/db";
+import { withoutPeerRunMessages } from "./thread-message-pages.js";
 import type { ThreadTarget } from "./thread-target.js";
 
 /** The actor's own read state for a chat. */
@@ -15,15 +16,33 @@ function readerOf(actor: Actor, target: ThreadTarget) {
 }
 
 /**
- * Marks the chat read up to its latest message for the actor. Returns the seq they had read up
- * to before, or null when it wasn't unread for them or nothing new arrived.
+ * Marks the chat read up to the client's displayed sequence (or latest). Returns the seq they
+ * had read up to before, or null when it wasn't unread for them or nothing new arrived.
  */
 export function markThreadRead(
   prisma: PrismaClient,
   actor: Actor,
   target: ThreadTarget,
+  options: { displayedSeq?: number } = {},
 ): Promise<number | null> {
-  return markThreadReadFor(prisma, readerOf(actor, target));
+  return markThreadReadFor(prisma, readerOf(actor, target), {
+    ...options,
+    hasVisibleTail: async (tx, displayedSeq, latestSeq) => {
+      let cursor = displayedSeq;
+      while (cursor < latestSeq) {
+        const messages = await tx.message.findMany({
+          where: { threadId: target.threadId, seq: { gt: cursor, lte: latestSeq } },
+          select: { id: true, seq: true, runId: true, blocks: true },
+          orderBy: { seq: "asc" },
+          take: 100,
+        });
+        if ((await withoutPeerRunMessages(tx, messages)).length > 0) return true;
+        if (messages.length < 100) break;
+        cursor = messages.at(-1)!.seq;
+      }
+      return false;
+    },
+  });
 }
 
 /**

@@ -59,6 +59,7 @@ function setup(
           ? [
               {
                 id: questionMessageId,
+                runId: "run-1",
                 blocks: [
                   {
                     kind: "tool_question",
@@ -69,7 +70,7 @@ function setup(
                 ],
               },
             ]
-          : [{ id: "m1", blocks: [{ kind: "text", text: "Done" }] }],
+          : [{ id: "m1", runId: "run-1", blocks: [{ kind: "text", text: "Done" }] }],
       ),
     },
   } as unknown as PrismaClient;

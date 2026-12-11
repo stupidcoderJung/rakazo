@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { BUILTIN_AGENT_SKILLS } from "../tools/builtin-skills.prompt.js";
+import * as webFetch from "../web/web-ssrf.js";
 import type { PluginRepoFile } from "./plugin-connectors.js";
 import {
   classifyPluginFiles,
@@ -308,15 +310,15 @@ describe("portable plugin parser", () => {
     const preview = parse([
       ...files(),
       {
-        path: "skills/interrogate/SKILL.md",
-        content: "---\nname: Interrogate\ndescription: Review a diff\n---\n\nReview it.\n",
+        path: "skills/grill-me/SKILL.md",
+        content: "---\nname: Grill Me\ndescription: Interview on a plan\n---\n\nInterview it.\n",
       },
-      { path: "commands/INTERROGATE.md", content: "Review the diff" },
-      { path: "commands/ interrogate.md", content: "Review the diff" },
+      { path: "commands/GRILL ME.md", content: "Interview on the plan" },
+      { path: "commands/ grill me.md", content: "Interview on the plan" },
     ]);
     expect(preview.skills.map((s) => s.name)).toEqual(["example-skill"]);
     expect(preview.skipped).toEqual([]);
-    expect(preview.builtinNames).toEqual(["Interrogate", " interrogate"]);
+    expect(preview.builtinNames).toEqual(["Grill Me", " grill me"]);
   });
   it("saves a preview that clients released before the built-in skip still read", () => {
     // PluginPreviewSchema as released, which installed clients parse saved plugin installs with.
@@ -366,13 +368,13 @@ describe("portable plugin parser", () => {
     });
     const preview = parse([
       ...files(),
-      { path: "commands/interrogate.md", content: "Review the diff" },
+      { path: "commands/grill me.md", content: "Interview on the plan" },
     ]);
     const saved = JSON.parse(JSON.stringify(pluginPreviewDto(preview)));
     const read = released.safeParse(saved);
     expect(read.success).toBe(true);
     expect(read.data?.skills.map((s) => s.name)).toEqual(["example-skill"]);
-    expect(saved.builtinNames).toEqual(["interrogate"]);
+    expect(saved.builtinNames).toEqual(["grill me"]);
   });
   it("classifies a root skill independently of nested catalog size", () => {
     expect(
@@ -1063,6 +1065,104 @@ describe("GitHub acquisition", () => {
     });
     expect(preview.source.subdir).toBe("one");
     expect(preview.skills).toHaveLength(1);
+  });
+  it("verifies the original bytes of a BOM-prefixed companion before keeping its text", async () => {
+    const document = "---\nname: example\ndescription: A fixture\n---\n\nRun scripts/check.ps1.\n";
+    const script = "Write-Output 'fixture'\n";
+    const bytes = Buffer.from(`\uFEFF${script}`);
+    const sha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    const fetch = vi.spyOn(webFetch, "fetchSafeWebBytes").mockImplementation(async (url) => {
+      const body = url.endsWith("/scripts/check.ps1")
+        ? bytes
+        : Buffer.from(
+            url.includes("/commits?")
+              ? JSON.stringify([{ sha: SHA, commit: { tree: { sha: TREE } } }])
+              : url.includes("/git/trees/")
+                ? JSON.stringify({
+                    tree: [
+                      { path: "SKILL.md", type: "blob", mode: "100644" },
+                      { path: "scripts/check.ps1", type: "blob", mode: "100644", sha },
+                    ],
+                  })
+                : document,
+          );
+      return { body, contentType: "text/plain; charset=utf-8", url, status: 200 };
+    });
+    try {
+      const repo = await fetchGitHubRepo(parsePluginSource("https://github.com/example/skill"));
+      expect(parsePluginDirectory(repo).skills[0]?.files).toEqual({ "scripts/check.ps1": script });
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  it("skips companion file downloads during previewOnly while keeping the same digest as install", async () => {
+    const blobSha = (body: string) =>
+      createHash("sha1")
+        .update(`blob ${Buffer.byteLength(body)}\0`)
+        .update(body)
+        .digest("hex");
+    const skillMd =
+      "---\nname: last30days\ndescription: Research recent posts\n---\n\nRun scripts/fetch.py and scripts/rank.py.\n";
+    const fetchPy = "print('fetch')\n";
+    const rankPy = "print('rank')\n";
+    const fetchedUrls: string[] = [];
+    const read = async (url: string) => {
+      fetchedUrls.push(url);
+      if (url.includes("/commits?")) {
+        return JSON.stringify([{ sha: SHA, commit: { tree: { sha: TREE } } }]);
+      }
+      if (url.includes("/git/trees/")) {
+        return JSON.stringify({
+          tree: [
+            {
+              path: "SKILL.md",
+              type: "blob",
+              mode: "100644",
+              size: skillMd.length,
+              sha: blobSha(skillMd),
+            },
+            {
+              path: "scripts/fetch.py",
+              type: "blob",
+              mode: "100644",
+              size: fetchPy.length,
+              sha: blobSha(fetchPy),
+            },
+            {
+              path: "scripts/rank.py",
+              type: "blob",
+              mode: "100644",
+              size: rankPy.length,
+              sha: blobSha(rankPy),
+            },
+          ],
+        });
+      }
+      if (url.endsWith("/SKILL.md")) return skillMd;
+      if (url.endsWith("/scripts/fetch.py")) return fetchPy;
+      if (url.endsWith("/scripts/rank.py")) return rankPy;
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+    const source = parsePluginSource("https://github.com/example/last30days");
+    const previewRepo = await fetchGitHubRepo(source, undefined, read, { previewOnly: true });
+    expect(fetchedUrls.some((url) => url.includes("/scripts/"))).toBe(false);
+    const preview = parsePluginDirectory(previewRepo);
+    expect(preview.skills).toHaveLength(1);
+    expect(Object.keys(preview.skills[0]!.files ?? {}).sort()).toEqual([
+      "scripts/fetch.py",
+      "scripts/rank.py",
+    ]);
+
+    fetchedUrls.length = 0;
+    const installRepo = await fetchGitHubRepo(source, undefined, read);
+    expect(fetchedUrls.filter((url) => url.includes("/scripts/"))).toHaveLength(2);
+    const installed = parsePluginDirectory(installRepo);
+    expect(installed.digest).toBe(preview.digest);
+    expect(installed.skills[0]!.files).toEqual({
+      "scripts/fetch.py": fetchPy,
+      "scripts/rank.py": rankPy,
+    });
   });
 });
 

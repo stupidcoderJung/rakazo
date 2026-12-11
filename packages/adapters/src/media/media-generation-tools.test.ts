@@ -5,7 +5,7 @@ import type { PrismaClient } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
 import { selectBuiltinToolsForRun } from "../runs/tools/run-tool-selection.js";
 import { FakeMediaGenerationProvider } from "./media-generation-provider.js";
-import { generateMediaFromTool } from "./media-generation-tools.js";
+import { generateMediaFromTool, IMAGE_EDITS_UNAVAILABLE } from "./media-generation-tools.js";
 
 const run = { id: "run", threadId: "thread", botId: "bot", spaceId: "space", userId: "owner" };
 const context: AdapterContext = {
@@ -24,14 +24,12 @@ function setup() {
   };
   const externalEffect = {
     findFirst: vi.fn().mockResolvedValue(null),
-    create: vi
-      .fn()
-      .mockImplementation(async ({ data }) => ({
-        ...row,
-        request: data.request,
-        status: "media_submitting",
-        result: { provider: "fake" },
-      })),
+    create: vi.fn().mockImplementation(async ({ data }) => ({
+      ...row,
+      request: data.request,
+      status: "media_submitting",
+      result: { provider: "fake" },
+    })),
     update: vi.fn().mockResolvedValue(row),
     updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     delete: vi.fn().mockResolvedValue({}),
@@ -89,6 +87,30 @@ describe("bot media tools", () => {
     expect(
       names({ mediaVideoEnabled: true, disabledBuiltinTools: ["generate_video"] }),
     ).not.toContain("generate_video");
+  });
+  it("passes pictures to edit to the provider, and refuses them where it cannot edit", async () => {
+    const { options, provider } = setup();
+    const generate = vi.spyOn(provider, "generateImage");
+    const images = [{ bytes: new Uint8Array([1]), mimeType: "image/png" }];
+    expect(await generateMediaFromTool({ ...options, images })).toMatchObject({
+      status: "completed",
+    });
+    expect(generate).toHaveBeenCalledWith({ prompt: "draw", images }, context);
+    const plain = setup();
+    Object.assign(plain.provider.capabilities, { imageEdits: false });
+    expect(await generateMediaFromTool({ ...plain.options, images })).toEqual({
+      error: IMAGE_EDITS_UNAVAILABLE,
+    });
+    expect(plain.options.prisma.externalEffect.create).not.toHaveBeenCalled();
+  });
+  it("takes no submission slot for an edit the model cannot take", async () => {
+    const { options, provider } = setup();
+    Object.assign(provider, { acceptsImageEdits: async () => false });
+    const images = [{ bytes: new Uint8Array([1]), mimeType: "image/png" }];
+    expect(await generateMediaFromTool({ ...options, images })).toEqual({
+      error: IMAGE_EDITS_UNAVAILABLE,
+    });
+    expect(options.prisma.externalEffect.create).not.toHaveBeenCalled();
   });
   it("reserves before generation and posts stored attachments", async () => {
     const { options, provider, attach, publish, externalEffect } = setup();
@@ -184,6 +206,23 @@ describe("bot media tools", () => {
       source: { kind: "connection", connectionId: "connection", model: "lab/draw" },
     });
     expect(attach.mock.calls[0]![2].spend).toMatchObject({ costMicros: 52_000, estimated: true });
+  });
+  it("counts an own-key edit's listed estimate with each picture sent in, as hosted pricing does", async () => {
+    const { options, provider, attach } = setup();
+    Object.assign(provider, {
+      prices: { imageMicros: 52_000, videoMicros: 0 },
+      pricesListed: { image: true, video: false },
+    });
+    const images = [
+      { bytes: new Uint8Array([1]), mimeType: "image/png" },
+      { bytes: new Uint8Array([2]), mimeType: "image/png" },
+    ];
+    await generateMediaFromTool({
+      ...options,
+      images,
+      source: { kind: "connection", connectionId: "connection", model: "lab/draw" },
+    });
+    expect(attach.mock.calls[0]![2].spend).toMatchObject({ costMicros: 156_000, estimated: true });
   });
   it("leaves an own-key image's cost unknown when neither the response nor a listed price says", async () => {
     const { options, provider, attach } = setup();
@@ -399,6 +438,7 @@ describe("bot media tools", () => {
       "image",
       expect.objectContaining({ id: "local-job" }),
       expect.anything(),
+      0,
     );
     expect(externalEffect.delete).toHaveBeenCalledWith({ where: { id: "local-job" } });
     expect(generate).not.toHaveBeenCalled();

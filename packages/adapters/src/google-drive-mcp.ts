@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { cancelResponseBody, readBoundedResponseBytes, withAbort } from "@rakazo/core";
+import {
+  cancelResponseBody,
+  deadlineSignal,
+  readBoundedResponseBytes,
+  withAbort,
+} from "@rakazo/core";
 import { z } from "zod";
 
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -26,8 +31,7 @@ export function createDriveMcpServer(accessToken: string, fetcher: typeof fetch 
     signal?: AbortSignal,
     service: "drive" | "sheets" = "drive",
   ) {
-    const deadline = AbortSignal.timeout(30_000);
-    const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const combined = deadlineSignal(30_000, signal);
     const response = await fetcher(`${service === "sheets" ? SHEETS_API : API}${path}`, {
       ...init,
       headers: { ...init.headers, Authorization: `Bearer ${accessToken}` },

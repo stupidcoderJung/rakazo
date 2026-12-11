@@ -177,6 +177,30 @@ describePostgres("each member's own read state (PostgreSQL)", () => {
     expect(await stateOf(bea)).toEqual({ unread: false, lastReadSeq: 1 });
   });
 
+  it("caps the read advance at the displayed sequence and keeps the newer message unread (#8449)", async () => {
+    // The prior test left Bea caught up through seq 1; a new bot reply is seq 2.
+    await post(ada, { role: "bot", text: "A newer reply the cached client has not rendered." });
+    expect(await unread(bea)).toBe(true);
+
+    // The cached transcript only shows through seq 1: the ack must not clear the seq-2 unread.
+    await expect(
+      as(bea, () => markThreadReadFor(prisma, reader(bea), { displayedSeq: 1 })),
+    ).resolves.toBe(1);
+    expect(await stateOf(bea)).toEqual({ unread: true, lastReadSeq: 1 });
+
+    // Once the refreshed transcript renders seq 2, the full ack catches Bea up.
+    await expect(
+      as(bea, () => markThreadReadFor(prisma, reader(bea), { displayedSeq: 2 })),
+    ).resolves.toBe(1);
+    expect(await stateOf(bea)).toEqual({ unread: false, lastReadSeq: 2 });
+
+    // The shared fixture keeps accumulating: the next test assumes Ada is caught up through
+    // seq 1. The seq-2 reply marked her unread as well, so clear just that flag and leave her
+    // cursor at 1, matching the state the preceding test left her in.
+    await as(ada, () => setThreadUnreadFor(prisma, reader(ada), false));
+    expect(await stateOf(ada)).toEqual({ unread: false, lastReadSeq: 1 });
+  });
+
   it("keeps each person's rows to themselves", async () => {
     const seen = await as(bea, () =>
       prisma.threadRead.findMany({ where: { threadId }, select: { userId: true } }),
@@ -279,6 +303,38 @@ describePostgres("each member's own read state (PostgreSQL)", () => {
   it("clears every member's state with the chat", async () => {
     await as(ada, () => prisma.$transaction((tx) => clearThreadReads(tx, threadId)));
     await expect(asSystem(prisma).threadRead.count({ where: { threadId } })).resolves.toBe(0);
+  });
+
+  it("clears unread when the displayed frontier is followed only by hidden messages", async () => {
+    const visible = await post(ada, { role: "bot", text: "Visible reply" });
+    const hidden = await post(ada, { role: "bot", text: "Hidden peer output" });
+    const newer = await post(ada, { role: "bot", text: "New visible reply" });
+    await as(bea, () =>
+      markThreadReadFor(prisma, reader(bea), {
+        displayedSeq: visible.seq,
+        hasVisibleTail: async (tx, displayedSeq, latestSeq) =>
+          (await tx.message.count({
+            where: { threadId, seq: { gt: displayedSeq, lte: latestSeq }, id: { not: hidden.id } },
+          })) > 0,
+      }),
+    );
+    expect(await stateOf(bea)).toEqual({ unread: true, lastReadSeq: visible.seq });
+
+    const trailing = await post(ada, { role: "bot", text: "Hidden background output" });
+    await as(bea, () =>
+      markThreadReadFor(prisma, reader(bea), {
+        displayedSeq: newer.seq,
+        hasVisibleTail: async (tx, displayedSeq, latestSeq) =>
+          (await tx.message.count({
+            where: {
+              threadId,
+              seq: { gt: displayedSeq, lte: latestSeq },
+              id: { not: trailing.id },
+            },
+          })) > 0,
+      }),
+    );
+    expect(await stateOf(bea)).toEqual({ unread: false, lastReadSeq: trailing.seq });
   });
 
   it("deletes a member's read state when they leave, and stops marking chats for them", async () => {
