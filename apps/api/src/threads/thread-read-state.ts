@@ -7,6 +7,7 @@ import {
   setThreadSnoozeFor,
   setThreadUnreadFor,
 } from "@rakazo/db";
+import { withoutPeerRunMessages } from "./thread-message-pages.js";
 import type { ThreadTarget } from "./thread-target.js";
 
 /** The actor's own read state for a chat. */
@@ -24,7 +25,24 @@ export function markThreadRead(
   target: ThreadTarget,
   options: { displayedSeq?: number } = {},
 ): Promise<number | null> {
-  return markThreadReadFor(prisma, readerOf(actor, target), options);
+  return markThreadReadFor(prisma, readerOf(actor, target), {
+    ...options,
+    hasVisibleTail: async (tx, displayedSeq, latestSeq) => {
+      let cursor = displayedSeq;
+      while (cursor < latestSeq) {
+        const messages = await tx.message.findMany({
+          where: { threadId: target.threadId, seq: { gt: cursor, lte: latestSeq } },
+          select: { id: true, seq: true, runId: true, blocks: true },
+          orderBy: { seq: "asc" },
+          take: 100,
+        });
+        if ((await withoutPeerRunMessages(tx, messages)).length > 0) return true;
+        if (messages.length < 100) break;
+        cursor = messages.at(-1)!.seq;
+      }
+      return false;
+    },
+  });
 }
 
 /**

@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { BUILTIN_AGENT_SKILLS } from "../tools/builtin-skills.prompt.js";
+import * as webFetch from "../web/web-ssrf.js";
 import type { PluginRepoFile } from "./plugin-connectors.js";
 import {
   classifyPluginFiles,
@@ -1064,8 +1066,37 @@ describe("GitHub acquisition", () => {
     expect(preview.source.subdir).toBe("one");
     expect(preview.skills).toHaveLength(1);
   });
+  it("verifies the original bytes of a BOM-prefixed companion before keeping its text", async () => {
+    const document = "---\nname: example\ndescription: A fixture\n---\n\nRun scripts/check.ps1.\n";
+    const script = "Write-Output 'fixture'\n";
+    const bytes = Buffer.from(`\uFEFF${script}`);
+    const sha = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    const fetch = vi.spyOn(webFetch, "fetchSafeWebBytes").mockImplementation(async (url) => {
+      const body = url.endsWith("/scripts/check.ps1")
+        ? bytes
+        : Buffer.from(
+            url.includes("/commits?")
+              ? JSON.stringify([{ sha: SHA, commit: { tree: { sha: TREE } } }])
+              : url.includes("/git/trees/")
+                ? JSON.stringify({
+                    tree: [
+                      { path: "SKILL.md", type: "blob", mode: "100644" },
+                      { path: "scripts/check.ps1", type: "blob", mode: "100644", sha },
+                    ],
+                  })
+                : document,
+          );
+      return { body, contentType: "text/plain; charset=utf-8", url, status: 200 };
+    });
+    try {
+      const repo = await fetchGitHubRepo(parsePluginSource("https://github.com/example/skill"));
+      expect(parsePluginDirectory(repo).skills[0]?.files).toEqual({ "scripts/check.ps1": script });
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it("skips companion file downloads during previewOnly while keeping the same digest as install", async () => {
-    const { createHash } = await import("node:crypto");
     const blobSha = (body: string) =>
       createHash("sha1")
         .update(`blob ${Buffer.byteLength(body)}\0`)

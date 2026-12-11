@@ -13,7 +13,7 @@ import {
 } from "@rakazo/core";
 import { z } from "zod";
 import { BUILTIN_AGENT_SKILLS } from "../tools/builtin-skills.prompt.js";
-import { fetchSafeWebText } from "../web/web-ssrf.js";
+import { decodeWebText, fetchSafeWebBytes, fetchSafeWebText } from "../web/web-ssrf.js";
 import { assertNoSensitiveQuery } from "./connector-http.js";
 import {
   isAgentSkillResourcePath,
@@ -179,23 +179,53 @@ export function pluginSourceHeaders(
 export const readPublicPluginText: PluginTextReader = async (url, maxBytes, signal) =>
   (await fetchSafeWebText(url, { maxBytes, signal, headers: pluginSourceHeaders(url) })).body;
 
+type PluginBlobReader = (
+  url: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+) => Promise<{ body: string; bytes: Uint8Array }>;
+
+function readPluginBlob(authenticated: boolean): PluginBlobReader {
+  return async (url, maxBytes, signal) => {
+    const response = await fetchSafeWebBytes(url, {
+      maxBytes,
+      signal,
+      headers: authenticated ? pluginSourceHeaders(url) : undefined,
+    });
+    return { body: decodeWebText(response.body, response.contentType), bytes: response.body };
+  };
+}
+
 /** An unauthenticated caller may only preview repositories that GitHub serves anonymously. */
 export const fetchAnonymousGitHubRepo: PluginRepoFetcher = (ref, signal, options) =>
-  fetchGitHubRepo(
-    ref,
-    signal,
-    async (url, maxBytes, signal) => (await fetchSafeWebText(url, { maxBytes, signal })).body,
-    options,
-  );
+  fetchGitHubRepoWithReader(ref, signal, readPluginBlob(false), options);
 
-export async function fetchGitHubRepo(
+export function fetchGitHubRepo(
   ref: PluginSourceRef,
   signal?: AbortSignal,
   readOrOptions?: PluginTextReader | PluginRepoFetchOptions,
   maybeOptions?: PluginRepoFetchOptions,
 ): ReturnType<PluginRepoFetcher> {
-  const read = typeof readOrOptions === "function" ? readOrOptions : readPublicPluginText;
-  const options = typeof readOrOptions === "function" ? maybeOptions : readOrOptions;
+  if (typeof readOrOptions !== "function") {
+    return fetchGitHubRepoWithReader(ref, signal, readPluginBlob(true), readOrOptions);
+  }
+  return fetchGitHubRepoWithReader(
+    ref,
+    signal,
+    async (url, maxBytes, signal) => {
+      const body = await readOrOptions(url, maxBytes, signal);
+      return { body, bytes: Buffer.from(body) };
+    },
+    maybeOptions,
+  );
+}
+
+async function fetchGitHubRepoWithReader(
+  ref: PluginSourceRef,
+  signal: AbortSignal | undefined,
+  read: PluginBlobReader,
+  options?: PluginRepoFetchOptions,
+): ReturnType<PluginRepoFetcher> {
   const url = new URL(ref.gitUrl);
   if (url.hostname !== "github.com")
     throw new Error("Only public github.com plugin sources are supported right now");
@@ -204,7 +234,7 @@ export async function fetchGitHubRepo(
   // The list endpoint omits the changed files and patches a single-commit lookup includes.
   const query = new URLSearchParams({ per_page: "1", ...(ref.ref ? { sha: ref.ref } : {}) });
   const [commit] = JSON.parse(
-    await read(`https://api.github.com/repos${repo}/commits?${query}`, 512_000, deadline),
+    (await read(`https://api.github.com/repos${repo}/commits?${query}`, 512_000, deadline)).body,
   ) as Array<{ sha?: string; commit?: { tree?: { sha?: string } } } | undefined>;
   const sha = commit?.sha;
   if (!sha || !FULL_SHA.test(sha)) throw new Error("Could not resolve plugin commit SHA");
@@ -213,11 +243,13 @@ export async function fetchGitHubRepo(
   const treeSha = commit?.commit?.tree?.sha;
   if (!treeSha || !FULL_SHA.test(treeSha)) throw new Error("Could not resolve plugin tree");
   const tree = JSON.parse(
-    await read(
-      `https://api.github.com/repos${repo}/git/trees/${treeSha}?recursive=1`,
-      MAX_BYTES,
-      deadline,
-    ),
+    (
+      await read(
+        `https://api.github.com/repos${repo}/git/trees/${treeSha}?recursive=1`,
+        MAX_BYTES,
+        deadline,
+      )
+    ).body,
   ) as {
     truncated?: boolean;
     tree?: Array<{ path: string; type: string; mode: string; size?: number; sha?: string }>;
@@ -326,7 +358,7 @@ export async function fetchGitHubRepo(
       Array.from({ length: concurrency }, async () => {
         for (let path = queue.shift(); path !== undefined; path = queue.shift()) {
           const relativePath = path.slice(prefix.length);
-          const body = await read(
+          const { body, bytes } = await read(
             `https://raw.githubusercontent.com${repo}/${sha}/${path.split("/").map(encodeURIComponent).join("/")}`,
             fileByteLimit(relativePath),
             contentDeadline,
@@ -334,13 +366,13 @@ export async function fetchGitHubRepo(
           const expected = companionBlobShas.get(path);
           if (expected && FULL_SHA.test(expected)) {
             const actual = createHash("sha1")
-              .update(`blob ${Buffer.byteLength(body)}\0`)
-              .update(body)
+              .update(`blob ${bytes.byteLength}\0`)
+              .update(bytes)
               .digest("hex");
             if (actual !== expected)
               throw new Error("Plugin companion file did not match the repository tree");
           }
-          total += Buffer.byteLength(body);
+          total += bytes.byteLength;
           if (total > (catalogMode ? MAX_CATALOG_BYTES : MAX_BYTES))
             throw new Error("Plugin content is too large");
           contents.set(path, body);

@@ -97,7 +97,15 @@ export async function clearThreadReads(tx: Prisma.TransactionClient, threadId: s
 export function markThreadReadFor(
   prisma: PrismaClient,
   reader: Reader,
-  options: { displayedSeq?: number } = {},
+  options: {
+    displayedSeq?: number;
+    /** Whether the locked tail contains a message that appears in the caller's transcript. */
+    hasVisibleTail?: (
+      tx: Prisma.TransactionClient,
+      displayedSeq: number,
+      latestSeq: number,
+    ) => Promise<boolean>;
+  } = {},
 ): Promise<number | null> {
   const { threadId, userId } = reader;
   return withTransactionRetry(() =>
@@ -112,10 +120,22 @@ export function markThreadReadFor(
         SELECT unread, "lastReadSeq", "snoozedUntil" <= now() AS woke FROM thread_reads
         WHERE "threadId" = ${threadId} AND "userId" = ${userId}
         FOR UPDATE`;
+      let displayedSeq = options.displayedSeq;
+      if (
+        read?.unread &&
+        displayedSeq !== undefined &&
+        Number.isInteger(displayedSeq) &&
+        displayedSeq >= 0 &&
+        displayedSeq < latestSeq &&
+        options.hasVisibleTail &&
+        !(await options.hasVisibleTail(tx, displayedSeq, latestSeq))
+      ) {
+        displayedSeq = latestSeq;
+      }
       const advance = resolveMarkReadAdvance({
         latestSeq,
         read: read ? { unread: read.unread, woke: read.woke, lastReadSeq: read.lastReadSeq } : null,
-        displayedSeq: options.displayedSeq,
+        displayedSeq,
       });
       if (advance.noop) return advance.unreadAfterSeq;
       await tx.threadRead.update({
