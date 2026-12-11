@@ -50,8 +50,8 @@ function questionOf(block: MessageBlock): string | null {
 }
 
 type TaskRow = { id: string; botId: string; createdAt: Date; updatedAt: Date };
-type RunRow = { status: string; updatedAt: Date };
-type ReplyRow = { id: string; blocks: unknown; createdAt?: Date };
+type RunRow = { id?: string; status: string; updatedAt: Date };
+type ReplyRow = { id: string; runId?: string | null; blocks: unknown; createdAt?: Date };
 
 function taskSnapshot(task: TaskRow, runs: RunRow[], replies: ReplyRow[]) {
   const latest = runs.at(-1);
@@ -65,6 +65,7 @@ function taskSnapshot(task: TaskRow, runs: RunRow[], replies: ReplyRow[]) {
       // Older rows may hold a text block without its text.
       if (block.kind === "text" && typeof block.text === "string" && block.text.trim())
         texts.push(block.text.trim());
+      if (latest?.id !== undefined && reply.runId !== latest.id) continue;
       const text = questionOf(block);
       if (text !== null) {
         question = text;
@@ -149,7 +150,7 @@ export async function readPublicTaskSnapshot(
       ...(beforeSeq === undefined ? {} : { seq: { lt: beforeSeq } }),
     },
     orderBy: { seq: "asc" },
-    select: { id: true, blocks: true, createdAt: true },
+    select: { id: true, runId: true, blocks: true, createdAt: true },
   });
   return { ...taskSnapshot(task, task.runs, replies), latestRun: task.runs.at(-1) };
 }
