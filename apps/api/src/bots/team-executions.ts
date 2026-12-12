@@ -386,6 +386,8 @@ export async function readTeamExecution(
     decisions: plan.decisions,
     confirmedAt: plan.confirmedAt,
     workflowVersion: plan.workflowVersion,
+    partners: plan.partners,
+    cycleBlocked: plan.cycleBlocked,
     pausedAt: row.pausedAt?.toISOString(),
     revision: teamRevision(plan),
     roster: readJsonColumn(

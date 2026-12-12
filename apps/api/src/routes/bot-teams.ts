@@ -53,6 +53,12 @@ async function checkRoster(
   definition: BotTeamDefinition,
 ) {
   const ids = definition.members.map((m) => m.botId);
+  const allowed = definition.acceptFrom ?? [];
+  if (
+    allowed.length &&
+    (await tx.botTeam.count({ where: { spaceId, id: { in: allowed } } })) !== allowed.length
+  )
+    throw new ClientError("BAD_REQUEST", "Choose distinct teams from this space.");
   const count = await tx.bot.count({ where: { id: { in: ids }, spaceId, archivedAt: null } });
   if (count !== ids.length)
     throw new ClientError("BAD_REQUEST", "Choose active bots from this space.");
@@ -175,6 +181,11 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
             executionId: prior.executionId,
           };
         const team = await requireTeam(db, actor, input);
+        if (input.workflowVersion && input.partners?.length)
+          throw new ClientError(
+            "BAD_REQUEST",
+            "A published workflow already has fixed assignments.",
+          );
         if (input.ticket && !(await canUseWorkspace("board", actor, context.userLabs)))
           throw new ClientError("FORBIDDEN", "Board is disabled.");
         const ticket = input.ticket
@@ -187,6 +198,7 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
             version: input.version,
             budgetCents: input.budgetCents,
             sourceExecutionId: input.sourceExecutionId,
+            partners: input.partners,
             workflow: input.workflowVersion
               ? { version: input.workflowVersion, goal: input.text }
               : undefined,

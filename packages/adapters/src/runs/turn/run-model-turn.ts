@@ -4,6 +4,7 @@ import { BACKGROUND_HELPER_TRIGGER, isAppConnectionFollowUp, redactSecrets } fro
 import { isDatabaseUnavailable, readTeamPlan, recordUsage } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { buildAgentMemoryPrompt } from "../../memory/memory-context.prompt.js";
+import { partnerFor } from "../../messaging/team-partners.js";
 import { isStrategicInitiativeRun } from "../../routines/strategic-initiative.js";
 import { personSpeaker } from "../../runtime/context/history-speakers.js";
 import { backgroundHelpersAllowed, HELPER_RUN_LIMITS } from "../../tasks/background-helpers.js";
@@ -58,6 +59,7 @@ export async function runModelTurn(
   const team = ctx.run.teamStep?.execution;
   const guard = team
     ? teamCallGuard(deps.prisma, {
+        partner: partnerFor(ctx.run.teamStep, ctx.run.botId),
         executionId: team.id,
         spaceId: ctx.run.spaceId,
         userId: ctx.run.userId,

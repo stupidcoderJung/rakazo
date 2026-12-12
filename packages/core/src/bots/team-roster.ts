@@ -1,4 +1,9 @@
-import type { BotMessageIntent, BotTeamDefinition, TeamExecution } from "@rakazo/contracts";
+import type {
+  BotMessageIntent,
+  BotTeam,
+  BotTeamDefinition,
+  TeamExecution,
+} from "@rakazo/contracts";
 
 export function newTeamDefinition(): BotTeamDefinition {
   return { name: "", members: [], peerLinks: [] };
@@ -138,4 +143,30 @@ export function teamTicket(enabled: boolean, selection: string, title: string) {
   if (!enabled || selection === "none") return undefined;
   if (selection === "new") return title.trim() ? { title: title.trim() } : null;
   return { id: selection };
+}
+
+export function partnerChoices(team: BotTeam, teams: BotTeam[] | undefined) {
+  return (
+    teams?.filter(
+      (t) =>
+        t.id !== team.id &&
+        !t.archived &&
+        t.definition.acceptFrom?.includes(team.id) &&
+        !t.definition.members.some((m) => team.definition.members.some((p) => p.botId === m.botId)),
+    ) ?? []
+  );
+}
+export function allowTeam(draft: BotTeamDefinition, id: string, allowed: boolean) {
+  const acceptFrom = (draft.acceptFrom ?? []).filter((key) => key !== id);
+  if (allowed) acceptFrom.push(id);
+  return { ...draft, acceptFrom };
+}
+export function selectPartner(
+  partners: Pick<BotTeam, "id" | "version">[],
+  team: BotTeam,
+  checked: boolean,
+) {
+  const next = partners.filter((p) => p.id !== team.id);
+  if (checked) next.push({ id: team.id, version: team.version });
+  return next;
 }

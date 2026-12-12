@@ -103,7 +103,17 @@ export const TeamDecisionSchema = z.strictObject({
 });
 export type TeamDecision = z.infer<typeof TeamDecisionSchema>;
 export type TeamOperation = TeamDecision["operation"];
+const partner = z.object({
+  id: Id,
+  version: z.number().int().positive(),
+  name: z.string(),
+  leadId: Id,
+  memberIds: z.array(Id),
+});
+export type TeamPartner = z.infer<typeof partner>;
 export const TeamPlanSchema = z.object({
+  partners: z.array(partner).max(5).optional(),
+  cycleBlocked: z.boolean().optional(),
   decisions: z.array(z.object({ clientNonce: Id, at: IsoDate, operation })).optional(),
   confirmedAt: IsoDate.optional(),
   workflowVersion: z.number().int().positive().optional(),

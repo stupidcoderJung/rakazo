@@ -29,6 +29,7 @@ export const BotTeamDefinitionSchema = z
   .object({
     name: z.string().trim().min(1).max(TEAM_NAME_LIMIT).refine(hasNoNulByte, NO_NUL_MESSAGE),
     members: z.array(member).min(2).max(100),
+    acceptFrom: z.array(Id).max(100).optional(),
     peerLinks: z.array(z.tuple([Id, Id])).max(4950),
   })
   .superRefine(({ members, peerLinks }, ctx) => {
@@ -135,6 +136,8 @@ export const TeamHistoryInput = z.object({
 });
 export type TeamHistoryInput = z.infer<typeof TeamHistoryInput>;
 const execution = summary.extend({
+  partners: TeamPlanSchema.shape.partners,
+  cycleBlocked: TeamPlanSchema.shape.cycleBlocked,
   sourceExecutionId: Id.optional(),
   stoppedAt: IsoDate.optional(),
   attachments: z.array(z.object({ id: Id, name: z.string(), available: z.boolean() })),
@@ -227,6 +230,7 @@ export const botTeamsRpc = {
         sourceExecutionId: Id.optional(),
         ticket: TeamTicketInput.optional(),
         workflowVersion: z.number().int().positive().optional(),
+        partners: z.array(revision).max(5).optional(),
       }),
     )
     .output(threadSendOutput.extend({ executionId: Id })),

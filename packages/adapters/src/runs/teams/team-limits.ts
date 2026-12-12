@@ -1,5 +1,5 @@
 import type { AgentUsage, ModelCallObserver } from "@rakazo/adapter-kit";
-import type { TeamLimitReason } from "@rakazo/contracts";
+import type { TeamLimitReason, TeamPartner } from "@rakazo/contracts";
 import { TEAM_CALL_LIMIT, TEAM_PROCESSING_MS } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import {
@@ -7,8 +7,10 @@ import {
   teamProcessingMs,
   withTransactionRetry,
 } from "@rakazo/db";
+import { partnerAvailable } from "../../messaging/team-partners.js";
 
 type Scope = {
+  partner?: TeamPartner;
   executionId: string;
   spaceId: string;
   userId: string;
@@ -51,6 +53,8 @@ async function reserve(db: PrismaClient, scope: Scope, heldMicros: bigint | null
         where: { spaceId_userId: { spaceId, userId } },
         select: { id: true },
       });
+      if (scope.partner && !(await partnerAvailable(tx, spaceId, scope.partner)))
+        throw new Error("The collaborating team changed or was archived.");
       if (!valid || !member) throw new Error("The team turn is no longer authorized.");
       if (execution.pausedAt || valid.teamStep?.pausedAt) return { held: true } as const;
       const calls = await tx.botTeamCall.findMany({

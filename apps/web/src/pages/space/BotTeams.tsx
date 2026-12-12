@@ -2,6 +2,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { BotTeam, BotTeamDefinition, ListedBot } from "@rakazo/contracts";
 import { BotTeamDefinitionSchema, TEAM_NAME_LIMIT, TEAM_ROLE_LIMIT } from "@rakazo/contracts";
 import {
+  allowTeam,
   changeTeamManager,
   followStream,
   hasPeerLink,
@@ -264,6 +265,8 @@ function TeamEditor({
   const [draft, setDraft] = useState<BotTeamDefinition>(
     () => team?.definition ?? newTeamDefinition(),
   );
+  const teams = useQuery(queries.botTeams.list.queryOptions());
+  const otherTeams = teams.data?.filter((t) => t.id !== team?.id && !t.archived) ?? [];
   const [nonce] = useState(newClientId);
   const [choosing, setChoosing] = useState(false);
   const save = useSave({
@@ -497,6 +500,26 @@ function TeamEditor({
                   </Label>
                 )),
               )}
+            </Disclosure>
+          ) : null}
+          {otherTeams.length ? (
+            <Disclosure
+              summary={t`Accept requests from`}
+              summaryClassName="text-body-sm font-medium"
+            >
+              {otherTeams.map((other) => (
+                <Label
+                  key={other.id}
+                  className="flex items-center justify-between gap-2 pt-2 text-body-sm"
+                >
+                  {other.definition.name}
+                  <Switch
+                    disabled={disabled}
+                    checked={draft.acceptFrom?.includes(other.id) ?? false}
+                    onCheckedChange={(on) => setDraft(allowTeam(draft, other.id, on))}
+                  />
+                </Label>
+              ))}
             </Disclosure>
           ) : null}
         </div>

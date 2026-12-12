@@ -16,9 +16,11 @@ import {
   currentTeamStep,
   draftMaterials,
   newClientId,
+  partnerChoices,
+  requestGraph,
   selectedDraftFiles,
+  selectPartner,
   teamBudgetCents,
-  teamGraph,
   teamTicket,
   teamTransfers,
 } from "@rakazo/core";
@@ -61,6 +63,9 @@ type Props = { team: BotTeam; bots: ListedBot[]; onEdit: () => void; onClose: ()
 export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
   const { t, i18n } = useLingui();
   const [id, setId] = useState<string>();
+  const [partners, setPartners] = useState<Pick<BotTeam, "id" | "version">[]>([]);
+  const [invite, showInvite] = useState(false);
+  const availablePartners = partnerChoices(team, useScreenQuery(rpcQuery("botTeams/list")).data);
   const [editingFlow, setEditingFlow] = useState(false);
   const [version, setVersion] = useState<number>();
   const flow = useScreenQuery(rpcQuery("botTeams/workflow", { teamId: team.id, version }));
@@ -139,6 +144,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
         artifactIds: [...reusable, ...uploads.map((item) => item.id)],
         sourceExecutionId: draft?.id,
         workflowVersion: version,
+        partners: !version && partners.length ? partners : undefined,
         ticket: ticket ?? undefined,
       });
     },
@@ -147,6 +153,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
       setSelectedFiles([]);
       setText("");
       setBudget("");
+      setPartners([]);
       setTicketKey("none");
       setPublicTitle("");
       setLimitOpen(false);
@@ -338,6 +345,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
                   value={version?.toString() ?? "auto"}
                   onChange={(v) => {
                     setVersion(v === "auto" ? undefined : Number(v));
+                    setPartners([]);
                     setNonce(newClientId());
                   }}
                 />
@@ -358,6 +366,34 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
                   version={version}
                   disabled={!connected || start.pending}
                 />
+              ) : null}
+              {!version && availablePartners.length ? (
+                <>
+                  <SettingsRow
+                    title={t`Invite teams`}
+                    chevron={invite ? "down" : "right"}
+                    onPress={() => showInvite(!invite)}
+                  />
+                  {invite
+                    ? availablePartners.map((p) => {
+                        const checked = partners.some((item) => item.id === p.id);
+                        return (
+                          <SettingsSwitch
+                            key={p.id}
+                            label={p.definition.name}
+                            value={checked}
+                            disabled={
+                              !connected || start.pending || (!checked && partners.length >= 5)
+                            }
+                            onChange={(on) => {
+                              setPartners(selectPartner(partners, p, on));
+                              setNonce(newClientId());
+                            }}
+                          />
+                        );
+                      })
+                    : null}
+                </>
               ) : null}
               <SettingsRow
                 title={t`Model budget`}
@@ -479,12 +515,15 @@ export function TeamExecutionView({
     ],
     onFailed: (error) => Alert.alert(errorText(error, t`Could not stop request`)),
   });
-  const graph = teamGraph(run.steps, run.tasks);
+  const graph = requestGraph(run, selected);
   const name = (step: TeamStep) => bots.find((b) => b.id === step.botId)?.name ?? t`Unavailable`;
   return (
     <>
       {run.leadUnavailable && run.status !== "completed" && run.status !== "cancelled" ? (
         <SettingsRow title={t`Lead unavailable. New assignments are blocked.`} />
+      ) : null}
+      {run.cycleBlocked ? (
+        <SettingsRow title={t`Blocked a request back to a parent team.`} />
       ) : null}
       {run.limitReason ? <SettingsRow title={teamHoldLabel(run.limitReason)} /> : null}
       <UsageDetails
@@ -510,7 +549,7 @@ export function TeamExecutionView({
         return (
           <SettingsGroup key={step.id}>
             <SettingsRow
-              title={name(step)}
+              title={node.partner?.name ?? name(step)}
               detail={
                 node.task?.purpose ??
                 (step.intent === "result" ? t`Review` : step.instruction.slice(0, 100))

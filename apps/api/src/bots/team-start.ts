@@ -4,9 +4,11 @@ import { BotTeamDefinitionSchema } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import { allocateTicketNumber, readJsonColumn } from "@rakazo/db";
+import { includePartners } from "./team-partners.js";
 export type TeamStart = Pick<BotTeam, "id" | "version"> & {
   budgetCents?: number | null;
   sourceExecutionId?: string;
+  partners?: Pick<BotTeam, "id" | "version">[];
   workflow?: { version: number; goal: string };
   ticket?: TeamTicketInput & { boardId: string };
 };
@@ -44,7 +46,14 @@ export async function attachTeamRequest(
 ) {
   // A concurrent edit or archive must not change the team between choosing the lead and pinning its roster.
   await tx.$queryRaw`SELECT id FROM bot_teams WHERE id=${revision.id} AND "spaceId"=${actor.spaceId} FOR SHARE`;
-  const definition = await requireTeam(tx, actor, revision);
+  const roster = await requireTeam(tx, actor, revision);
+  const { definition, partners } = await includePartners(
+    tx,
+    actor.spaceId,
+    revision.id,
+    roster,
+    revision.partners ?? [],
+  );
   const active = await tx.bot.count({
     where: {
       spaceId: actor.spaceId,
@@ -88,9 +97,10 @@ export async function attachTeamRequest(
     data: {
       teamId: revision.id,
       budgetCents: revision.budgetCents,
-      ...(revision.sourceExecutionId || flow
+      ...(revision.sourceExecutionId || flow || partners.length
         ? {
             plan: {
+              ...(partners.length ? { partners } : {}),
               ...(revision.sourceExecutionId
                 ? { sourceExecutionId: revision.sourceExecutionId }
                 : {}),

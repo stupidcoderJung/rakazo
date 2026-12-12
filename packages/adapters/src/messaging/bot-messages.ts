@@ -39,6 +39,7 @@ import { wakeRun } from "../runs/wakeups/wake-run.js";
 import { findOpenRequestTo, requestBehindInitialFyi } from "./peer-request-history.js";
 import type { RunTeamStep } from "./team-delivery.js";
 import { claimTeamDelivery, executionRoster, recipientScope } from "./team-delivery.js";
+import { blockedTeamCycle } from "./team-partners.js";
 import { subleadReport } from "./team-report.js";
 
 /**
@@ -214,6 +215,18 @@ export async function messageBot(
   const sourceContext = await loadBotMessageContext(db, run.sourceMessageId);
   const intent = input.intent ?? "request";
   const hop = nextBotMessageHop(sourceContext?.hop);
+  if (
+    !batch &&
+    intent === "request" &&
+    input.bot_id &&
+    (await blockedTeamCycle(deps.prisma, run, input.bot_id))
+  ) {
+    await deps.events.publishSpaceChange?.(run.spaceId, "runs");
+    return {
+      ok: false as const,
+      error: "A team cannot delegate work back up the reporting chain.",
+    };
+  }
 
   const candidates = await db.bot.findMany({
     where: {

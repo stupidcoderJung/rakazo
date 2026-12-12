@@ -1,4 +1,4 @@
-import type { TeamPlanTask, TeamStep } from "@rakazo/contracts";
+import type { TeamExecution, TeamPartner, TeamPlanTask, TeamStep } from "@rakazo/contracts";
 import { WAITING_ON_USER_RUN_STATUSES, WORKING_RUN_STATUSES } from "../runs/run-state.js";
 import { pastTeamSteps } from "./team-plan.js";
 
@@ -10,6 +10,7 @@ export type TeamNode = {
   inputs: string[];
   task?: TeamPlanTask;
   planned?: boolean;
+  partner?: TeamPartner;
 };
 
 /** A question, its answer and interim updates stay on the task that asked.
@@ -196,4 +197,46 @@ export function teamTransfers(source: TeamNode, target: TeamNode) {
       ];
     })
     .sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/** One child execution per real assignment, rooted at the receiving lead's run.
+ * The caller's review belongs to the parent. A direct link opens its own branch. */
+export function requestGraph(run: TeamExecution, selected?: string) {
+  if (!run.partners?.length) return teamGraph(run.steps, run.tasks);
+  const steps = new Map(run.steps.map((s) => [s.id, s]));
+  const roots = new Map<string, TeamPartner>();
+  for (const partner of run.partners) {
+    const members = new Set(partner.memberIds);
+    const assignments = run.steps.filter(
+      (step) =>
+        step.intent === "request" &&
+        step.botId === partner.leadId &&
+        step.senderId === run.roster.members[0]?.botId,
+    );
+    for (const root of assignments) {
+      roots.set(root.id, partner);
+      const children = new Set([root.id]);
+      for (let i = 0; i < run.steps.length; i++) {
+        const size = children.size;
+        for (const step of run.steps)
+          if (step.parentRunId && children.has(step.parentRunId) && members.has(step.botId))
+            children.add(step.id);
+        if (children.size === size) break;
+      }
+      if (selected && children.has(selected)) continue;
+      const branch = run.steps.filter((s) => children.has(s.id));
+      const active = currentTeamStep({
+        step: root,
+        messages: branch,
+        inputs: [],
+        level: 0,
+        parentId: root.parentRunId,
+      });
+      for (const id of children) if (id !== root.id) steps.delete(id);
+      if (active !== root) steps.set(root.id, { ...root, status: active.status });
+    }
+  }
+  const nodes = teamGraph([...steps.values()], run.tasks);
+  for (const n of nodes) n.partner = roots.get(n.step.id);
+  return nodes;
 }

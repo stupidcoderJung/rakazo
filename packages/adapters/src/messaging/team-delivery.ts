@@ -3,6 +3,8 @@ import { BotTeamDefinitionSchema, TEAM_ASSIGNMENT_LIMIT } from "@rakazo/contract
 import { teamRecipients } from "@rakazo/core";
 import { Prisma, readJsonColumn, readTeamPlan } from "@rakazo/db";
 
+import { partnerAvailable } from "./team-partners.js";
+
 type Execution = Prisma.BotTeamExecutionGetPayload<object>;
 export type RunTeamStep = { execution: Execution } | null;
 
@@ -56,6 +58,13 @@ export async function claimTeamDelivery(
     select: { id: true, plan: true, pausedAt: true },
   });
   const plan = readTeamPlan(current);
+  for (const partner of plan.partners ?? []) {
+    if (
+      (partner.memberIds.includes(run.botId) || partner.memberIds.includes(target)) &&
+      !(await partnerAvailable(tx, run.spaceId, partner))
+    )
+      return "The collaborating team changed or was archived.";
+  }
   const task = plan.tasks.find((t) => t.attempts.some((a) => a.runId === run.id));
   if (
     plan.confirmedAt ||

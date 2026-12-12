@@ -4,6 +4,8 @@ import type { PrismaClient, Run } from "@rakazo/db";
 import { readTeamPlan } from "@rakazo/db";
 import type { RunTeamStep } from "../../messaging/team-delivery.js";
 
+import { partnerAvailable, partnerFor } from "../../messaging/team-partners.js";
+
 type Scope = Pick<Run, "spaceId" | "userId" | "threadId" | "botId" | "id"> & {
   teamStep?: RunTeamStep;
 };
@@ -18,6 +20,8 @@ export async function teamToolAllowed(
 ) {
   if (!run.teamStep) return true;
   const { spaceId, userId, botId, id, threadId } = run;
+  const partner = partnerFor(run.teamStep, botId);
+  if (partner && !(await partnerAvailable(db, spaceId, partner))) return false;
   const current = await db.run.findFirst({
     where: {
       id,

@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ScriptedAgentRuntime } from "@rakazo/adapters";
-import { teamGraph, teamTransfers } from "@rakazo/core";
+import { requestGraph, teamGraph, teamTransfers } from "@rakazo/core";
 import {
   asSystem,
   loadRunHistoryMessages,
@@ -176,15 +176,32 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
             where: { id: input.runId },
             include: { execution: true },
           });
+          if (!step.parentRunId && waitOnCover) {
+            yield* scripted({ ...input, script: [{ ask: { text: "Which issue?" } }] }, context);
+            return;
+          }
           const assigned = readTeamPlan(step.execution).tasks.some(
             (t) => t.attempts[0]?.runId === input.runId,
           );
+          const reversing = readTeamPlan(step.execution).partners?.length;
           const toolCalls = assigned
             ? [
                 {
                   name: "message_bot",
                   args: { intent: "request", bot_id: designer!.botId, message: "Draw the cover" },
                 },
+                ...(reversing
+                  ? [
+                      {
+                        name: "message_bot",
+                        args: {
+                          intent: "request",
+                          bot_id: lead!.botId,
+                          message: "Return this task",
+                        },
+                      },
+                    ]
+                  : []),
               ]
             : [];
           yield* scripted(
@@ -649,6 +666,72 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       expect(grouped.steps.at(-1).instruction).toContain("Collected the artwork");
       expect(grouped.tasks[0].acceptedRunId).toBe(grouped.steps[1].id);
       expect(grouped.status).toBe("completed");
+      {
+        const assistant = await call("bots/create", {
+          name: "Archivist",
+          description: "",
+          title: "",
+          notifyOnFinish: false,
+          computerMode: "team",
+        });
+        const sourceTeam = await call("botTeams/create", {
+          clientNonce: randomUUID(),
+          definition: {
+            name: "News",
+            members: [lead, { botId: assistant.id, role: "Archive" }],
+            peerLinks: [],
+          },
+        });
+        const partner = { name: "Art", members: [writer, designer], peerLinks: [] };
+        const art = await call("botTeams/create", {
+          clientNonce: randomUUID(),
+          definition: partner,
+        });
+        const collaborate = (version: number) => ({
+          id: sourceTeam.id,
+          version: 1,
+          partners: [{ id: art.id, version }],
+          text: "Prepare the cover",
+          clientNonce: randomUUID(),
+        });
+        await call("botTeams/start", collaborate(1), 403);
+        await call("botTeams/update", {
+          id: art.id,
+          version: 1,
+          definition: { ...partner, acceptFrom: [sourceTeam.id] },
+        });
+        await call("botTeams/start", collaborate(1), 403);
+        const linked = await inspect((await call("botTeams/start", collaborate(2))).executionId);
+        expect(linked.partners).toEqual([
+          expect.objectContaining({ name: "Art", leadId: writer!.botId, version: 2 }),
+        ]);
+        expect(linked.cycleBlocked).toBe(true);
+        expect(linked.deliveries).toBe(2);
+        expect(linked.status).toBe("completed");
+        expect(linked.steps).toHaveLength(5);
+        waitOnCover = true;
+        const held = await inspect((await call("botTeams/start", collaborate(2))).executionId);
+        expect(held.status).toBe("waiting");
+        expect(requestGraph(linked)).toHaveLength(3);
+        expect(requestGraph(linked, linked.steps[1].id)).toHaveLength(5);
+        expect(requestGraph(held)[1]?.step.status).toBe("waiting_input");
+        const independent = await inspect(
+          (
+            await call("botTeams/start", {
+              id: art.id,
+              version: 2,
+              text: "Separate",
+              clientNonce: randomUUID(),
+            })
+          ).executionId,
+        );
+        expect(independent.status).toBe("waiting");
+        await call("botTeams/stop", { id: held.id });
+        expect((await inspect(held.id)).status).toBe("cancelled");
+        expect((await inspect(independent.id)).status).toBe("waiting");
+        await call("botTeams/stop", { id: independent.id });
+        waitOnCover = false;
+      }
       reporting = false;
       unavailableTool = true;
       const missing = await call("botTeams/start", {

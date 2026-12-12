@@ -2,6 +2,7 @@ import { useLingui } from "@lingui/react/macro";
 import type { BotTeam, BotTeamDefinition, ListedBot } from "@rakazo/contracts";
 import { BotTeamDefinitionSchema, TEAM_NAME_LIMIT, TEAM_ROLE_LIMIT } from "@rakazo/contracts";
 import {
+  allowTeam,
   changeTeamManager,
   hasPeerLink,
   newClientId,
@@ -154,6 +155,11 @@ function TeamSheet({
   );
   const [nonce] = useState(newClientId);
   const [showManagers, setShowManagers] = useState(false);
+  const others =
+    useScreenQuery(rpcQuery("botTeams/list")).data?.filter(
+      (t) => t.id !== team?.id && !t.archived,
+    ) ?? [];
+  const [showSources, setShowSources] = useState(false);
   const [showPeers, setShowPeers] = useState(false);
   const save = useSave({
     save: async (action: "archive" | "save" | "keep" | "stop", send) => {
@@ -255,6 +261,26 @@ function TeamSheet({
             ];
           })}
       </SettingsGroup>
+      {others.length ? (
+        <SettingsGroup>
+          <SettingsRow
+            title={t`Accept requests from`}
+            chevron={showSources ? "down" : "right"}
+            onPress={() => setShowSources(!showSources)}
+          />
+          {showSources
+            ? others.map((p) => (
+                <SettingsSwitch
+                  key={p.id}
+                  label={p.definition.name}
+                  value={draft.acceptFrom?.includes(p.id) ?? false}
+                  disabled={disabled}
+                  onChange={(on) => setDraft(allowTeam(draft, p.id, on))}
+                />
+              ))
+            : null}
+        </SettingsGroup>
+      ) : null}
       {peers.length >= 2 && !missing.length ? (
         <SettingsGroup>
           <SettingsRow
