@@ -25,6 +25,7 @@ import {
   teamHistory,
 } from "../bots/team-executions.js";
 import { requireTeam } from "../bots/team-start.js";
+import { saveTeamWorkflow, teamWorkflow } from "../bots/team-workflow.js";
 import { sendAsUser } from "../threads/thread-send.js";
 import type { RouterContext } from "./context.js";
 
@@ -104,6 +105,14 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
   }
   return {
     botTeams: {
+      workflow: api.workflow.handler(({ context, input }) =>
+        teamWorkflow(db, context.actor, input.teamId, input.version),
+      ),
+      saveWorkflow: api.saveWorkflow.handler(async ({ context, input }) => {
+        const saved = await saveTeamWorkflow(db, context.actor, input);
+        await deps.events.publishSpaceChange?.(context.actor.spaceId, "botTeams");
+        return saved;
+      }),
       decide: authed.botTeams.decide.handler(({ context, input }) =>
         decideTeamTask(deps, context.actor, input),
       ),
@@ -168,6 +177,9 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
             version: input.version,
             budgetCents: input.budgetCents,
             sourceExecutionId: input.sourceExecutionId,
+            workflow: input.workflowVersion
+              ? { version: input.workflowVersion, goal: input.text }
+              : undefined,
             ticket,
           },
           text: input.text,

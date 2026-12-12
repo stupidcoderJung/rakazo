@@ -72,6 +72,7 @@ import { useLab } from "../../lib/use-lab";
 import { TeamActions } from "./TeamActions";
 import { DraftSource, RequestHistory } from "./TeamHistory";
 import { BudgetInput, StepUsage, TeamUsageButton } from "./TeamUsage";
+import { WorkflowPicker } from "./TeamWorkflow";
 
 type Props = {
   team: BotTeam;
@@ -132,6 +133,7 @@ function Requests({
   const [nonce, setNonce] = useState(newClientId);
   const [ticketKey, setTicketKey] = useState("none");
   const [publicTitle, setPublicTitle] = useState("");
+  const [version, setVersion] = useState<number>();
   const [budget, setBudget] = useState("");
   const budgetCents = teamBudgetCents(budget);
   const board = useLab("board");
@@ -171,6 +173,7 @@ function Requests({
         text,
         artifactIds: [...reusable, ...artifactIds],
         sourceExecutionId: draft?.id,
+        workflowVersion: version,
         ticket: ticket ?? undefined,
         budgetCents,
       });
@@ -214,6 +217,16 @@ function Requests({
               disabled={start.pending}
               onChange={(event) => {
                 setText(event.target.value);
+                setNonce(newClientId());
+              }}
+            />
+            <WorkflowPicker
+              team={team}
+              bots={bots}
+              version={version}
+              disabled={disabled}
+              change={(v) => {
+                setVersion(v);
                 setNonce(newClientId());
               }}
             />

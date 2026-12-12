@@ -191,6 +191,13 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         const item = readTeamPlan(receipt.execution).tasks.find(
           (t) => t.attempts.at(-1)?.runId === receipt.parentRunId,
         );
+        if (!item && readTeamPlan(receipt.execution).workflowVersion) {
+          yield* scripted(
+            { ...input, script: [{ assistant: "Working", complete: true }] },
+            context,
+          );
+          return;
+        }
         const team_plan = item
           ? { reviews: [{ key: item.key, attempt: item.attempts.length, decision: "accept" }] }
           : { tasks: unavailableTool ? [{ ...tasks[0], requiredTools: ["ticket_get"] }] : tasks };
@@ -428,6 +435,61 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       expect(skipped.tasks[2].acceptedRunId).toBeTruthy();
       expect(skipped.status).toBe("completed");
       // Exercise a real worker hold before dispatch, then resume the very same run.
+      waitOnCover = false;
+      const draft = {
+        teamId: id,
+        revision: 0,
+        publish: false,
+        draft: { tasks: [{ ...tasks[0], botId: "", purpose: "" }] },
+      };
+      expect(await call("botTeams/saveWorkflow", draft)).toMatchObject({ revision: 1 });
+      await call("botTeams/saveWorkflow", draft, 409);
+      await call("botTeams/saveWorkflow", { ...draft, publish: true, revision: 1 }, 400);
+      const publish = {
+        ...draft,
+        publish: true,
+        revision: 1,
+        draft: { tasks: tasks.map((t, i) => ({ ...t, useGoal: i === 0 })) },
+      };
+      expect(await call("botTeams/saveWorkflow", publish)).toEqual({ revision: 2, version: 1 });
+      expect(
+        await call("botTeams/saveWorkflow", {
+          ...publish,
+          revision: 2,
+          draft: { tasks: [tasks[0]] },
+        }),
+      ).toEqual({ revision: 3, version: 2 });
+      const published = await call("botTeams/workflow", { teamId: id, version: 1 });
+      expect(published.versions).toEqual([2, 1]);
+      expect(published.draft.tasks).toHaveLength(1);
+      expect(published.published.tasks).toHaveLength(3);
+      const flowRequest = {
+        id,
+        version: 2,
+        workflowVersion: 1,
+        text: "A private request topic",
+        clientNonce: randomUUID(),
+      };
+      await call("botTeams/start", { ...flowRequest, workflowVersion: 3 }, 404);
+      const predefined = await call("botTeams/start", flowRequest);
+      const finished = await inspect(predefined.executionId);
+      expect(finished.workflowVersion).toBe(1);
+      expect(finished.tasks).toHaveLength(3);
+      expect(
+        finished.tasks.every(
+          (t: { attempts: unknown[]; acceptedRunId?: string }) =>
+            t.attempts.length === 1 && t.acceptedRunId,
+        ),
+      ).toBe(true);
+      const instruction = (index: number) =>
+        finished.steps.find((s: { id: string }) => s.id === finished.tasks[index].attempts[0].runId)
+          ?.instruction;
+      expect(instruction(0)).toContain(flowRequest.text);
+      expect(instruction(1)).not.toContain(flowRequest.text);
+      const sealed = await db.$queryRaw<
+        { sealed: boolean }[]
+      >`SELECT jsonb_exists(plan,'$sealed') AS sealed FROM bot_team_flows WHERE "teamId"=${id}`;
+      expect(sealed.map((r) => r.sealed)).toEqual([true, true, true]);
       unavailableTool = true;
       const missing = await call("botTeams/start", {
         id,

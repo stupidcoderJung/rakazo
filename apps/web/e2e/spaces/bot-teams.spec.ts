@@ -43,6 +43,19 @@ test("turns on bot teams independently and saves a lead and teammate", async ({
   await expect(page.getByRole("button", { name: /Editorial.*Chief/ })).toBeVisible();
   await captureScreenshot(page, testInfo, "bot-teams");
   await page.getByRole("button", { name: /Editorial.*Chief/ }).click();
+  const workflow = page.getByRole("button", { name: "Workflow", exact: true });
+  await workflow.click();
+  await dialog.getByRole("button", { name: "Add task" }).click();
+  await dialog.getByRole("combobox", { name: "Assignee" }).click();
+  await page.getByRole("option", { name: /Writer/ }).click();
+  await dialog.getByLabel("Instructions").fill("Draft the newsletter");
+  await dialog.getByLabel("Deliverable").fill("First draft");
+  await captureScreenshot(page, testInfo, "bot-team-workflow");
+  await dialog.getByRole("button", { name: "Save draft" }).click();
+  await expect(dialog).toBeHidden();
+  await workflow.click();
+  await expect(dialog.getByLabel("Deliverable")).toHaveValue("First draft");
+  await page.keyboard.press("Escape");
   await page
     .getByLabel("Team request")
     .fill("Message the bot named Writer saying draft the newsletter");

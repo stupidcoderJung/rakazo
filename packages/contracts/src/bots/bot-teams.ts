@@ -9,6 +9,8 @@ import { threadSendOutput } from "../threads/thread-send.js";
 import {
   TeamBudget,
   TeamDecisionSchema,
+  TeamFlowSave,
+  TeamFlowState,
   TeamLimitReason,
   TeamPlanSchema,
   TeamUsageSchema,
@@ -138,6 +140,7 @@ const execution = summary.extend({
   roster: BotTeamDefinitionSchema,
   decisions: TeamPlanSchema.shape.decisions,
   confirmedAt: IsoDate.optional(),
+  workflowVersion: z.number().int().positive().optional(),
   pausedAt: IsoDate.optional(),
 });
 export type TeamExecution = z.infer<typeof execution>;
@@ -154,6 +157,12 @@ export const TeamTicketInput = z.union([
 export type TeamTicketInput = z.infer<typeof TeamTicketInput>;
 export const botTeamsRpc = {
   decide: oc.input(TeamDecisionSchema).output(z.object({ revision: z.number().int() })),
+  workflow: oc
+    .input(z.object({ teamId: Id, version: z.number().int().positive().optional() }))
+    .output(TeamFlowState),
+  saveWorkflow: oc
+    .input(TeamFlowSave)
+    .output(z.object({ revision: z.number().int(), version: z.number().int().optional() })),
   lead: oc.input(z.object({ botId: Id })).output(leadMenu),
   history: oc.input(TeamHistoryInput).output(z.array(summary)),
   execution: oc.input(z.object({ id: Id })).output(execution),
@@ -172,6 +181,7 @@ export const botTeamsRpc = {
         budgetCents: TeamBudget.optional(),
         sourceExecutionId: Id.optional(),
         ticket: TeamTicketInput.optional(),
+        workflowVersion: z.number().int().positive().optional(),
       }),
     )
     .output(threadSendOutput.extend({ executionId: Id })),

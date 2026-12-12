@@ -124,7 +124,21 @@ export async function applyTeamPlan(
         throw new ClientError("CONFLICT", "The requester already confirmed the result.");
       const after: (() => Promise<void>)[] = [];
       const results = await completedResults(tx, id, run, plan.tasks);
-      if (!plan.applied.includes(effect) && (change.tasks.length || change.reviews.length)) {
+      if (plan.workflowVersion && change.tasks.length)
+        throw new ClientError(
+          "BAD_REQUEST",
+          "This request follows a published workflow. Review existing tasks only.",
+        );
+      const start = plan.workflowVersion && plan.applied.length === 0;
+      if (!plan.workflowVersion && change.tasks.some((t) => t.useGoal))
+        throw new ClientError(
+          "BAD_REQUEST",
+          "Only published workflows may include the full request.",
+        );
+      if (
+        !plan.applied.includes(effect) &&
+        (start || change.tasks.length || change.reviews.length)
+      ) {
         const next = changeTeamPlan(plan, team, change, results);
         if (!next.tasks) throw new ClientError("BAD_REQUEST", next.error);
         await releaseTeamTasks(
@@ -159,6 +173,7 @@ export async function applyTeamPlan(
         return {
           key: t.key,
           botId: t.botId,
+          workflowVersion: plan.workflowVersion,
           required: t.required ?? true,
           requiredTools: t.requiredTools,
           deliverable: t.deliverable,
@@ -232,7 +247,12 @@ export async function releaseTeamTasks(
         throw new ClientError("CONFLICT", `The accepted result for ${key} is unavailable.`);
       return [{ key, text }];
     });
-    const { message, ranges } = assignmentText(task, reason, inputs);
+    const { message, ranges } = assignmentText(
+      task,
+      reason,
+      inputs,
+      task.useGoal ? plan.goalInput : undefined,
+    );
     const sent = await messageBot(
       deps,
       run,

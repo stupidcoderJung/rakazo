@@ -43,6 +43,7 @@ export { identitySource } from "./bots/identity-source.js";
 export * from "./bots/instruction-diff.js";
 export * from "./bots/open-work-list.js";
 export * from "./bots/room-settings.js";
+export * from "./bots/team-flow.js";
 export * from "./bots/team-graph.js";
 export * from "./bots/team-plan.js";
 export * from "./bots/team-roster.js";

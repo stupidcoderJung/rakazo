@@ -26,6 +26,7 @@ import {
   formatRelativeTime,
   runStatusLabel,
   teamChangeLog,
+  teamFlowChoices,
   teamHistoryChoices,
   teamHoldLabel,
   teamRoleLabel,
@@ -53,11 +54,16 @@ import { LoadingIndicator } from "../ui/loading-indicator";
 import { MenuPicker } from "../ui/menu-picker";
 import { TeamActions } from "./team-actions";
 import { TeamBudgetInput, UsageDetails } from "./team-usage";
+import { FlowEditor } from "./team-workflow";
 
 type Props = { team: BotTeam; bots: ListedBot[]; onEdit: () => void; onClose: () => void };
 export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
   const { t, i18n } = useLingui();
   const [id, setId] = useState<string>();
+  const [editingFlow, setEditingFlow] = useState(false);
+  const [version, setVersion] = useState<number>();
+  const flow = useScreenQuery(rpcQuery("botTeams/workflow", { teamId: team.id, version }));
+  useSpaceChanges("botTeams", () => refreshRpcQueriesAfterInFlight("botTeams/workflow"), true);
   const [before, setBefore] = useState<string>();
   const [nonce, setNonce] = useState(newClientId);
   const [text, setText] = useState("");
@@ -131,6 +137,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
         clientNonce: nonce,
         artifactIds: [...reusable, ...uploads.map((item) => item.id)],
         sourceExecutionId: draft?.id,
+        workflowVersion: version,
         ticket: ticket ?? undefined,
       });
     },
@@ -168,6 +175,22 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
       Alert.alert(errorText(error, t`Could not open files.`));
     }
   };
+  if (editingFlow && flow.data)
+    return (
+      <FlowEditor
+        team={team}
+        bots={bots}
+        state={flow.data}
+        connected={connected}
+        close={(v) => {
+          if (v) {
+            setVersion(v);
+            setNonce(newClientId());
+          }
+          setEditingFlow(false);
+        }}
+      />
+    );
   return (
     <FormModalSheet
       title={team.definition.name}
@@ -304,6 +327,30 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
                   ) : null}
                 </>
               ) : null}
+              {flow.data?.versions.length ? (
+                <MenuPicker
+                  label={t`Workflow`}
+                  choices={teamFlowChoices(flow.data.versions).map((c) => ({
+                    key: c.value,
+                    label: c.label,
+                  }))}
+                  value={version?.toString() ?? "auto"}
+                  onChange={(v) => {
+                    setVersion(v === "auto" ? undefined : Number(v));
+                    setNonce(newClientId());
+                  }}
+                />
+              ) : null}
+              {version
+                ? flow.data?.published?.tasks.map((task) => (
+                    <SettingsRow
+                      key={task.key}
+                      title={task.purpose}
+                      value={bots.find((b) => b.id === task.botId)?.name ?? t`Unavailable`}
+                      detail={task.useGoal ? t`Includes request text` : undefined}
+                    />
+                  ))
+                : null}
               <SettingsRow
                 title={t`Model budget`}
                 chevron={limitOpen ? "down" : "right"}
@@ -323,6 +370,14 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
             </SettingsGroup>
           ) : null}
           <SettingsGroup>
+            {team.canEdit && !team.archived && flow.data ? (
+              <SettingsRow
+                title={t`Workflow`}
+                disabled={start.pending}
+                chevron="right"
+                onPress={() => setEditingFlow(true)}
+              />
+            ) : null}
             <SettingsRow
               title={team.canEdit ? t`Edit team` : t`Members`}
               disabled={start.pending}
@@ -602,6 +657,9 @@ export function TeamExecutionView({
         />
         {showHistory ? (
           <>
+            {run.workflowVersion ? (
+              <SettingsRow title={t`Workflow`} value={`v${run.workflowVersion}`} />
+            ) : null}
             {run.sourceExecutionId ? (
               <SettingsRow
                 title={t`Original request`}

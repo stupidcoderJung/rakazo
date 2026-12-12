@@ -233,3 +233,10 @@ export function teamTicketChoices(available: Ticket[] = []) {
     ...available.map((t) => ({ value: t.id, label: `${t.ref} ${t.title}` })),
   ];
 }
+
+export function teamFlowChoices(versions: number[]) {
+  return [
+    { value: "auto", label: t`Lead decides` },
+    ...versions.map((version) => ({ value: String(version), label: t`Workflow v${version}` })),
+  ];
+}

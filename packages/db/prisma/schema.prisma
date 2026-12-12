@@ -3512,6 +3512,7 @@ model IntegrationProviderConfig {
 }
 
 model BotTeam {
+  flows           BotTeamFlow[]
   executions      BotTeamExecution[]
   id              String   @id @default(cuid())
   spaceId         String
@@ -3528,6 +3529,22 @@ model BotTeam {
   @@unique([spaceId, createdByUserId, clientNonce])
   @@index([spaceId, archivedAt, updatedAt])
   @@map("bot_teams")
+}
+
+/// Version zero is the editable draft. Positive versions are immutable snapshots.
+model BotTeamFlow {
+  id        String  @id @default(cuid())
+  teamId    String
+  team      BotTeam @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  spaceId   String
+  userId    String
+  version   Int
+  revision  Int
+  plan      Json
+  createdAt DateTime @default(now())
+  @@unique([teamId, version])
+  @@index([spaceId, teamId])
+  @@map("bot_team_flows")
 }
 
 model BotTeamExecution {

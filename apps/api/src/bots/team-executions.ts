@@ -363,6 +363,7 @@ export async function readTeamExecution(
     tasks: plan.tasks,
     decisions: plan.decisions,
     confirmedAt: plan.confirmedAt,
+    workflowVersion: plan.workflowVersion,
     pausedAt: row.pausedAt?.toISOString(),
     revision: teamRevision(plan),
     roster: readJsonColumn(

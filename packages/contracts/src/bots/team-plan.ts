@@ -23,10 +23,39 @@ const task = z.strictObject({
   key,
   botId: Id,
   purpose: instruction,
+  useGoal: z.boolean().optional(),
   deliverable: instruction,
   dependsOn: z.array(key).max(TEAM_ASSIGNMENT_LIMIT).default([]),
   requiredTools: z.array(z.string().min(1).max(120)).max(20).default([]),
 });
+const draftText = z.string().max(1600).refine(hasNoNulByte);
+export const TeamFlowDraft = z.object({
+  tasks: z
+    .array(
+      task.extend({
+        purpose: draftText,
+        deliverable: draftText,
+        botId: z.union([Id, z.literal("")]),
+      }),
+    )
+    .max(TEAM_ASSIGNMENT_LIMIT),
+});
+export type TeamFlowDraft = z.infer<typeof TeamFlowDraft>;
+export type TeamFlowTask = TeamFlowDraft["tasks"][number];
+export const TeamFlowSave = z.object({
+  teamId: Id,
+  revision: z.number().int().nonnegative(),
+  draft: TeamFlowDraft,
+  publish: z.boolean(),
+});
+export type TeamFlowSave = z.infer<typeof TeamFlowSave>;
+export const TeamFlowState = z.object({
+  revision: z.number().int(),
+  draft: TeamFlowDraft.optional(),
+  versions: z.array(z.number().int().positive()),
+  published: TeamFlowDraft.optional(),
+});
+export type TeamFlowState = z.infer<typeof TeamFlowState>;
 const review = z.strictObject({
   key,
   attempt: z.number().int().min(1).max(TEAM_ASSIGNMENT_LIMIT),
@@ -65,6 +94,8 @@ export type TeamOperation = TeamDecision["operation"];
 export const TeamPlanSchema = z.object({
   decisions: z.array(z.object({ clientNonce: Id, at: IsoDate, operation })).optional(),
   confirmedAt: IsoDate.optional(),
+  workflowVersion: z.number().int().positive().optional(),
+  goalInput: z.string().optional(),
   sourceExecutionId: Id.optional(),
   closingRunId: Id.optional(),
   decisionRunId: Id.optional(),

@@ -4,9 +4,11 @@ import { ClientError } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import { allocateTicketNumber, readJsonColumn } from "@rakazo/db";
 
+import { pinnedWorkflow } from "./team-workflow.js";
 export type TeamStart = Pick<BotTeam, "id" | "version"> & {
   budgetCents?: number | null;
   sourceExecutionId?: string;
+  workflow?: { version: number; goal: string };
   ticket?: TeamTicketInput & { boardId: string };
 };
 
@@ -79,12 +81,30 @@ export async function attachTeamRequest(
     });
     if (!original) throw new ClientError("NOT_FOUND", "Original request not found.");
   }
+  const flow = revision.workflow;
+  const tasks = flow
+    ? await pinnedWorkflow(tx, actor.spaceId, revision.id, definition, flow.version)
+    : [];
   const execution = await tx.botTeamExecution.create({
     data: {
       teamId: revision.id,
       budgetCents: revision.budgetCents,
-      ...(revision.sourceExecutionId
-        ? { plan: { sourceExecutionId: revision.sourceExecutionId, tasks: [], applied: [] } }
+      ...(revision.sourceExecutionId || flow
+        ? {
+            plan: {
+              ...(revision.sourceExecutionId
+                ? { sourceExecutionId: revision.sourceExecutionId }
+                : {}),
+              ...(flow
+                ? {
+                    workflowVersion: flow.version,
+                    ...(tasks.some((t) => t.useGoal) ? { goalInput: flow.goal } : {}),
+                  }
+                : {}),
+              tasks,
+              applied: [],
+            },
+          }
         : {}),
       version: revision.version,
       spaceId: actor.spaceId,

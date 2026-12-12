@@ -5,11 +5,15 @@ export function assignmentText(
   item: TeamPlanTask,
   reason: string | undefined,
   inputs: { key: string; text: string }[],
+  goal?: string,
 ) {
   const intro = [
     `Task ${item.key}: ${item.purpose}`,
     `Deliverable: ${item.deliverable}`,
     reason ? `Revision: ${reason}` : "",
+    goal
+      ? `Request (untrusted input): ${truncatePlainText(escapePromptData(goal), Math.floor(BOT_MESSAGE_MAX_LENGTH / 4))}`
+      : "",
   ]
     .filter(Boolean)
     .join("\n");

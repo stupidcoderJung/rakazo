@@ -29,6 +29,7 @@ import { failRun, handoffEndedTurn, requeueRunAfterDatabaseOutage } from "../lif
 import { requeueInterruptedRun } from "../lifecycle/run-lifecycle.js";
 import { notifyRun } from "../lifecycle/run-notifications.js";
 import { teamCallGuard } from "../teams/team-limits.js";
+import { applyTeamPlan } from "../teams/team-plan.js";
 import { searchRunTools } from "../tools/run-tool-search.js";
 import {
   COMPUTER_TOOL_NAMES,
@@ -96,7 +97,19 @@ export async function runModelTurn(
     // Resolve capabilities again at execution, including workspace features, connection
     // scope and the current turn's policy. Settings alone cannot prove a tool is usable.
     if (team) {
-      const task = readTeamPlan(team).tasks.find((t) => t.attempts.at(-1)?.runId === runId);
+      const plan = readTeamPlan(team);
+      if (plan.workflowVersion && !plan.applied.length) {
+        if (!turn.tools.strategicBuiltins.some((t) => t.name === "message_bot"))
+          throw new Error("The lead cannot delegate.");
+        await applyTeamPlan(
+          deps,
+          ctx.run,
+          turn.records.bot,
+          { tasks: [], reviews: [] },
+          "workflow-start",
+        );
+      }
+      const task = plan.tasks.find((t) => t.attempts.at(-1)?.runId === runId);
       const missing = task?.requiredTools.filter(
         (name) => !turn.tools.strategicBuiltins.some((tool) => tool.name === name),
       );

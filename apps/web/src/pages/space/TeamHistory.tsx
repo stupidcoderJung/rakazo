@@ -99,6 +99,7 @@ export function RequestHistory({
           <DialogHeader>
             <DialogTitle>{t`Request history`}</DialogTitle>
           </DialogHeader>
+          {run.workflowVersion ? <span>{t`Workflow v${run.workflowVersion}`}</span> : null}
           {run.sourceExecutionId ? (
             <Link
               className="text-body-sm underline"
