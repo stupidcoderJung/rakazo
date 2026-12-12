@@ -456,7 +456,7 @@ export function selectDefaultCredentialId(input: {
 }
 
 export type StoredModelAuthRead =
-  | { status: "ready" }
+  | { status: "ready"; ownerProfile?: boolean }
   | { status: "unreadable" }
   | { status: "rejected"; message: string };
 
@@ -586,6 +586,13 @@ export async function prepareStoredModelAuth(
     return { ref: secret.ciphertext, auth: { status: "unreadable" } };
   }
   // validateModelAuthAvailability already parsed the secret without throwing.
+  if (!message && connectablePersonalCli(provider)?.descriptor.forOwnerHome) {
+    const parsed = parseModelSecret(plaintext);
+    return {
+      ref: secret.ciphertext,
+      auth: { status: "ready", ownerProfile: parsed.kind === "cli" && Boolean(parsed.profileId) },
+    };
+  }
   if (
     message &&
     (await codexLiveListsModel(live, userId, parseModelSecret(plaintext), modelId, liveOpts))
@@ -1230,24 +1237,6 @@ export function routineRunModelPin(routine: ModelChoice): {
     thinkingLevel: routine.thinkingLevel,
     modelPinned: true,
   };
-}
-
-/**
- * One inbound delivery is one turn. Pin a model only when every routine in that
- * delivery chose the same one; mixed choices stay on the bot's model.
- */
-export function inboundRoutineModelPin(routines: readonly ModelChoice[]) {
-  const pins = routines.map((routine) => routineRunModelPin(routine));
-  const first = pins[0];
-  if (!first) return {};
-  const agreed = pins.every(
-    (pin) =>
-      pin.modelPinned === first.modelPinned &&
-      pin.modelProvider === first.modelProvider &&
-      pin.modelId === first.modelId &&
-      (pin.thinkingLevel ?? null) === (first.thinkingLevel ?? null),
-  );
-  return agreed ? first : {};
 }
 
 /** Why a pinned model cannot run on the credential that was found for it. */

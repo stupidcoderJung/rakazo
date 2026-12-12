@@ -6,6 +6,8 @@ import {
 } from "@rakazo/adapter-kit";
 import type { CatalogReads, PiOAuthPersist } from "@rakazo/adapters";
 import {
+  assertInboundDisconnect,
+  assertInboundMainModel,
   assertModelProviderAllowed,
   assertPersonalCliAvailable,
   compatibleEndpointPreset,
@@ -235,6 +237,7 @@ export function modelsRoutes(ctx: RouterContext) {
           },
           role,
           { primary, backups },
+          (tx, target, choice) => assertInboundMainModel(tx, target, choice, true),
         );
         // The save may have replaced this Space's organization model.
         if (role === "main" && primary !== undefined)
@@ -594,7 +597,10 @@ export function modelsRoutes(ctx: RouterContext) {
                         return saved;
                       } catch (error) {
                         await login.discard();
-                        if (error instanceof ORPCError && error.code === "BAD_REQUEST")
+                        if (
+                          (error instanceof ORPCError || error instanceof ClientError) &&
+                          error.code === "BAD_REQUEST"
+                        )
                           throw new ModelSignInError(error.message);
                         throw error;
                       }
@@ -666,6 +672,7 @@ export function modelsRoutes(ctx: RouterContext) {
         assertModelProviderAllowed(input.provider);
         const modelId = usableModelId(input.modelId);
         if (!modelId) throw new ORPCError("BAD_REQUEST", { message: "Choose a model" });
+        const ownerProfiles = hasOwnerCliProfiles(input.provider);
         const isPersonalCli = connectablePersonalCli(input.provider) !== undefined;
         if (isPersonalCli) {
           await assertPersonalCliAvailable(
@@ -713,6 +720,8 @@ export function modelsRoutes(ctx: RouterContext) {
           return {
             preferences,
             candidates: defaultModelCredentialCandidates({
+              // A refresh can remove a model from the profile that used to offer it.
+              includeAlternatives: ownerProfiles,
               provider: input.provider,
               modelId: input.modelId,
               preferences,
@@ -806,6 +815,8 @@ export function modelsRoutes(ctx: RouterContext) {
                   authFailure ??= auth.message;
                   continue;
                 }
+                // Never switch to a server login when choosing a member's profile.
+                if (ownerProfiles && !auth.ownerProfile) continue;
                 // The enabled-list check and execution must use the same connection.
                 if (compatible && thinking.secret && candidate.secretId !== thinking.secret.id)
                   continue;
@@ -837,14 +848,15 @@ export function modelsRoutes(ctx: RouterContext) {
                 }
                 thinkingLevel = clampCatalogThinkingLevel(thinkingLevel, thinking.allowed);
               }
-              await writeModelRole(tx, await modelRoleTarget(tx, context.actor), "main", {
-                primary: {
-                  provider: input.provider,
-                  modelId,
-                  thinkingLevel: thinkingLevel as ThinkingLevel | null,
-                  credentialId,
-                },
-              });
+              const target = await modelRoleTarget(tx, context.actor);
+              const primary = {
+                provider: input.provider,
+                modelId,
+                thinkingLevel: thinkingLevel as ThinkingLevel | null,
+                credentialId,
+              };
+              await assertInboundMainModel(tx, target, primary);
+              await writeModelRole(tx, target, "main", { primary });
               // Older apps edit one model per connection here, so it becomes the connection's own.
               await saveModelPreference(tx, context.actor, credentialId, modelId, thinkingLevel);
             },
@@ -927,6 +939,8 @@ export function modelsRoutes(ctx: RouterContext) {
                 },
               );
               if (existing.length === 0) return;
+              if (lastConnection)
+                await assertInboundDisconnect(tx, context.actor.userId, input.provider);
               const jobs = await prepareCliDisconnect(
                 deps,
                 tx,

@@ -1,10 +1,15 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, watch } from "node:fs";
-import { lstat, rename } from "node:fs/promises";
+import { constants, existsSync, lstatSync, watch } from "node:fs";
+import { lstat, open, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { ConnectionSetupError } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import { privateDirectory } from "./cli-process.js";
+
+/** The operator's private volume is shared by the API and worker. */
+export function ownerCliProfileRoot() {
+  return process.env.RAKAZO_CLI_PROFILE_ROOT;
+}
 
 export const ownerDirectory = (root: string, ownerId: string) =>
   join(root, createHash("sha256").update(ownerId).digest("hex").slice(0, 32));
@@ -28,6 +33,34 @@ export async function checkOwnerProfileRoot(root: string) {
     if (!info.isDirectory() || !trusted || writable || (privateRoot && (info.mode & 0o077) !== 0))
       throw new ConnectionSetupError("Mount the private CLI volume under a trusted directory.");
     if (dirname(path) === path) break;
+  }
+}
+
+/** An unmount may expose a private, empty directory at the configured path.
+ * Keep the same volume open across the check and deletion. Only an existing
+ * target can establish the marker that makes a later retry idempotent. */
+export async function removeProfileDirectories(
+  root: string,
+  directories: (volume: string) => string[],
+) {
+  await checkOwnerProfileRoot(root);
+  const handle = await open(root, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const volume = `/proc/self/fd/${handle.fd}`;
+    const present: string[] = [];
+    for (const target of directories(volume)) {
+      try {
+        await lstat(target);
+        present.push(target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+    if (!(await privateDirectory(join(volume, ".rakazo-cli-volume"), present.length > 0)))
+      throw new ConnectionSetupError("Mount the private CLI volume to retire this profile.");
+    for (const target of present) await rm(target, { recursive: true, force: true });
+  } finally {
+    await handle.close();
   }
 }
 
@@ -63,14 +96,22 @@ export class ProfileWatchError extends Error {
   }
 }
 
-/** Fail closed on watcher errors, but only a missing profile is a revocation. */
-export function watchOwnerProfile(home: string, controller: AbortController, subscribe = watch) {
+/** The directory can survive revocation when storage is down. Recheck the exact login
+ * while this turn is active, with at most one outstanding query per turn. */
+export function watchOwnerProfile(
+  home: string,
+  controller: AbortController,
+  current: () => Promise<boolean>,
+  subscribe = watch,
+) {
+  const revoke = () =>
+    controller.abort(new ClientError("FORBIDDEN", "Your CLI connection was disconnected."));
   const check = (failed: boolean) => {
     try {
       lstatSync(home);
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
-        controller.abort(new ClientError("FORBIDDEN", "Your CLI connection was disconnected."));
+        revoke();
         return;
       }
       failed = true;
@@ -87,6 +128,17 @@ export function watchOwnerProfile(home: string, controller: AbortController, sub
     return;
   }
   check(false);
+  if (controller.signal.aborted) return;
+  const recheck = async () => {
+    try {
+      if (!(await current())) revoke();
+    } catch {
+      controller.abort(new ProfileWatchError());
+    }
+    if (!controller.signal.aborted) timer = setTimeout(recheck, 5_000);
+  };
+  let timer = setTimeout(recheck, 5_000);
+  controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
 }
 
 /** The configured volume is provisioned by the operator, shared by API and workers. */

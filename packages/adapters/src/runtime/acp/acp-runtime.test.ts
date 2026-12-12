@@ -12,12 +12,13 @@ import type {
   ConnectorTool,
 } from "@rakazo/adapter-kit";
 import { ConnectionSetupError } from "@rakazo/contracts";
+import { ClientError } from "@rakazo/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   approvalPausedToolResult,
   internalAgentToolResult,
 } from "../../approvals/approval-effect.js";
-import { watchOwnerProfile } from "../../cli-models/owner-cli-profile.js";
+import { ProfileWatchError, watchOwnerProfile } from "../../cli-models/owner-cli-profile.js";
 import { antigravityAgent } from "../../providers/agent-cli/antigravity/antigravity-agent.js";
 import { buildApprovalContinuation } from "../../runs/lifecycle/run-effects.js";
 import { toolCallBudgetExceededMessage } from "../pi/tools/pi-runtime-tools.js";
@@ -612,6 +613,74 @@ describe("acpAgentRuntime", () => {
     expect(requests("session/resume")).toHaveLength(1);
   });
 
+  it("does not launch or spend a backup when the sign-in was revoked during setup", async () => {
+    const start = vi.fn(async () => {
+      throw new ClientError("FORBIDDEN", "Revoked");
+    });
+    const runtime = acpAgentRuntime(fallback, descriptor(), {
+      ownerAgent: async () => ({ descriptor: descriptor(), start }),
+    });
+    const resolveFallbackModel = vi.fn();
+    const { error } = await collect(
+      runtime,
+      request({
+        model: {
+          ...request().model,
+          cliProfile: { ownerId: "user", profileId: "profile", secretId: "fixture" },
+        },
+        fallbackModels: [{ provider: "other", id: "backup" }],
+        resolveFallbackModel,
+      }),
+    );
+    expect(start).toHaveBeenCalledOnce();
+    expect(error).toMatchObject({ code: "FORBIDDEN" });
+    expect(requests("initialize")).toHaveLength(0);
+    expect(resolveFallbackModel).not.toHaveBeenCalled();
+  });
+
+  it("revokes an active credential even when its profile never leaves disk", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const current = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+    const subscribe = () => new EventEmitter();
+    try {
+      watchOwnerProfile(dir, controller, current, subscribe as unknown as typeof watch);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(controller.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(controller.signal.reason).toBeInstanceOf(ClientError);
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(current).toHaveBeenCalledTimes(2);
+    } finally {
+      controller.abort();
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts the chat over after its profile monitor fails during a prompt", async () => {
+    let monitor: AbortController | undefined;
+    const runtime = acpAgentRuntime(fallback, descriptor(), {
+      ownerAgent: async (_request, controller) => {
+        monitor = controller;
+        return { descriptor: descriptor(), start: async (open) => open() };
+      },
+    });
+    const threadId = randomUUID();
+    const model = {
+      ...request().model,
+      cliProfile: { ownerId: "user", profileId: "profile", secretId: "fixture" },
+    };
+    const executeTool = vi.fn(async () => ({ ok: true }));
+    const pending = collect(runtime, request({ threadId, model, prompt: "note", executeTool }));
+    await vi.waitFor(() => expect(executeTool).toHaveBeenCalled());
+    monitor?.abort(new ProfileWatchError());
+    expect((await pending).error).toBeInstanceOf(ProfileWatchError);
+    const next = await collect(runtime, request({ threadId, model }));
+    expect(next.error).toBeUndefined();
+    expect(requests("session/resume")).toHaveLength(0);
+    expect(requests("session/new")).toHaveLength(2);
+  });
+
   it.each(["startup", "event", "removed"])(
     "distinguishes profile monitor failure from removal (%s)",
     async (mode) => {
@@ -625,10 +694,11 @@ describe("acpAgentRuntime", () => {
           watchOwnerProfile(
             mode === "removed" ? join(tmpdir(), randomUUID()) : tmpdir(),
             controller,
+            async () => true,
             subscribe as unknown as typeof watch,
           );
           if (mode === "event") emitter.emit("error", new Error("monitor unavailable"));
-          return descriptor();
+          return { descriptor: descriptor(), start: async (open) => open() };
         },
       });
       const { text, error } = await collect(

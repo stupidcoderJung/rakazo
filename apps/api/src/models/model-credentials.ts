@@ -2,6 +2,7 @@ import { ORPCError } from "@orpc/server";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
 import type { CodexLiveCatalog } from "@rakazo/adapters";
 import {
+  assertInboundMainModel,
   assertModelProviderAllowed,
   buildModelConnectPlaintext,
   CHATGPT_OAUTH_PROVIDER,
@@ -12,7 +13,6 @@ import {
   dataRetentionForConnect,
   defaultCatalogModelId,
   enabledOpenAiCompatibleModelIds,
-  hasOwnerCliProfiles,
   keptModelSettings,
   listPiCatalog,
   liveCatalogEntry,
@@ -25,6 +25,7 @@ import {
   providerCatalogCache,
   releaseRoutineBackoffs,
   resolveCodexOAuthDefaultModel,
+  savedCliProfileId,
   updateStoredModelSecret,
   validateModelAuthAvailability,
   verifyCatalogProviderApiKey,
@@ -196,13 +197,23 @@ export async function prepareModelCredential(
           defaultModel,
         ).allowed
       : await allowedThinkingLevels(deps, actor, input.provider, defaultModel);
-  const stored = await deps.secrets.put(input.plaintext, {
-    operationId: "cred",
-    traceId: "cred",
-    spaceId: actor.spaceId,
-    userId: actor.userId,
-    signal: input.signal ?? new AbortController().signal,
-  });
+  // Selecting another model on a saved login does not issue a new sign-in.
+  // The write still compares the source snapshot before reusing its secret.
+  const previous = input.expectedSecret;
+  const stored =
+    input.credentialId &&
+    previous?.ciphertext &&
+    parsedSecret.kind === "cli" &&
+    parsedSecret.profileId &&
+    !input.claimCliProfileId
+      ? { id: previous.id, ciphertext: previous.ciphertext, reuse: true }
+      : await deps.secrets.put(input.plaintext, {
+          operationId: "cred",
+          traceId: "cred",
+          spaceId: actor.spaceId,
+          userId: actor.userId,
+          signal: input.signal ?? new AbortController().signal,
+        });
   return { stored, defaultModel, allowedThinking };
 }
 
@@ -292,15 +303,18 @@ async function writeModelCredential(
       throw new ORPCError("CONFLICT", { message: "Model credentials changed; retry." });
   }
   throwIfAborted(input.signal);
-  const secret = await tx.secret.create({
-    data: {
-      id: stored.id,
-      userId: actor.userId,
-      spaceId: null,
-      kind: "model",
-      ciphertext: stored.ciphertext,
-    },
-  });
+  const secret =
+    "reuse" in stored
+      ? stored
+      : await tx.secret.create({
+          data: {
+            id: stored.id,
+            userId: actor.userId,
+            spaceId: null,
+            kind: "model",
+            ciphertext: stored.ciphertext,
+          },
+        });
   throwIfAborted(input.signal);
   const credential = !existing
     ? await tx.userModelCredential.create({
@@ -353,18 +367,18 @@ async function writeModelCredential(
     Boolean(defaultModel) &&
     (!input.keepExistingDefault || !mainRole.primary || repairingDroppedCliMain);
   // A main-model connect keeps the effort its model already had.
-  const ownThinking = becomesMain
-    ? ((
-        await writeModelRole(tx, target, "main", {
-          primary: {
-            provider: input.provider,
-            modelId: defaultModel!,
-            thinkingLevel: thinkingLevel as ThinkingLevel | null | undefined,
-            credentialId: credential.id,
-          },
-        })
-      ).primary?.thinkingLevel ?? null)
-    : (thinkingLevel ?? null);
+  let ownThinking = thinkingLevel ?? null;
+  if (becomesMain) {
+    const primary = {
+      provider: input.provider,
+      modelId: defaultModel!,
+      thinkingLevel: thinkingLevel as ThinkingLevel | null | undefined,
+      credentialId: credential.id,
+    };
+    await assertInboundMainModel(tx, target, primary);
+    const saved = await writeModelRole(tx, target, "main", { primary });
+    ownThinking = saved.primary?.thinkingLevel ?? null;
+  }
   // The connection's own model; a save for another purpose keeps the one running chat.
   // For CLI reconnects that keep the active main model, still sync the preference so a retired
   // earlier model is never left stored on the connection.
@@ -380,7 +394,7 @@ async function writeModelCredential(
     );
   }
   throwIfAborted(input.signal);
-  if (existing) {
+  if (existing && existing.secretId !== secret.id) {
     await deleteUnreferencedCredentialSecret(tx, {
       credentialKind: "model",
       credentialId: existing.id,
@@ -618,7 +632,8 @@ export function createModelConnector(deps: RouterDeps, codexCatalog: CodexLiveCa
             // Explicit key replacement must still succeed when the prior ciphertext is
             // unreadable. Omitting visionModelIds keeps a partial one-model list from
             // wiping other enabled models.
-            if (input.apiKey === undefined && !cliInfo) throw error;
+            if (cliInfo && error instanceof SecretStoreUnavailableError) throw error;
+            if (!cliInfo && input.apiKey === undefined) throw error;
             if (input.provider === OPENAI_COMPATIBLE_PROVIDER_ID) {
               omitVisionModelIds = true;
             }
@@ -627,9 +642,11 @@ export function createModelConnector(deps: RouterDeps, codexCatalog: CodexLiveCa
       }
       const options = { omitVisionModelIds, allowPrivateEndpoint: mayUsePrivateEndpoint(deps) };
       if (cliInfo) {
-        const previous = previousPlaintext && parseModelSecret(previousPlaintext);
-        const storedProfile =
-          previous && previous.kind === "cli" && previous.profileId ? previous : undefined;
+        const signInAgain = "Sign in again to refresh the models on your CLI account.";
+        const previous = previousPlaintext ? parseModelSecret(previousPlaintext) : undefined;
+        // Only a new connection or a verified host login may probe the server account.
+        if (credential && previous?.kind !== "cli") throw new ConnectionSetupError(signInAgain);
+        const storedProfile = previous?.kind === "cli" && previous.profileId ? previous : undefined;
         if (
           storedProfile &&
           (input.maxTokens !== undefined ||
@@ -650,10 +667,7 @@ export function createModelConnector(deps: RouterDeps, codexCatalog: CodexLiveCa
             );
         const offeredIds =
           probed?.models.map((model) => model.id) ?? storedProfile?.enabledModelIds ?? [];
-        if (!offeredIds.length)
-          throw new ConnectionSetupError(
-            "Sign in again to refresh the models on your CLI account.",
-          );
+        if (!offeredIds.length) throw new ConnectionSetupError(signInAgain);
         const requested = usableModelId(input.modelId);
         if (requested && !offeredIds.includes(requested)) {
           throw new ConnectionSetupError(
@@ -737,6 +751,10 @@ export function createModelConnector(deps: RouterDeps, codexCatalog: CodexLiveCa
         }
       }
     } catch (error) {
+      if (error instanceof SecretStoreUnavailableError)
+        throw new ClientError("SERVICE_UNAVAILABLE", "Service Unavailable", undefined, {
+          cause: error,
+        });
       throw new ORPCError("BAD_REQUEST", {
         message: modelConnectionErrorMessage(error, "Invalid model connection", ...attempted),
       });
@@ -808,19 +826,24 @@ export async function prepareCliDisconnect(
   provider: string,
   existing: { id: string; secretId: string }[],
 ) {
-  if (!hasOwnerCliProfiles(provider)) return [];
+  // A disconnected volume does not turn a previously saved profile into a host login.
+  if (!connectablePersonalCli(provider)?.descriptor.forOwnerHome) return [];
   const secrets = await tx.secret.findMany({
     where: { userId: actor.userId, spaceId: null, id: { in: existing.map((row) => row.secretId) } },
     select: { id: true, ciphertext: true },
   });
-  const bySecret = new Map(existing.map((row) => [row.secretId, row.id]));
+  const bySecret = new Map(secrets.map((row) => [row.id, row.ciphertext]));
   const personalIds: string[] = [];
   const jobs = [];
-  for (const row of secrets) {
-    const saved = parseModelSecret(await deps.secrets.load(row.ciphertext, row.id));
-    if (saved.kind !== "cli" || !saved.profileId) continue;
-    personalIds.push(bySecret.get(row.id)!);
-    jobs.push(ownerCliCleanupJob(provider, actor.userId, saved.profileId));
+  for (const { id, secretId } of existing) {
+    const ciphertext = bySecret.get(secretId);
+    const profileId =
+      ciphertext === undefined
+        ? undefined
+        : await savedCliProfileId(deps.secrets, ciphertext, secretId);
+    if (profileId === null) continue;
+    personalIds.push(id);
+    if (profileId) jobs.push(ownerCliCleanupJob(provider, actor.userId, profileId));
   }
   if (!personalIds.length) return [];
   // ON DELETE SET NULL would turn an explicit funding choice into automatic selection.
