@@ -1,5 +1,10 @@
 import type { PrismaPushTokenStore, WorkActivities } from "@rakazo/adapters";
-import { removeOwnerCliAccounts, removePiUserSessions } from "@rakazo/adapters";
+import {
+  ownerCliCleanupJob,
+  removeLegacyCliAccounts,
+  removeOwnerCliAccounts,
+  removePiUserSessions,
+} from "@rakazo/adapters";
 import type { AuthEnv } from "@rakazo/auth";
 import type { ThreadEvents } from "@rakazo/db";
 import { fullMembershipOrganizationIds } from "@rakazo/db";
@@ -30,21 +35,40 @@ export function accountDeletionHooks(
   const { spaceDeletion, billing, pushTokens, workActivities } = deps;
   const { prisma, dataDir } = spaceDeletion;
   // Keep the account's full memberships until it is gone so surviving organizations recount seats.
+  const cleanupKey = (userId: string) => `cli.owner.cleanup:${userId}`;
   const seatsAfterDeletion = new Map<string, string[]>();
   return {
     beforeDeleteUser: async (userId) => {
       // Calendar cleanup and billing run under the Space claims, before content teardown.
       await deleteAccountContent({ ...spaceDeletion, events: deps.events, billing }, userId);
-      await removeOwnerCliAccounts(userId, prisma, spaceDeletion.secrets);
+      // Legacy profile names need the credential records before the account is removed.
+      await removeLegacyCliAccounts(userId, prisma, spaceDeletion.secrets, (provider, profileId) =>
+        spaceDeletion.jobs.enqueue(ownerCliCleanupJob(provider, userId, profileId)),
+      );
       await removePiUserSessions(dataDir, userId);
       await logged("push token removal failed", pushTokens.remove(userId));
       // Before the rows go with the account, so its phones' cards end too.
       await logged("live status card removal failed", workActivities?.endUser(userId));
       if (billing)
         seatsAfterDeletion.set(userId, await fullMembershipOrganizationIds(prisma, userId));
+      // Both deletion entry points run this hook before they may delete the user.
+      // A crash after commit must leave a cleanup job even if afterDeleteUser never runs.
+      if (process.env.RAKAZO_CLI_PROFILE_ROOT)
+        await spaceDeletion.jobs.enqueue({
+          name: "cli.profile.cleanup",
+          payload: { deletedUserId: userId },
+          replaceKey: cleanupKey(userId),
+          availableAt: new Date(Date.now() + 60_000),
+        });
     },
     // Its memberships went with it, including its seat in an organization it co-owned.
     afterDeleteUser: async (userId) => {
+      if (process.env.RAKAZO_CLI_PROFILE_ROOT) {
+        await logged(
+          "personal CLI cleanup deferred to worker",
+          removeOwnerCliAccounts(userId).then(() => spaceDeletion.jobs.cancel(cleanupKey(userId))),
+        );
+      }
       const organizationIds = seatsAfterDeletion.get(userId) ?? [];
       seatsAfterDeletion.delete(userId);
       for (const organizationId of organizationIds)

@@ -12,8 +12,12 @@ import {
   secretValuesToRedact,
   serializeModelSecret,
 } from "../models/model-secret.js";
-import { validateModelAuthAvailability } from "../models/model-selection.js";
+import {
+  findConnectedModelCredential,
+  validateModelAuthAvailability,
+} from "../models/model-selection.js";
 import { ANTIGRAVITY_CLI_PROVIDER_ID } from "../providers/agent-cli/antigravity/provider-id.js";
+import { removeLegacyCliAccounts } from "./owner-cli-account-cleanup.js";
 import { ownerCliHome } from "./owner-cli-profile.js";
 import { PERSONAL_CLI_BILLING_REFUSAL, PERSONAL_CLI_SHARED_REFUSAL } from "./personal-access.js";
 import {
@@ -35,6 +39,24 @@ function fakePrisma(userCount: number, modelCreditsEnabled = false): PrismaClien
 
 afterEach(() => {
   vi.unstubAllEnvs();
+});
+
+it("keeps legacy cleanup retryable before deleting the account when the mount is unavailable", async () => {
+  vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "relative-path");
+  const provider = ANTIGRAVITY_CLI_PROVIDER_ID;
+  const prisma = {
+    userModelCredential: { findMany: async () => [{ provider, secretId: "example" }] },
+    secret: { findFirstOrThrow: async () => ({ ciphertext: "fixture" }) },
+  } as unknown as PrismaClient;
+  const profileId = "00000000-0000-4000-8000-000000000001";
+  const store = { load: async () => serializeModelSecret({ kind: "cli", profileId }) };
+  const enqueue = vi.fn(async () => {});
+  await removeLegacyCliAccounts("member", prisma, store, enqueue);
+  expect(enqueue).toHaveBeenCalledWith(provider, profileId);
+  enqueue.mockRejectedValueOnce(new Error("queue unavailable"));
+  await expect(removeLegacyCliAccounts("member", prisma, store, enqueue)).rejects.toThrow(
+    "queue unavailable",
+  );
 });
 
 describe("personalCliCatalogEntries", () => {
@@ -196,6 +218,59 @@ describe("probePersonalCliModels", () => {
 });
 
 describe("CLI stored model connection", () => {
+  it("uses a matching personal catalog for shared bots and routines but respects an owned pin", async () => {
+    const actor = { userId: "member", spaceId: "space" };
+    const provider = ANTIGRAVITY_CLI_PROVIDER_ID;
+    const row = (id: string) => ({
+      id,
+      provider,
+      userId: actor.userId,
+      label: id,
+      secretId: id,
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+    });
+    const primary = row("primary");
+    const other = row("other");
+    const snapshot = (id: string) =>
+      serializeModelSecret({ kind: "cli", profileId: id, enabledModelIds: [id] });
+    const prisma = {
+      userModelCredential: {
+        findFirst: async ({ where }: { where: { id: string } }) =>
+          where.id === primary.id ? { ...primary, userPreferences: [] } : null,
+        findMany: async () => [primary, other],
+      },
+      userModelPreference: {
+        findMany: async () => [
+          { credential: primary, modelId: "other", thinkingLevel: null, updatedAt: new Date(0) },
+        ],
+      },
+      secret: {
+        findFirst: async ({ where }: { where: { id: string } }) => ({
+          id: where.id,
+          ciphertext: snapshot(where.id),
+        }),
+      },
+    } as unknown as PrismaClient;
+    const resolve = (model: string, preferredCredentialId?: string) =>
+      findConnectedModelCredential(
+        prisma,
+        { load: async (value) => value },
+        actor,
+        provider,
+        model,
+        { preferredCredentialId },
+      );
+    expect((await resolve("other", "foreign"))?.id).toBe(other.id);
+    expect((await resolve("other"))?.id).toBe(other.id);
+    expect((await resolve("other", primary.id))?.id).toBe(primary.id);
+    expect(await resolve("removed")).toBeNull();
+    expect(
+      modelCredentialDto({ ...primary, defaultModel: "other" }, snapshot(primary.id))
+        .enabledModelIds,
+    ).toEqual(["primary"]);
+  });
+
   it("stores no secrets, rejects API keys, and serializes enabled models", () => {
     expect(connectablePersonalCli(ANTIGRAVITY_CLI_PROVIDER_ID)).toBeDefined();
     expect(() =>

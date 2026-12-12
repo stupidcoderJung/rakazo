@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, watch } from "node:fs";
-import { lstat, mkdir, rename } from "node:fs/promises";
+import { lstat, rename } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { ConnectionSetupError } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
+import { privateDirectory } from "./cli-process.js";
 
 export const ownerDirectory = (root: string, ownerId: string) =>
   join(root, createHash("sha256").update(ownerId).digest("hex").slice(0, 32));
@@ -78,23 +79,17 @@ export async function ownerCliHome(
   if (process.platform !== "linux" || !isAbsolute(root) || !ownerId || !profileId || !provider) {
     throw new ConnectionSetupError("Personal CLI profiles require a private Linux volume.");
   }
-  const uid = process.getuid?.();
-  async function checkDirectory(path: string) {
-    const info = await lstat(path);
-    if (!info.isDirectory() || info.uid !== uid || (info.mode & 0o077) !== 0) {
-      throw new ConnectionSetupError("The personal CLI volume must be private to the server.");
-    }
-  }
   await checkOwnerProfileRoot(root);
   const owner = ownerDirectory(root, ownerId);
   const home = ownerProfileDirectory(root, provider, ownerId, profileId);
   if (!create && !existsSync(home)) {
     const legacy = legacyProfileDirectory(root, provider, ownerId, profileId);
     if (existsSync(legacy)) {
-      await mkdir(owner, { mode: 0o700, recursive: true });
-      await checkDirectory(owner);
+      if (!(await privateDirectory(owner, true)))
+        throw new ConnectionSetupError("The CLI owner directory must be private.");
       try {
-        await checkDirectory(legacy);
+        if (!(await privateDirectory(legacy, false)))
+          throw new ConnectionSetupError("The old CLI profile must be private.");
         await rename(legacy, home);
       } catch (error) {
         // Another worker may have just moved this same immutable generation.
@@ -103,13 +98,8 @@ export async function ownerCliHome(
     }
   }
   for (const directory of [owner, home, join(home, "run"), join(home, "tmp")]) {
-    if (create)
-      try {
-        await mkdir(directory, { mode: 0o700 });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-    await checkDirectory(directory);
+    if (!(await privateDirectory(directory, create)))
+      throw new ConnectionSetupError("The personal CLI volume must be private to the server.");
   }
   return home;
 }
