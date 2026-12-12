@@ -5,6 +5,7 @@ import { asSystem, createDb, runAsTenant } from "@rakazo/db";
 import { describe, expect, it } from "vitest";
 import type { RouterDeps } from "../router.js";
 import { createRouter } from "../router.js";
+import { openTeamRequest } from "./team-executions.js";
 
 describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot teams", () => {
   it("isolates teams and lets only one concurrent edit advance a revision", async () => {
@@ -105,6 +106,12 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
         expect(menu).toMatchObject({ teams: [{ id }], requests: [selection] });
         expect(await api.lead({ botId: writer.id })).toEqual({ teams: [], requests: [] });
         await db.user.update({ where: { id: actor.userId }, data: { labs: [] } });
+        expect(
+          await prisma.botTeamExecution.findFirst({
+            where: openTeamRequest(actor),
+            select: { id: true },
+          }),
+        ).toEqual(selection);
         expect(await api.lead({ botId: lead.id })).toMatchObject({
           teams: [],
           requests: [selection],
@@ -116,6 +123,12 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
       });
       await runAsTenant(other, async () => {
         expect(await client(other).history({ teamId: id })).toEqual([]);
+        expect(
+          await prisma.botTeamExecution.findFirst({
+            where: openTeamRequest(other),
+            select: { id: true },
+          }),
+        ).toBeNull();
         expect((await client(other).lead({ botId: lead.id })).requests).toEqual([]);
         await expect(client(other).execution(selection)).rejects.toMatchObject({
           code: "NOT_FOUND",

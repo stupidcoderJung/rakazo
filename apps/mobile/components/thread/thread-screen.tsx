@@ -1,6 +1,7 @@
 import { ph } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import type { AgentSkillCatalogEntry } from "@rakazo/contracts";
+import { showTeamLeadMenu } from "@rakazo/contracts";
 import {
   buildComposerMentionOptions,
   chatUserBubbleColors,
@@ -525,7 +526,7 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
     jump,
   });
 
-  const teamMenu = useTeamLeadMenu(groupId ? undefined : botId);
+  const teamMenu = useTeamLeadMenu(!groupId && showTeamLeadMenu(uploadConfig) ? botId : undefined);
   const headerOptions = useThreadHeader({
     teamMenu,
     botId,

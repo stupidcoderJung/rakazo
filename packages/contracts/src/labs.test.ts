@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { showTeamLeadMenu } from "./account/me.js";
 import {
   enabledWorkspaceApps,
   hasLab,
@@ -8,6 +9,13 @@ import {
 } from "./labs.js";
 
 describe("labs helpers", () => {
+  it("only looks for lead actions with teams enabled or a request to manage", () => {
+    expect(showTeamLeadMenu(undefined)).toBe(false);
+    expect(showTeamLeadMenu({ labs: [] })).toBe(false);
+    expect(showTeamLeadMenu({ labs: [], hasOpenTeamRequests: true })).toBe(true);
+    expect(showTeamLeadMenu({ labs: ["bot_teams"] })).toBe(true);
+  });
+
   it("toggleStoredLab updates only the named feature while preserving unknown keys", () => {
     expect(toggleStoredLab(["future_mail", "brief_updates"], "board", true)).toEqual([
       "future_mail",

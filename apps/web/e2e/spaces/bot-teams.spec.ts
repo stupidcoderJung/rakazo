@@ -10,6 +10,10 @@ import {
 test("turns on bot teams independently and saves a lead and teammate", async ({
   page,
 }, testInfo) => {
+  const leadReads: string[] = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === "/rpc/botTeams/lead") leadReads.push(request.url());
+  });
   await signup(page, `bot-team-${Date.now()}@rakazo.test`, "password12", "Team test");
   await completeOnboarding(page);
   await createNamedBot(page, "Writer");
@@ -18,6 +22,7 @@ test("turns on bot teams independently and saves a lead and teammate", async ({
   const settings = await openUserSettings(page, "labs");
   const toggle = settings.getByTestId("lab-bot_teams-toggle");
   await expect(toggle).not.toBeChecked();
+  expect(leadReads).toHaveLength(0);
   await toggle.click();
   await expect(toggle).toBeChecked();
   await expect(toggle).toBeEnabled();

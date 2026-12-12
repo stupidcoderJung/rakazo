@@ -3,7 +3,7 @@ import { BotSectionSchema, ListedBotSchema } from "../bots/bot.js";
 import { BotAvatarSetSchema } from "../bots/bot-avatar.js";
 import { NavLinkSchema } from "../clients/nav-links.js";
 import { Id } from "../ids.js";
-import { LabFeatureSchema } from "../labs.js";
+import { hasLab, LabFeatureSchema } from "../labs.js";
 import { RoutineSchema } from "../routines/routine.js";
 import { GroupSchema } from "../spaces/groups.js";
 import { SpaceSchema } from "../spaces/space.js";
@@ -20,6 +20,8 @@ export const MeSchema = z.object({
   maxAttachmentsPerMessage: z.number().int().positive().optional(),
   /** Labs features this account turned on. Absent from servers that predate Labs. */
   labs: z.array(LabFeatureSchema).default([]),
+  /** Requests the caller can still manage after turning off bot teams. */
+  hasOpenTeamRequests: z.boolean().optional(),
   /** Labs features this account can switch; the deployment turns the rest on for everyone. */
   labsAvailable: z.array(LabFeatureSchema).default([]),
   /** Deprecated: whether `labs` includes "board", kept for apps that predate Labs. */
@@ -78,6 +80,10 @@ export const MeSchema = z.object({
   paymentWalletProvider: z.object({ id: z.string(), name: z.string() }).nullable().optional(),
 });
 export type Me = z.infer<typeof MeSchema>;
+
+export function showTeamLeadMenu(me: Pick<Me, "labs" | "hasOpenTeamRequests"> | null | undefined) {
+  return hasLab(me?.labs, "bot_teams") || me?.hasOpenTeamRequests === true;
+}
 
 export const AppBootstrapSchema = z.object({
   me: MeSchema,

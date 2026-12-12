@@ -78,21 +78,25 @@ function summary(
   };
 }
 
+export function openTeamRequest(actor: Actor): Prisma.BotTeamExecutionWhereInput {
+  return {
+    ...owner(actor),
+    stoppedAt: null,
+    OR: [
+      { needsDecision: true },
+      { pausedAt: { not: null } },
+      { steps: { some: { run: { ...visible(actor), status: active } } } },
+    ],
+  };
+}
+
 // A lead may change before an old request finishes. Use the original run to find that chat.
 export async function leadRequests(db: PrismaClient, actor: Actor, botId: string) {
   const roots = await db.botTeamStep.findMany({
     where: {
       parentRunId: null,
       run: { ...visible(actor), botId },
-      execution: {
-        ...owner(actor),
-        stoppedAt: null,
-        OR: [
-          { needsDecision: true },
-          { pausedAt: { not: null } },
-          { steps: { some: { run: { ...visible(actor), status: active } } } },
-        ],
-      },
+      execution: openTeamRequest(actor),
     },
     select: {
       executionId: true,
