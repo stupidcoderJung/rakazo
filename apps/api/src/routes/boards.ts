@@ -9,6 +9,7 @@ import {
   IsolationError,
   listBoards,
   listTicketComments,
+  teamTicketRows,
   toBoardDto,
   toTicketCommentDto,
   toTicketDto,
@@ -102,10 +103,32 @@ export function boardsRoutes(ctx: RouterContext) {
           spaceId: context.actor.spaceId,
           boardId: board.id,
           archivedAt: input.scope === "archived" ? { not: null } : null,
-          ...(input.scope === "open"
-            ? { NOT: { status: { in: [...TICKET_COMPLETED_STATUSES] } } }
+          ...(input.scope === "open" || input.status
+            ? {
+                AND: [
+                  {
+                    OR: [
+                      { teamExecutionId: { not: null } },
+                      {
+                        ...(input.scope === "open"
+                          ? { NOT: { status: { in: [...TICKET_COMPLETED_STATUSES] } } }
+                          : {}),
+                        ...(input.status ? { status: input.status } : {}),
+                      },
+                    ],
+                  },
+                ],
+              }
             : {}),
-          ...(input.status ? { status: input.status } : {}),
+          ...(input.forTeam
+            ? {
+                createdByUserId: context.actor.userId,
+                archivedAt: null,
+                status: "todo",
+                assigneeBotId: null,
+                teamExecutionId: null,
+              }
+            : {}),
           ...(input.assigneeBotId ? { assigneeBotId: input.assigneeBotId } : {}),
           ...(q
             ? {
@@ -120,7 +143,22 @@ export function boardsRoutes(ctx: RouterContext) {
           where,
           orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
         });
-        return { tickets: rows.map((row) => toTicketDto(row, board.ticketPrefix)) };
+        const effective = await teamTicketRows(
+          deps.prisma,
+          context.actor.spaceId,
+          rows,
+          context.actor.userId,
+        );
+        return {
+          tickets: effective
+            .filter(
+              (row) =>
+                (!input.status || input.status === row.status) &&
+                (input.scope !== "open" ||
+                  !TICKET_COMPLETED_STATUSES.some((s) => s === row.status)),
+            )
+            .map((row) => toTicketDto(row, board.ticketPrefix)),
+        };
       }),
       get: boardEnabled.tickets.get.handler(async ({ context, input }) => {
         const board = await ensureBoard(deps.prisma, context.actor.spaceId);
@@ -131,7 +169,13 @@ export function boardsRoutes(ctx: RouterContext) {
           }
           throw new IsolationError();
         }
-        return toTicketDto(row, board.ticketPrefix);
+        const [current] = await teamTicketRows(
+          deps.prisma,
+          context.actor.spaceId,
+          [row],
+          context.actor.userId,
+        );
+        return toTicketDto(current!, board.ticketPrefix);
       }),
       create: boardEnabled.tickets.create.handler(async ({ context, input }) => {
         await resolveSpaceBoard(deps.prisma, context.actor.spaceId, input.boardId);

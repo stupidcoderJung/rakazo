@@ -12,6 +12,7 @@ import {
 } from "@expo/ui/swift-ui/modifiers";
 import { useLingui } from "@lingui/react/macro";
 import { TICKET_STATUSES } from "@rakazo/contracts";
+import { router } from "expo-router";
 import { useEffect } from "react";
 import { AccessibilityInfo } from "react-native";
 import { NativeInsetList, useInsetListEdges } from "../../components/native/native-inset-list";
@@ -101,7 +102,18 @@ export function BoardList({
                 </VStack>
               }
             >
-              {!ticket.archivedAt ? (
+              {ticket.teamRequestId ? (
+                <Button
+                  label={t`Team request`}
+                  onPress={() =>
+                    router.push({
+                      pathname: "/bot-teams/request",
+                      params: { id: ticket.teamRequestId! },
+                    })
+                  }
+                />
+              ) : null}
+              {!ticket.teamManaged && !ticket.archivedAt ? (
                 <Section title={t`Move to`}>
                   {TICKET_STATUSES.filter((status) => status !== ticket.status).map((status) => (
                     <Button

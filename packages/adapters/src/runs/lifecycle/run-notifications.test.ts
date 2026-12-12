@@ -38,6 +38,7 @@ function deps({
   externalConversationId = null as string | null,
   publish = vi.fn(async () => undefined),
   members = ["user-1"],
+  team = false,
 } = {}) {
   const send = vi.fn(async () => undefined);
   const value = {
@@ -57,6 +58,7 @@ function deps({
       routine: { findUnique: async () => null },
       run: {
         findFirst: async () => ({
+          teamStep: team ? { executionId: "request", execution: { stoppedAt: null } } : null,
           bot: { id: "bot-1", name: "Scout", color: "#000000", avatarSet: "", notifyOnFinish },
           thread: { groupId, externalConversationId },
         }),
@@ -69,6 +71,22 @@ function deps({
 }
 
 describe("notifyRun chat alerts", () => {
+  it("keeps the team result out of alerts and only notifies the requester", async () => {
+    const { value, send, publish } = deps({ team: true, members: ["user-1", "user-2"] });
+    await notifyRun(value, { ...run, id: "run-1" }, message);
+    expect(publish).toHaveBeenCalledExactlyOnceWith(
+      "user-1",
+      expect.objectContaining({ teamExecutionId: "request", teamStepId: "run-1" }),
+    );
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        teamExecutionId: "request",
+        body: expect.not.stringContaining(message.body),
+      }),
+      expect.objectContaining({ userId: "user-1" }),
+    );
+  });
+
   it("publishes the alert for open apps alongside the push", async () => {
     const { value, publish, send } = deps();
     await notifyRun(value, run, message);

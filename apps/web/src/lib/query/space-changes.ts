@@ -13,6 +13,17 @@ type Procedure = {
 
 const READS: Record<ReadChangeKind, readonly Procedure[]> = {
   browserRouting: [["bots", "browserEgress"]],
+  botTeams: [
+    ["botTeams", "accounts"],
+    ["botTeams", "accountHistory"],
+    ["botTeams", "wikiSearch"],
+    ["botTeams", "wikiRead"],
+    ["botTeams", "templates"],
+    ["botTeams", "workflow"],
+    ["botTeams", "schedules"],
+    ["botTeams", "list"],
+    ["botTeams", "lead"],
+  ],
   deploymentModel: [],
   botTemplates: [
     ["bots", "templates"],
@@ -32,6 +43,7 @@ const READS: Record<ReadChangeKind, readonly Procedure[]> = {
     ["memory", "suggestions"],
   ],
   preferences: [
+    ["botTeams", "lead"],
     ["apiKeys", "list"],
     ["mcpClients", "list"],
     ["approvalRules", "list"],
@@ -48,12 +60,19 @@ const READS: Record<ReadChangeKind, readonly Procedure[]> = {
     ["voice", "models"],
   ],
   runs: [
+    ["botTeams", "accountHistory"],
+    ["botTeams", "wikiRequests"],
+    ["botTeams", "lead"],
+    ["botTeams", "list"],
+    ["botTeams", "history"],
+    ["botTeams", "execution"],
     ["runs", "list"],
     ["routines", "history"],
     ["usage", "breakdown"],
     ["mail", "threads"],
   ],
   routines: [
+    ["botTeams", "schedules"],
     ["routines", "list"],
     ["calendar", "range"],
   ],

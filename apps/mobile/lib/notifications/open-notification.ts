@@ -35,6 +35,11 @@ function findChatStack(root: NavigationState | undefined): NavigationState | und
 /** Opens the chat with the chat list under it, so Back returns to the list. Any other screen
  * in the stack (an editor, the share picker) stays, and the chat opens above it. */
 function openNotificationThread(navigation: NotificationNavigation, target: NotificationRoute) {
+  if (target.pathname === "/bot-teams/request") {
+    closeSettingsSheet();
+    router.push(target);
+    return;
+  }
   const stack = findChatStack(navigation.getRootState());
   if (!stack || stack.routes.some((route) => !replaceableScreens.has(route.name))) {
     closeSettingsSheet();

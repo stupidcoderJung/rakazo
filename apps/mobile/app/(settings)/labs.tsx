@@ -21,6 +21,10 @@ export default function Labs() {
       detail: t`A unified calendar of dated records, routines, and meetings`,
     },
     board: { title: t`Board`, detail: t`A kanban board of tickets your bots can work on` },
+    bot_teams: {
+      title: t`Bot teams`,
+      detail: t`Choose a lead bot to coordinate work across your bots`,
+    },
     collections: {
       title: t`CRM`,
       detail: t`Track contacts, deals, projects, and custom lists your bots keep up to date`,

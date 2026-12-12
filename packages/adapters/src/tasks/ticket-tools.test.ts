@@ -76,7 +76,12 @@ describe("ticket tools", () => {
     });
 
     expect(findMany).toHaveBeenCalledWith({
-      where: { spaceId: "ws", boardId: "board-1", archivedAt: null, status: "doing" },
+      where: {
+        spaceId: "ws",
+        boardId: "board-1",
+        archivedAt: null,
+        AND: [{ OR: [{ status: "doing" }, { teamExecutionId: { not: null } }] }],
+      },
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 51,
     });

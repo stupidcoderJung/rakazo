@@ -124,6 +124,8 @@ export async function loadRunHistoryMessages(
      * already knows this run will not replay earlier tool calls. Defaults to `true`.
      */
     includeToolHistory?: boolean;
+    /** Scope a team turn to this bot's part of one request, even if its thread is shared. */
+    teamExecutionId?: string;
   },
 ) {
   const includeToolHistory = options?.includeToolHistory ?? true;
@@ -148,6 +150,21 @@ export async function loadRunHistoryMessages(
   const recentLimit = limit > 0 ? limit + (routine?.ownerMessages ?? 0) : 0;
   const recentWhere = {
     threadId: run.threadId,
+    ...(options?.teamExecutionId
+      ? {
+          runId: {
+            in: (
+              await prisma.botTeamStep.findMany({
+                where: {
+                  executionId: options.teamExecutionId,
+                  run: { botId: run.botId, userId: run.userId, threadId: run.threadId },
+                },
+                select: { id: true },
+              })
+            ).map((step) => step.id),
+          },
+        }
+      : {}),
     ...(readableIds ? { id: { in: readableIds } } : {}),
     ...(groupTurn
       ? {

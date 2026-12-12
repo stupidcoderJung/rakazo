@@ -108,6 +108,9 @@ const NotFoundPage = lazyComponent(() =>
 const ArtifactsPage = lazyComponent(() =>
   import("./pages/space/Artifacts").then((module) => module.ArtifactsPage),
 );
+const BotTeamsPage = lazyComponent(() =>
+  import("./pages/space/BotTeams").then((module) => module.BotTeamsPage),
+);
 const BoardPage = lazyComponent(() =>
   import("./pages/space/Board").then((module) => module.BoardPage),
 );
@@ -208,6 +211,7 @@ function SessionApp() {
   const mailEnabled = workspaceApps.some((app) => app.id === "mail");
   const calendarEnabled = workspaceApps.some((app) => app.id === "calendar");
   const boardEnabled = workspaceApps.some((app) => app.id === "board");
+  const teamsEnabled = workspaceApps.some((app) => app.id === "bot_teams");
   const collectionsEnabled = workspaceApps.some((app) => app.id === "collections");
   const session = authClient.useSession();
   const { pathname, search } = useLocation();
@@ -568,6 +572,14 @@ function SessionApp() {
                   {boardEnabled ? (
                     <Route element={<CallLayout />}>
                       <Route path="/app/board" element={<BoardPage />} />
+                    </Route>
+                  ) : null}
+                  <Route element={<CallLayout />}>
+                    <Route path="/app/bot-teams/request/:requestId" element={<BotTeamsPage />} />
+                  </Route>
+                  {teamsEnabled ? (
+                    <Route element={<CallLayout />}>
+                      <Route path="/app/bot-teams" element={<BotTeamsPage />} />
                     </Route>
                   ) : null}
                   {collectionsEnabled ? (

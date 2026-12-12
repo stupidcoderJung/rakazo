@@ -50,6 +50,7 @@ export async function findPendingRoutineTick(
     userId: config.userId,
     threadId: config.threadId,
     trigger: "routine",
+    teamStep: null,
     status: "queued",
     retryOfRunId: null,
     sourceMessageId: null,

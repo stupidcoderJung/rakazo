@@ -43,23 +43,28 @@ export async function hostedModelCreditObserver(
   let grantUnspent = Boolean(analytics) && account.mode === "byok" && !account.grantSpentAt;
   const configuration = modelCreditOfferings();
   const snapshots = new Map<string, NonNullable<typeof configuration>["offerings"][number]>();
+  const quote = (call: Parameters<ModelCallObserver["beforeCall"]>[0]) => {
+    const offering = configuration?.offerings.find(
+      (entry) => entry.provider === call.provider && entry.modelId === call.modelId,
+    );
+    if (configuration && !offering)
+      throw new HostedModelCreditsRequiredError("This model requires a personal connection");
+    if (offering?.price && call.maxOutputTokens === null && offering.price.output > 0)
+      throw new HostedModelCreditsRequiredError("This protocol requires a zero output tariff");
+    const maximum = offering?.price
+      ? maximumModelCallCost(
+          offering.price,
+          call.inputTokensEstimate,
+          call.maxOutputTokens ?? 0,
+          call.cacheWriteRetention,
+        )
+      : call.maxCostUsd;
+    return { offering, maximum };
+  };
   return {
+    maximumCharge: (call) => quote(call).maximum,
     beforeCall: async (call) => {
-      const offering = configuration?.offerings.find(
-        (entry) => entry.provider === call.provider && entry.modelId === call.modelId,
-      );
-      if (configuration && !offering)
-        throw new HostedModelCreditsRequiredError("This model requires a personal connection");
-      if (offering?.price && call.maxOutputTokens === null && offering.price.output > 0)
-        throw new HostedModelCreditsRequiredError("This protocol requires a zero output tariff");
-      const maximum = offering?.price
-        ? maximumModelCallCost(
-            offering.price,
-            call.inputTokensEstimate,
-            call.maxOutputTokens ?? 0,
-            call.cacheWriteRetention,
-          )
-        : call.maxCostUsd;
+      const { offering, maximum } = quote(call);
       const reservation = await reserveModelCredits(
         prisma,
         membership.organizationId,

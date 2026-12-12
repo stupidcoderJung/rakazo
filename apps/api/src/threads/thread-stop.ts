@@ -41,8 +41,11 @@ type ThreadStopDeps = {
   jobs?: Pick<JobPublisher, "enqueue">;
   taskCallbackRootKey?: string;
 };
-/** A helper card's message, or the specific run selected in the routines list. */
-type StopScope = string | { routineId: string; runId: string };
+/** A helper card's message, or one specific routine or team run. */
+type StopScope =
+  | string
+  | { routineId: string; runId: string }
+  | { executionId: string; runId: string };
 
 const stopRunSelect = {
   id: true,
@@ -90,22 +93,24 @@ export function cancelThreadRuns(
     sourceMessage: { threadId: target.threadId },
   };
   const helperMessageId = typeof scope === "string" ? scope : undefined;
-  const routineRun = typeof scope === "object" ? scope : undefined;
+  const scopedRun = typeof scope === "object" ? scope : undefined;
   const work = helperMessageId
     ? { ...helpers, sourceMessageId: helperMessageId }
-    : routineRun
+    : scopedRun
       ? {
           spaceId: actor.spaceId,
           threadId: target.threadId,
-          id: routineRun.runId,
-          routineId: routineRun.routineId,
+          id: scopedRun.runId,
+          ...("executionId" in scopedRun
+            ? { teamStep: { executionId: scopedRun.executionId } }
+            : { routineId: scopedRun.routineId }),
         }
       : conversationRunsWhere(target.threadId);
   return async (tx: Prisma.TransactionClient) => {
     await tx.$queryRaw`SELECT id FROM threads WHERE id = ${target.threadId} FOR UPDATE`;
     const where = { ...work, status: runStatusSources("cancelled") };
     const stoppedAt = new Date();
-    const cancelled = routineRun
+    const cancelled = scopedRun
       ? await cancelRunsInTransaction(
           tx,
           await tx.run.findMany({ where, select: stopRunSelect }),
@@ -117,7 +122,7 @@ export function cancelThreadRuns(
           select: stopRunSelect,
         });
     const ids = cancelled.map((run) => run.id);
-    if (!routineRun) await clearEndedRunState(tx, ids);
+    if (!scopedRun) await clearEndedRunState(tx, ids);
     if (!scope) {
       await tx.steeringMessage.deleteMany({
         where: {

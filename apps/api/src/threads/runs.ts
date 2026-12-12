@@ -97,6 +97,7 @@ export async function listSpaceRuns(
       // chat the bot's current mode hides.
       thread: memberVisibleWhere(actor.userId),
       AND: [
+        { OR: [{ teamStep: null }, { userId: actor.userId }] },
         {
           OR: [
             { thread: { groupId: { not: null } } },
@@ -119,6 +120,7 @@ export async function listSpaceRuns(
           : {}),
     },
     include: {
+      teamStep: { select: { id: true } },
       bot: { select: { name: true, archivedAt: true, notifyOnFinish: true } },
       task: { select: { prompt: true } },
       sourceMessage: { select: { blocks: true } },
@@ -149,7 +151,10 @@ export async function listSpaceRuns(
       (row.browserEgressRoute === "desktop" || row.browserEgressRoute === "cloud")
         ? row.browserEgressRoute
         : undefined,
-    notificationsEnabled: activityNotificationsEnabled(row.thread.groupId, row.bot.notifyOnFinish),
+    // Team notices already carry the matching request and task. Polling must not send a
+    // second notice for a completed worker or a routine review.
+    notificationsEnabled:
+      !row.teamStep && activityNotificationsEnabled(row.thread.groupId, row.bot.notifyOnFinish),
     ...activityPreview({
       trigger: row.trigger,
       prompt: row.task.prompt,
@@ -177,6 +182,7 @@ async function latestFinishedRunPerChat(
       JOIN bots b ON b.id = r."botId"
       WHERE r."spaceId" = ${actor.spaceId}
         AND b."archivedAt" IS NULL
+        AND (r."userId" = ${actor.userId} OR NOT EXISTS (SELECT 1 FROM bot_team_steps s WHERE s.id = r.id))
         AND (
           t."groupId" IS NOT NULL
           OR (t."memberUserId" IS NULL AND b."conversationMode" <> 'private')

@@ -13,6 +13,73 @@ import type {
   Ticket as TicketRow,
 } from "../database/client.js";
 
+import { readTeamPlan, teamRequestStatus } from "../runs/team-plan.js";
+
+/** Only status and completion time are public. The request itself stays in its private thread.
+ * Resolve it at read time so restarts and out-of-order events cannot overwrite newer progress. */
+export async function teamTicketRows(
+  prisma: PrismaClient,
+  spaceId: string,
+  rows: TicketRow[],
+  requester?: string,
+) {
+  const ids = rows.flatMap((r) => (r.teamExecutionId ? [r.teamExecutionId] : []));
+  if (!ids.length) return rows;
+  const runs = await prisma.botTeamExecution.findMany({
+    where: { spaceId, id: { in: ids } },
+    select: {
+      id: true,
+      userId: true,
+      plan: true,
+      needsDecision: true,
+      pausedAt: true,
+      stoppedAt: true,
+      steps: {
+        select: {
+          id: true,
+          parentRunId: true,
+          run: { select: { status: true, completedAt: true } },
+        },
+      },
+    },
+  });
+  const byId = new Map(runs.map((run) => [run.id, run]));
+  return rows.map((row) => {
+    if (!row.teamExecutionId) return row;
+    const run = byId.get(row.teamExecutionId);
+    if (!run) return { ...row, status: "blocked" };
+    const plan = readTeamPlan(run);
+    const state = teamRequestStatus(
+      run,
+      run.steps.map((s) => ({ ...s, status: s.run.status })),
+      plan,
+    );
+    let status: TicketStatus = "blocked";
+    let completedAt: Date | null = null;
+    if (plan.confirmedAt) {
+      status = "done";
+      completedAt = new Date(plan.confirmedAt);
+    } else if (run.stoppedAt) {
+      status = "closed";
+      completedAt = run.stoppedAt;
+    } else if (state === "completed" && plan.tasks.length === 0) {
+      // Simple delegations have no plan to confirm. The lead's answer is final.
+      status = "done";
+      completedAt = run.steps.reduce<Date | null>(
+        (at, { run }) => (run.completedAt && (!at || run.completedAt > at) ? run.completedAt : at),
+        null,
+      );
+    } else if (state === "working") status = "doing";
+    else if (state === "review" || state === "completed") status = "review";
+    return {
+      ...row,
+      status,
+      completedAt,
+      ...(run.userId === requester ? { teamRequestId: run.id } : {}),
+    };
+  });
+}
+
 /** skipDuplicates tolerates concurrent first opens without aborting their transactions. */
 export async function ensureBoard(prisma: PrismaClient, spaceId: string): Promise<BoardRow> {
   const existing = await prisma.board.findUnique({ where: { spaceId } });
@@ -90,7 +157,10 @@ function coerceTicketPriority(value: string | null | undefined): TicketPriority 
   return parsed.success ? parsed.data : "normal";
 }
 
-export function toTicketDto(row: TicketRow, ticketPrefix: string): Ticket {
+export function toTicketDto(
+  row: TicketRow & { teamRequestId?: string },
+  ticketPrefix: string,
+): Ticket {
   return {
     id: row.id,
     boardId: row.boardId,
@@ -102,6 +172,7 @@ export function toTicketDto(row: TicketRow, ticketPrefix: string): Ticket {
     status: coerceTicketStatus(row.status),
     priority: coerceTicketPriority(row.priority),
     assigneeBotId: row.assigneeBotId,
+    ...(row.teamExecutionId ? { teamManaged: true, teamRequestId: row.teamRequestId } : {}),
     createdByBotId: row.createdByBotId,
     createdByUserId: row.createdByUserId,
     createdAt: row.createdAt.toISOString(),

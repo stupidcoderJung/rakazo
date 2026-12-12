@@ -41,31 +41,35 @@ const loginUse = {
 };
 
 function gate(options: {
+  repository?: boolean;
   trigger?: string;
   neverAsk?: boolean;
   rule?: "always_allow" | "deny";
   asks?: boolean;
 }) {
-  const args = { actions: [{ kind: "fill_secret", ref: "e1", secret: "work", field: "Password" }] };
+  const name = options.repository ? "repository_write" : "browser_act";
+  const args = options.repository
+    ? { action: "reply", issue: 1, text: "Draft", accountVersion: 1 }
+    : { actions: [{ kind: "fill_secret", ref: "e1", secret: "work", field: "Password" }] };
   const executionId = JSON.stringify(["pi-tool", "main", "call-1"]);
   const request: ToolRequest = {
-    name: "browser_act",
+    name,
     args,
     executionId,
-    connectorCall: { tool: "browser_act", args, executionId, route: undefined },
+    connectorCall: { tool: name, args, executionId, route: undefined },
     effectRequest: args,
     resolvedTool: undefined,
     catalogRemapped: false,
     nextApprovedTool: undefined,
     approvedEffectKey: undefined,
-    replayEffectToolName: "browser_act",
+    replayEffectToolName: name,
     fleetSummary: undefined,
     heldForApproval: false,
     settingsChange: false,
     ignoresAllowRules: false,
     purchase: undefined,
     cardUse: undefined,
-    loginUse: options.asks === false ? undefined : loginUse,
+    loginUse: options.repository || options.asks === false ? undefined : loginUse,
   };
   const ctx = {
     deps: { prisma: {} },
@@ -82,9 +86,7 @@ function gate(options: {
     },
     trust: {
       loadApprovalRules: async () =>
-        options.rule
-          ? [{ effect: options.rule, matchKind: "tool", matchValue: "browser_act" }]
-          : [],
+        options.rule ? [{ effect: options.rule, matchKind: "tool", matchValue: name }] : [],
       loadAutoReviewPreference: async () => ({
         enabled: false,
         skipApprovals: Boolean(options.neverAsk),
@@ -96,6 +98,15 @@ function gate(options: {
     (error: Error) => error.message,
   );
 }
+
+it("requires a person for every repository post, even in Never ask with an allow rule", async () => {
+  plans.length = 0;
+  for (const neverAsk of [true, false]) {
+    expect(await gate({ repository: true, neverAsk, rule: "always_allow" })).toBe("asks the user");
+    await gate({ repository: true, neverAsk, rule: "deny" });
+  }
+  expect(plans).toEqual(["ask", "deny", "ask", "deny"]);
+});
 
 describe("gateToolCall: a login that asks first", () => {
   beforeEach(() => {

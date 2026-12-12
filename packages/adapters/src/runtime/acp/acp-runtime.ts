@@ -108,6 +108,7 @@ export function acpAgentRuntime(
         yield* fallback.run(request, context);
         return;
       }
+      if (request.guardModelCall) throw new Error("This runtime cannot enforce model call limits.");
       const queue = createQueue();
       const controller = new AbortController();
       running.set(request.runId, controller);

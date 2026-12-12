@@ -1058,9 +1058,9 @@ it("shows the Board shortcut only to accounts that turned it on in Labs", async 
   expect(titles(off)).not.toContain("Board");
   act(() => root?.unmount());
 
-  account.me = { ...account.me, labs: ["mail", "calendar", "board", "collections"] };
+  account.me = { ...account.me, labs: ["mail", "calendar", "board", "collections", "bot_teams"] };
   const on = titles(await renderAccount());
-  expect(on).toEqual(expect.arrayContaining(["Mail", "Board"]));
+  expect(on).toEqual(expect.arrayContaining(["Mail", "Board", "Bot teams"]));
   expect(on).not.toContain("Calendar");
   expect(on).not.toContain("CRM");
   expect(on).not.toContain("mail");

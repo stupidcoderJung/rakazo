@@ -1,4 +1,5 @@
 import type { Bot } from "@rakazo/contracts";
+import { showTeamLeadMenu } from "@rakazo/contracts";
 import { chatWoke, shownBotThreadId } from "@rakazo/core";
 import { bestEffort } from "@rakazo/logging/best-effort";
 import { useIsMobile } from "@rakazo/ui-web/hooks/use-mobile";
@@ -32,6 +33,7 @@ import { useTeaching } from "./shell/bots/use-teaching";
 import { ChatColumn } from "./shell/chat/chat-column";
 import { useChatMenu } from "./shell/chat/chat-context-menu";
 import { ChatHeader } from "./shell/chat/chat-header";
+import { LeadMenu } from "./shell/chat/lead-menu";
 import { Transcript } from "./shell/chat/transcript";
 import { useChatRead } from "./shell/chat/use-chat-read";
 import { useMessageActions } from "./shell/chat/use-message-actions";
@@ -747,6 +749,11 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
         }}
         header={
           <ChatHeader
+            teamMenu={
+              !inGroup && active && showTeamLeadMenu(bootstrapMe) ? (
+                <LeadMenu botId={active.id} />
+              ) : null
+            }
             inGroup={inGroup}
             active={active}
             activeGroup={activeGroup}

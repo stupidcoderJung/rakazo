@@ -121,10 +121,13 @@ export async function retryThreadRun(
       const failed = await tx.run.findFirst({
         where: { id: runId, spaceId: actor.spaceId, threadId: target.threadId },
         include: {
+          teamStep: { select: { id: true } },
           task: { select: { prompt: true } },
         },
       });
       if (!failed) throw new IsolationError();
+      // The generic retry path would discard the team, its limits and its permissions.
+      if (failed.teamStep) throw new StaleRetryError();
       const botId = failed.botId;
       if (members && !members.some((member) => member.botId === botId)) {
         throw new StaleRetryError();

@@ -1,9 +1,10 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import { isModelImageBlock, modelRoleConnectionId } from "@rakazo/contracts";
 import { BACKGROUND_HELPER_TRIGGER, isAppConnectionFollowUp, redactSecrets } from "@rakazo/core";
-import { isDatabaseUnavailable, recordUsage } from "@rakazo/db";
+import { isDatabaseUnavailable, readTeamPlan, recordUsage } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { buildAgentMemoryPrompt } from "../../memory/memory-context.prompt.js";
+import { partnerFor } from "../../messaging/team-partners.js";
 import { isStrategicInitiativeRun } from "../../routines/strategic-initiative.js";
 import { personSpeaker } from "../../runtime/context/history-speakers.js";
 import { backgroundHelpersAllowed, HELPER_RUN_LIMITS } from "../../tasks/background-helpers.js";
@@ -26,6 +27,10 @@ import {
 import type { RunExecutorServices, RunHold } from "../lifecycle/run-attempt.js";
 import { completeRun } from "../lifecycle/run-complete.js";
 import { failRun, handoffEndedTurn, requeueRunAfterDatabaseOutage } from "../lifecycle/run-fail.js";
+import { requeueInterruptedRun } from "../lifecycle/run-lifecycle.js";
+import { notifyRun } from "../lifecycle/run-notifications.js";
+import { teamCallGuard } from "../teams/team-limits.js";
+import { applyTeamPlan } from "../teams/team-plan.js";
 import { searchRunTools } from "../tools/run-tool-search.js";
 import {
   COMPUTER_TOOL_NAMES,
@@ -51,6 +56,35 @@ export async function runModelTurn(
   const { activeModel } = turn.fallbacks;
   const { ctx } = turn;
   const { state } = turn.ctx;
+  const team = ctx.run.teamStep?.execution;
+  const guard = team
+    ? teamCallGuard(deps.prisma, {
+        partner: partnerFor(ctx.run.teamStep, ctx.run.botId),
+        executionId: team.id,
+        spaceId: ctx.run.spaceId,
+        userId: ctx.run.userId,
+        workerId,
+        fence,
+        runId,
+      })
+    : undefined;
+  async function heldForTeam() {
+    if (!guard?.paused) return false;
+    await ctx.computer.checkpoint.flush();
+    state.lease.handedBack = await requeueInterruptedRun(deps, runId, workerId, fence);
+    if (state.lease.handedBack) {
+      await deps.events.publishSpaceChange?.(ctx.run.spaceId, "runs");
+      if (guard.reason)
+        await notifyRun(deps, ctx.run, {
+          kind: "help",
+          title: "Team request paused",
+          body: "Check the request limits.",
+          botId: ctx.run.botId,
+          threadId: ctx.run.threadId,
+        });
+    }
+    return true;
+  }
   // Shutdown must not finalize the attempt. The finally block queues the run
   // when this worker still owns it.
   const interruptedByShutdown = async () => {
@@ -62,6 +96,27 @@ export async function runModelTurn(
   };
   try {
     if (checkpointLoadError) throw checkpointLoadError;
+    // Resolve capabilities again at execution, including workspace features, connection
+    // scope and the current turn's policy. Settings alone cannot prove a tool is usable.
+    if (team) {
+      const plan = readTeamPlan(team);
+      if (plan.workflowVersion && !plan.applied.length) {
+        if (!turn.tools.strategicBuiltins.some((t) => t.name === "message_bot"))
+          throw new Error("The lead cannot delegate.");
+        await applyTeamPlan(
+          deps,
+          ctx.run,
+          turn.records.bot,
+          { tasks: [], reviews: [] },
+          "workflow-start",
+        );
+      }
+      const task = plan.tasks.find((t) => t.attempts.at(-1)?.runId === runId);
+      const missing = task?.requiredTools.filter(
+        (name) => !turn.tools.strategicBuiltins.some((tool) => tool.name === name),
+      );
+      if (missing?.length) throw new Error(`Required tools unavailable: ${missing.join(", ")}.`);
+    }
     // Recorded only once setup is done, so a setup failure is not charged to the prompt.
     // A label for comparing releases: failing to record it never fails the run.
     await Promise.resolve()
@@ -72,15 +127,19 @@ export async function runModelTurn(
         }),
       )
       .catch((error: unknown) => getLogger().warn("run.prompt_version_failed", { error }));
-    const runtimeEvents = deps.runtime.run(modelTurnRequest(services, hold, turn), {
+    const request = modelTurnRequest(services, hold, turn);
+    if (guard) request.guardModelCall = guard.wrap;
+    const runtimeEvents = deps.runtime.run(request, {
       ...context,
       signal: AbortSignal.any([context.signal, ctx.runtimeAbortController.signal]),
     });
     if (await consumeRunEvents(ctx, runtimeEvents)) return;
+    if (await heldForTeam()) return;
     if (await interruptedByShutdown()) return;
     await completeRun(ctx);
   } catch (turnError) {
     if (await interruptedByShutdown()) return;
+    if (await heldForTeam()) return;
     let caughtError = turnError;
     if (handoffEndedTurn(state, caughtError)) {
       try {

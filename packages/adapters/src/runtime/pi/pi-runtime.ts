@@ -606,13 +606,14 @@ export class PiAgentRuntime implements AgentRuntime {
                 () => target.credentials?.accessToken ?? target.apiKey,
                 (preparedOptions) => {
                   preparedOptions.signal?.throwIfAborted();
+                  const billing = target.config.callObserver ?? this.modelCallObserver;
                   return observedPiStream(
                     target.models,
                     target.model,
                     prepareContext(ctx, target, preparedOptions.maxTokens),
                     preparedOptions,
                     (event) => queue.push(event),
-                    target.config.callObserver ?? this.modelCallObserver,
+                    request.guardModelCall?.(billing) ?? billing,
                     {
                       operationKind:
                         checkpointPhase === "summarizing"

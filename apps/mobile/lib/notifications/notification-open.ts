@@ -1,4 +1,5 @@
 export type NotificationRoute =
+  | { pathname: "/bot-teams/request"; params: { id: string; step?: string; spaceId?: string } }
   | {
       pathname: "/thread";
       params: {
@@ -55,6 +56,13 @@ export function notificationOpenTarget(data: unknown): NotificationRoute | null 
   const record = data as Record<string, unknown>;
   const threadId = notificationField(record, "threadId");
   const spaceId = notificationField(record, "spaceId");
+  const team = notificationField(record, "teamExecutionId");
+  const step = notificationField(record, "teamStepId");
+  if (team)
+    return {
+      pathname: "/bot-teams/request",
+      params: { id: team, ...(step ? { step } : {}), ...(spaceId ? { spaceId } : {}) },
+    };
   const name = notificationField(record, "name");
   const messageId = notificationField(record, "messageId");
   const shared = {
@@ -162,6 +170,7 @@ export function onNotificationThreadOpened(
 
 /** Notifies mounted thread views that a notification tap opened or revisited `target`. */
 export function notifyNotificationThreadOpened(target: NotificationRoute): void {
+  if (target.pathname === "/bot-teams/request") return;
   const opened: OpenedNotificationThread =
     target.pathname === "/group-thread"
       ? {

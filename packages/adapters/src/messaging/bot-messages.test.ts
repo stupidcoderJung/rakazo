@@ -155,6 +155,28 @@ function deps(
 }
 
 describe("messaging another bot", () => {
+  it("rechecks the run's pinned team inside the send even if the caller presents no scope", async () => {
+    for (const intent of ["request", "question", "result"] as const) {
+      const harness = deps();
+      const definition = {
+        name: "Team",
+        members: ["lead", sender.id, "bot-target"].map((botId) => ({ botId, role: "" })),
+        peerLinks: [],
+      };
+      harness.tx.run.findFirst.mockResolvedValueOnce({
+        id: run.id,
+        teamStep: { execution: { id: "team", definition } },
+      });
+      const response = await messageBot(harness.deps, run, sender, {
+        bot_id: "bot-target",
+        message: "draft",
+        intent,
+      });
+      expect(response.ok).toBe(false);
+      expect(harness.tx.message.create).not.toHaveBeenCalled();
+      expect(harness.enqueue).not.toHaveBeenCalled();
+    }
+  });
   const privateTarget = [
     {
       id: "bot-target",

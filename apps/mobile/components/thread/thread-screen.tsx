@@ -1,6 +1,7 @@
 import { ph } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import type { AgentSkillCatalogEntry } from "@rakazo/contracts";
+import { showTeamLeadMenu } from "@rakazo/contracts";
 import {
   buildComposerMentionOptions,
   chatUserBubbleColors,
@@ -84,6 +85,7 @@ import {
   useThreadVoiceCall,
 } from "../../lib/thread/thread-voice";
 import { liveEndRunError } from "../../lib/thread/thread-window";
+import { useTeamLeadMenu } from "../bots/team-lead-menu";
 import { RunErrorSheet } from "../cards/run-error-sheet";
 import { ThreadComposer } from "../composer/thread-composer";
 import { SelectTextSheet } from "../messages/select-text-sheet";
@@ -524,7 +526,9 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
     jump,
   });
 
+  const teamMenu = useTeamLeadMenu(!groupId && showTeamLeadMenu(uploadConfig) ? botId : undefined);
   const headerOptions = useThreadHeader({
+    teamMenu,
     botId,
     groupId,
     inGroup,

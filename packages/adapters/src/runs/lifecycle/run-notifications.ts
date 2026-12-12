@@ -36,10 +36,11 @@ export async function runNotificationsEnabled(
 
 async function runNotice(
   prisma: PrismaClient,
-  run: { spaceId: string; userId: string; botId: string; threadId: string },
+  run: { id?: string; spaceId: string; userId: string; botId: string; threadId: string },
   routineId?: string | null,
 ): Promise<{
   enabled: boolean;
+  teamExecutionId?: string;
   /** The member a private chat belongs to: nobody else hears about it. */
   privateTo?: string | null;
   groupId: string | null;
@@ -52,19 +53,22 @@ async function runNotice(
     : null;
   const source = await prisma.run.findFirst({
     where: {
+      ...(run.id ? { id: run.id } : {}),
       botId: run.botId,
       threadId: run.threadId,
       spaceId: run.spaceId,
       userId: run.userId,
     },
     select: {
+      teamStep: { select: { executionId: true, execution: { select: { stoppedAt: true } } } },
       bot: { select: { id: true, name: true, color: true, avatarSet: true, notifyOnFinish: true } },
       thread: { select: { groupId: true, externalConversationId: true, memberUserId: true } },
     },
   });
-  if (!source) return { enabled: false, groupId: null };
+  if (!source || source.teamStep?.execution.stoppedAt) return { enabled: false, groupId: null };
   return {
-    privateTo: source.thread.memberUserId,
+    ...(source.teamStep ? { teamExecutionId: source.teamStep.executionId } : {}),
+    privateTo: source.teamStep ? run.userId : source.thread.memberUserId,
     enabled: routine ? routine.notify : Boolean(source.thread.groupId || source.bot.notifyOnFinish),
     groupId: source.thread.groupId,
     externalConversationId: source.thread.externalConversationId,
@@ -75,6 +79,7 @@ async function runNotice(
 export async function notifyRun(
   deps: ExecutorDeps,
   run: {
+    id?: string;
     spaceId: string;
     userId: string;
     botId: string;
@@ -97,7 +102,7 @@ export async function notifyRun(
       select: { threadId: true },
     });
     if (!card) return;
-    run = { ...run, threadId: card.threadId };
+    run = { ...run, id: undefined, threadId: card.threadId };
     message = { ...message, threadId: card.threadId };
   }
   const routineId = message.kind === "failure" ? run.routineId : null;
@@ -107,6 +112,20 @@ export async function notifyRun(
     return null;
   });
   if (!notice?.enabled) return;
+  if (notice.teamExecutionId) {
+    // Never put the team's instructions, actions or results on a lock screen.
+    message = {
+      ...message,
+      teamExecutionId: notice.teamExecutionId,
+      teamStepId: run.id,
+      body:
+        message.kind === "completion"
+          ? "Team result ready"
+          : message.kind === "failure"
+            ? "A team task could not finish"
+            : "A team task needs your attention",
+    };
+  }
   // A reply is news to everyone in the Space. Only the person whose run it is can answer its
   // questions, take its screen, or fix what made it fail, and a reply to another bot is theirs.
   const recipients = notice.privateTo
@@ -363,6 +382,9 @@ export function publishChatAlert(
       spaceId: run.spaceId,
       botId: message.botId,
       threadId: message.threadId,
+      ...(message.teamExecutionId
+        ? { teamExecutionId: message.teamExecutionId, teamStepId: message.teamStepId }
+        : {}),
       ...(groupId ? { groupId } : {}),
       // Only a question goes to that page: it answers asks, and only the run's own person sees it.
       ...(externalConversationId && message.kind === "help" ? { externalConversationId } : {}),

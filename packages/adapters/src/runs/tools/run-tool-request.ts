@@ -83,6 +83,7 @@ import { holdSharedPageSave } from "./run-tools-pages.js";
 import { preparePlaceCall } from "./run-tools-phone-calls.js";
 import { scheduleCreateRefusal, scheduleUpdatePreview } from "./run-tools-tasks.js";
 import { USER_COMPUTER_TOOLS } from "./run-tools-user-computer.js";
+import { repositoryPreview } from "./run-tools-workspace.js";
 
 /** A tool call resolved to the tool it runs and the exact request an approval covers. */
 export interface ToolRequest {
@@ -630,6 +631,12 @@ export async function prepareToolRequest(
     if ("error" in prepared) return refusal("approval_rule_suggestion_refused", prepared.error);
     args = prepared.args;
     request.fleetSummary = prepared.summary;
+  }
+  if (name === "repository_write" && nextApprovedTool !== name) {
+    const preview = await repositoryPreview(ctx, args);
+    if (!preview)
+      return refusal("repository_write_invalid", "Check the repository operation and connection.");
+    request.fleetSummary = preview;
   }
   if (name === "save_page") {
     const refused = await holdSharedPageSave(ctx, request);

@@ -118,6 +118,7 @@ export function useBrowserNotifications(
       if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
       // A team-chat conversation's thread is never the chat on screen.
       const isOpen =
+        !alert.teamExecutionId &&
         !alert.externalConversationId &&
         (alert.groupId
           ? alert.groupId === activeGroupId.current
@@ -133,8 +134,9 @@ export function useBrowserNotifications(
       )
         return;
       // Reuse the thread stream's tag where both paths show this alert.
-      const tag =
-        isOpen && playSound && alert.kind === "failure"
+      const tag = alert.teamExecutionId
+        ? `team:${alert.teamExecutionId}:${alert.kind}`
+        : isOpen && playSound && alert.kind === "failure"
           ? alert.threadId
           : `${alert.threadId}:${isOpen && playSound && alert.kind === "help" ? "ask" : alert.kind}`;
       try {

@@ -65,6 +65,30 @@ interface ModelSpec {
 
 /** Further content columns (external messages, steering, skills, …) add an entry here. */
 export const ENCRYPTED_MODELS: Record<string, ModelSpec> = {
+  BotTeamFlow: {
+    table: "bot_team_flows",
+    fields: { plan: { plainKeys: NO_PLAINTEXT_KEYS } },
+    space: { column: "spaceId" },
+    ownerRelation: "user",
+  },
+  BotTeamTemplate: {
+    table: "bot_team_templates",
+    fields: { plan: { plainKeys: NO_PLAINTEXT_KEYS } },
+    space: { column: "spaceId" },
+    ownerRelation: "user",
+  },
+  WikiEntry: {
+    table: "wiki_entries",
+    fields: { wikiContent: { plainKeys: NO_PLAINTEXT_KEYS } },
+    space: { column: "spaceId" },
+    ownerRelation: "user",
+  },
+  BotTeamExecution: {
+    table: "bot_team_executions",
+    fields: { plan: { plainKeys: NO_PLAINTEXT_KEYS } },
+    space: { column: "spaceId" },
+    ownerRelation: "user",
+  },
   Message: {
     table: "messages",
     fields: {

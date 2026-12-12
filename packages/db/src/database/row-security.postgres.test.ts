@@ -389,7 +389,7 @@ describePostgres("row-level security (PostgreSQL)", () => {
         },
       });
       keep("task", task);
-      keep(
+      const run = keep(
         "run",
         await o.run.create({
           data: {
@@ -474,6 +474,85 @@ describePostgres("row-level security (PostgreSQL)", () => {
         }),
       );
       const board = keep("board", await o.board.create({ data: { spaceId: t.spaceId } }));
+      const team = keep(
+        "botTeam",
+        await o.botTeam.create({
+          data: { spaceId: t.spaceId, createdByUserId: t.userId, clientNonce: tag, definition: {} },
+        }),
+      );
+      keep(
+        "botTeamFlow",
+        await o.botTeamFlow.create({
+          data: {
+            spaceId: t.spaceId,
+            userId: t.userId,
+            teamId: team.id,
+            version: 1,
+            revision: 1,
+            plan: { tasks: [] },
+          },
+        }),
+      );
+      keep(
+        "botTeamTemplate",
+        await o.botTeamTemplate.create({
+          data: { spaceId: t.spaceId, userId: t.userId, clientNonce: "example", plan: {} },
+        }),
+      );
+      keep(
+        "wikiEntry",
+        await o.wikiEntry.create({
+          data: {
+            spaceId: t.spaceId,
+            userId: t.userId,
+            nonce: "example",
+            pageId: "page",
+            wikiContent: {},
+          },
+        }),
+      );
+      keep(
+        "botWorkspaceAccount",
+        await o.botWorkspaceAccount.create({
+          data: { spaceId: t.spaceId, botId: t.botId, service: "wiki", version: 1 },
+        }),
+      );
+      keep(
+        "botWorkspaceEvent",
+        await o.botWorkspaceEvent.create({
+          data: {
+            spaceId: t.spaceId,
+            botId: t.botId,
+            service: "wiki",
+            version: 1,
+            userId: t.userId,
+            action: "disconnect",
+            outcome: "done",
+          },
+        }),
+      );
+      const execution = keep(
+        "botTeamExecution",
+        await o.botTeamExecution.create({
+          data: {
+            spaceId: t.spaceId,
+            userId: t.userId,
+            teamId: team.id,
+            version: 1,
+            definition: {},
+          },
+        }),
+      );
+      keep(
+        "botTeamStep",
+        await o.botTeamStep.create({ data: { id: run.id, executionId: execution.id } }),
+      );
+      keep(
+        "botTeamCall",
+        await o.botTeamCall.create({
+          data: { runId: run.id, executionId: execution.id, heldMicros: 25n },
+        }),
+      );
       const ticket = keep(
         "ticket",
         await o.ticket.create({

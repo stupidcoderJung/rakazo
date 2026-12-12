@@ -7,11 +7,12 @@ export const LabFeatureSchema = z.enum([
   "board",
   "collections",
   "brief_updates",
+  "bot_teams",
 ]);
 export type LabFeature = z.infer<typeof LabFeatureSchema>;
 
 // Calendar and collections remain recognizable to clients until their data can move with an account.
-export const LAB_FEATURES: readonly LabFeature[] = ["mail", "board", "brief_updates"];
+export const LAB_FEATURES: readonly LabFeature[] = ["mail", "board", "brief_updates", "bot_teams"];
 
 /** The saved list, keeping only features this release still knows. */
 export function parseLabs(stored: readonly string[] | null | undefined): LabFeature[] {
@@ -60,6 +61,7 @@ export const WORKSPACE_APPS = [
   { id: "calendar", webPath: "/app/calendar", mobilePath: "/calendar" },
   { id: "board", webPath: "/app/board", mobilePath: "/board" },
   { id: "collections", webPath: "/app/collections", mobilePath: "/collections" },
+  { id: "bot_teams", webPath: "/app/bot-teams", mobilePath: "/bot-teams" },
 ] as const satisfies readonly WorkspaceAppDescriptor[];
 
 export type WorkspaceAppId = (typeof WORKSPACE_APPS)[number]["id"];

@@ -14,6 +14,7 @@ import {
   ensureBoard,
   findTicket,
   listTicketComments,
+  teamTicketRows,
   toTicketCommentDto,
   toTicketDto,
 } from "@rakazo/db";
@@ -144,26 +145,44 @@ export async function listBoardTickets(
     pageCursor = decoded;
   }
   const board = await ensureBoard(deps.prisma, input.spaceId);
-  const rows = await deps.prisma.ticket.findMany({
-    where: {
-      spaceId: input.spaceId,
-      boardId: board.id,
-      archivedAt: input.archived ? { not: null } : null,
-      // Closed tickets are history, so omit them from the default board listing.
-      ...(status ? { status } : input.archived ? {} : { status: { not: "closed" } }),
-      ...(input.assigneeBotId ? { assigneeBotId: input.assigneeBotId } : {}),
-      ...(pageCursor
-        ? {
-            OR: [
-              { createdAt: { lt: pageCursor.createdAt } },
-              { createdAt: pageCursor.createdAt, id: { lt: pageCursor.id } },
-            ],
-          }
-        : {}),
-    },
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    take: LIST_TICKETS_LIMIT + 1,
-  });
+  const rows: Parameters<typeof toTicketDto>[0][] = [];
+  // Page past nonmatching linked tickets without omitting later matches from the cursor.
+  do {
+    const page = await deps.prisma.ticket.findMany({
+      where: {
+        spaceId: input.spaceId,
+        boardId: board.id,
+        archivedAt: input.archived ? { not: null } : null,
+        // Closed tickets are history, so omit them from the default board listing.
+        ...(status
+          ? { AND: [{ OR: [{ status }, { teamExecutionId: { not: null } }] }] }
+          : input.archived
+            ? {}
+            : { status: { not: "closed" } }),
+        ...(input.assigneeBotId ? { assigneeBotId: input.assigneeBotId } : {}),
+        ...(pageCursor
+          ? {
+              OR: [
+                { createdAt: { lt: pageCursor.createdAt } },
+                { createdAt: pageCursor.createdAt, id: { lt: pageCursor.id } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: LIST_TICKETS_LIMIT + 1,
+    });
+    const effective = await teamTicketRows(deps.prisma, input.spaceId, page);
+    rows.push(
+      ...effective.filter((r) =>
+        status ? r.status === status : input.archived || r.status !== "closed",
+      ),
+    );
+    if (page.length <= LIST_TICKETS_LIMIT) break;
+    const last = page[page.length - 1]!;
+    if (last.id === pageCursor?.id) break;
+    pageCursor = { createdAt: last.createdAt, id: last.id };
+  } while (rows.length <= LIST_TICKETS_LIMIT);
   const tickets: ReturnType<typeof toTicketListItem>[] = [];
   let serializedTicketsLength = 0;
   let nextCursor: string | undefined;
@@ -207,7 +226,10 @@ export async function getTicket(deps: TicketToolDeps, input: { spaceId: string; 
   if (!row) return { error: `Ticket ${ref} not found.` };
   const comments = await listTicketComments(deps.prisma, input.spaceId, row.id);
   return {
-    ticket: toTicketDto(row, board.ticketPrefix),
+    ticket: toTicketDto(
+      (await teamTicketRows(deps.prisma, input.spaceId, [row]))[0]!,
+      board.ticketPrefix,
+    ),
     comments: comments.map(toTicketCommentDto),
   };
 }
@@ -285,6 +307,8 @@ export async function updateTicket(
       where: { id: data.id, spaceId: input.spaceId, boardId: board.id },
     });
     if (!current) return null;
+    if (current.teamExecutionId && (data.assigneeBotId !== undefined || data.status !== undefined))
+      return { error: "The team request controls this ticket." };
     const row = await tx.ticket.update({
       where: { id: current.id },
       data: {
@@ -314,6 +338,7 @@ export async function updateTicket(
     };
   });
   if (!result) return { error: "Ticket not found." };
+  if ("error" in result) return { error: result.error! };
   // A new assignee was checked above. A restore keeps the assignee, so it wakes
   // that bot only when it belongs to the acting user.
   const wakeAssignee =
@@ -328,7 +353,13 @@ export async function updateTicket(
     assigneeBotId: result.row.assigneeBotId,
     wakeAssignee,
   });
-  return { ticket: toTicketDto(result.row, board.ticketPrefix) };
+  const [effective] = await teamTicketRows(
+    deps.prisma,
+    input.spaceId,
+    [result.row],
+    input.botId ? undefined : input.userId,
+  );
+  return { ticket: toTicketDto(effective!, board.ticketPrefix) };
 }
 
 export async function commentTicket(

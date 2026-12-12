@@ -82,6 +82,7 @@ import {
 import { enqueueSteeringContinuation, renewRunLease } from "../lifecycle/run-lifecycle.js";
 import { notifyRun } from "../lifecycle/run-notifications.js";
 import { publishNarrationBeforeAsk } from "../lifecycle/run-progress.js";
+import { priorTeamAction } from "../teams/team-effects.js";
 import { refusal } from "../turn/tool-refusal.js";
 import { auditToolCall } from "./run-tool-audit.js";
 import type { ToolRequest } from "./run-tool-request.js";
@@ -447,8 +448,11 @@ export async function gateToolCall(
     ? await userComputerGate(ctx, approvalResolved.decision === "deny", name, args, mode)
     : planActionGate({
         resolved: approvalResolved,
-        // A suggested rule changes what the owner approves, so it waits for them even in Never ask.
-        mode: name === SUGGEST_APPROVAL_RULE && mode === "never" ? "ask" : mode,
+        // Changing approval rules or publishing under a bot's own account always needs a person.
+        mode:
+          (name === SUGGEST_APPROVAL_RULE || name === "repository_write") && mode === "never"
+            ? "ask"
+            : mode,
         mandatory: mandatoryInAnyRun,
         steerable:
           mode === "never" &&
@@ -549,6 +553,26 @@ export async function gateToolCall(
     (usesApprovalKey && occurrence === 0
       ? approvalEffectKey(runId, replayEffectToolName, args)
       : toolEffectIdempotencyKey(runId, replayEffectToolName, args, occurrence));
+  if (run.teamStep && !READ_ONLY_AGENT_TOOLS.has(name) && !toolDiscoveryRead) {
+    const prior = await priorTeamAction(
+      deps.prisma,
+      run,
+      replayEffectToolName,
+      args,
+      effectRequest,
+      occurrence,
+    );
+    if (prior === "completed") return { result: { alreadyCompleted: true }, replayed: true };
+    if (prior)
+      return {
+        result: refusal(
+          "team_action_check_required",
+          prior === "unknown"
+            ? "Check the previous action before retrying."
+            : "A previous attempt already used this tool with different inputs. Check its result before continuing.",
+        ),
+      };
+  }
   // Connector read-only hints must not bypass approval, review, or replay decisions.
   // A fetch to a new site is gated like any action, so it needs an effect to approve.
   const applied =

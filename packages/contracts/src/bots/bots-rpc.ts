@@ -51,6 +51,7 @@ import {
   VaultRevealInput,
   VaultUse,
 } from "./bot-secrets.js";
+import { botTeamsRpc } from "./bot-teams.js";
 import {
   BotTemplateListingSchema,
   BotTemplateShareSchema,
@@ -72,6 +73,7 @@ import {
 const memoryConnectionVersion = z.string().regex(/^[a-f0-9]{64}$/);
 
 export const botsRpc = {
+  botTeams: botTeamsRpc,
   bots: {
     list: oc.output(z.array(ListedBotSchema)),
     listArchived: oc.output(z.array(ListedBotSchema)),

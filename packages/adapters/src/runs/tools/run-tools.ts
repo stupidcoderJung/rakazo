@@ -37,6 +37,7 @@ import { strategicInitiativeToolAllowed } from "../../routines/strategic-initiat
 import type { RunContext } from "../assembly/run-context.js";
 import { markReadOutsideContent } from "../assembly/run-context.js";
 import { noteComputerTaskStep } from "../lifecycle/run-progress.js";
+import { teamToolAllowed } from "../teams/team-effects.js";
 import { logToolRefusal } from "../turn/tool-completion-audit.js";
 import { refusal, refusalCode } from "../turn/tool-refusal.js";
 import { auditToolCall } from "./run-tool-audit.js";
@@ -77,6 +78,7 @@ import {
   userComputerObserve,
   userComputerShell,
 } from "./run-tools-user-computer.js";
+import { workspaceTools } from "./run-tools-workspace.js";
 
 /** The owner's own computer: its shell, screen and computer list. */
 const ownComputerResult = (tool: string) =>
@@ -103,6 +105,7 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
     },
   ],
   ...Object.entries(integrationTools),
+  ...Object.entries(workspaceTools),
   ...Object.entries(taskTools),
   ...Object.entries(collectionTools),
   ...Object.entries(messagingTools),
@@ -297,8 +300,22 @@ async function dispatchTool(
       ),
     );
   }
+  if (
+    ctx.run.teamStep &&
+    !(await teamToolAllowed(ctx.deps.prisma, ctx.run, name, ctx.workerId, ctx.fence))
+  )
+    return refuse(refusal("team_access_changed", "This team tool is no longer available."));
+  if (Object.hasOwn(workspaceTools, name) && !ctx.tools.builtins.some((t) => t.name === name))
+    return refuse(refusal("tool_not_offered", "This account is unavailable."));
   if (ctx.tools.disabled.has(name)) {
     return refuse(refusal("tool_disabled", "This tool is disabled for this bot."));
+  }
+  if (
+    ctx.run.teamStep &&
+    TOOL_HANDLERS.has(name) &&
+    !ctx.tools.builtins.some((tool) => tool.name === name)
+  ) {
+    return refuse(refusal("tool_not_offered", `${name} is not available in this team run.`));
   }
   // A routine with its owner's computer may run only what it was offered, whatever name the
   // runtime emits. It is offered no catalog or connector tool, so no call of its remaps either.

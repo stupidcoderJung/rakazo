@@ -6,6 +6,7 @@ import {
   promptInvokesSkill,
   redactSecrets,
   renderBotDirectory,
+  teamRolePrompt,
 } from "@rakazo/core";
 import { readRoutineItems } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
@@ -13,6 +14,7 @@ import { loadBotGroupDirectory } from "../../bots/group-handoff.js";
 import { parsePlaybook } from "../../bots/teaching-session.js";
 import type { RunMediaSources } from "../../media/media-sources.js";
 import { shownRecalledMemory } from "../../memory/recalled-memory.js";
+import { executionRoster } from "../../messaging/team-delivery.js";
 import { routineItemsPrompt } from "../../routines/items/routine-items.prompt.js";
 import { ROUTINE_ITEMS_TOOL } from "../../routines/items/routine-items.tool-definition.js";
 import { routineEnded } from "../../routines/routine-end.js";
@@ -106,7 +108,6 @@ export async function createRunContext(
     task,
     thread,
     conversationThread,
-    savedSkills,
   } = parts.records;
   const { connectedPlugins, context, memoryScope, runAbortController, semanticMemory } =
     parts.connected;
@@ -555,11 +556,17 @@ export async function buildTurnPrompt(
     : replayHistory;
   const runtimeHistory = [...historicalContext, ...historyWithImages, ...recalledContext];
   const groupDirectory =
-    conversationThread.groupId || ownerComputerRoutine
+    conversationThread.groupId || ownerComputerRoutine || run.teamStep
       ? undefined
       : await loadBotGroupDirectory(deps.prisma, run);
   const botDirectory =
-    [renderBotDirectory(parts.tools.teammates, parts.tools.strategicBuiltins), groupDirectory]
+    [
+      renderBotDirectory(parts.tools.teammates, parts.tools.strategicBuiltins),
+      groupDirectory,
+      run.teamStep
+        ? teamRolePrompt(executionRoster(run.teamStep.execution), run.botId, parts.tools.teammates)
+        : undefined,
+    ]
       .filter(Boolean)
       .join("\n\n") || undefined;
   return {

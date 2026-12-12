@@ -292,6 +292,18 @@ export * from "./runs/labs-env.js";
 export { notifyMemberMessage, notifyMemorySuggestion } from "./runs/lifecycle/run-notifications.js";
 export { loadRunOrigin } from "./runs/lifecycle/run-origin.js";
 export * from "./runs/lifecycle/work-activity.js";
+export {
+  changeWorkspaceAccount,
+  workspaceAccounts,
+  workspaceHistory,
+} from "./runs/teams/team-accounts.js";
+export {
+  completedResults as completedTeamResults,
+  releaseTeamTasks,
+} from "./runs/teams/team-plan.js";
+export * from "./runs/teams/team-schedule.js";
+export * from "./runs/teams/team-wiki.js";
+export * from "./runs/teams/team-workflow.js";
 export * from "./runs/wakeups/background-job-handlers.js";
 export * from "./runs/wakeups/job-reconciler.js";
 export * from "./runs/wakeups/run-wakeup.js";

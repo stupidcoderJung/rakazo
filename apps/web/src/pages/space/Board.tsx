@@ -85,19 +85,20 @@ export function BoardPage() {
     : liveUnavailable
       ? t`Live board updates are unavailable.`
       : "";
+  const hasTeamTickets = tickets.some((t) => t.teamManaged);
   const showEmpty = !error && ticketsQuery.isSuccess && tickets.length === 0;
   useEffect(
     () =>
       followStream(
         (signal) => queries.notifications.subscribe.call(undefined, { signal }),
         (frame) => {
-          if (frame.type !== "board") return;
+          if (frame.type !== "board" && !(frame.type === "runs" && hasTeamTickets)) return;
           setLiveUnavailable(false);
           void spaceChanged("board", queryClient);
         },
         () => setLiveUnavailable(true),
       ),
-    [queryClient, queries],
+    [queryClient, queries, hasTeamTickets],
   );
 
   return (
@@ -457,19 +458,30 @@ function TicketDialog({
                   <Trans>Owner</Trans>
                 </FieldLabel>
                 <div className="flex items-center gap-2">
-                  <OptionSelect
-                    id={`${formId}-owner`}
-                    className="min-w-0 flex-1"
-                    value={owner || null}
-                    onValueChange={(value) => {
-                      if (!ticket) setOwner(value);
-                      else if (value !== ticket.assigneeBotId)
-                        changeField({ id: ticket.id, assigneeBotId: value });
-                    }}
-                    disabled={busy}
-                    required={!ticket}
-                    options={bots.map((bot) => ({ value: bot.id, label: bot.name }))}
-                  />
+                  {ticket?.teamManaged ? (
+                    ticket.teamRequestId ? (
+                      <Link
+                        className="text-body-sm underline"
+                        to={`/app/bot-teams/request/${encodeURIComponent(ticket.teamRequestId)}`}
+                      >{t`Team request`}</Link>
+                    ) : (
+                      <span>{t`Bot team`}</span>
+                    )
+                  ) : (
+                    <OptionSelect
+                      id={`${formId}-owner`}
+                      className="min-w-0 flex-1"
+                      value={owner || null}
+                      onValueChange={(value) => {
+                        if (!ticket) setOwner(value);
+                        else if (value !== ticket.assigneeBotId)
+                          changeField({ id: ticket.id, assigneeBotId: value });
+                      }}
+                      disabled={busy}
+                      required={!ticket}
+                      options={bots.map((bot) => ({ value: bot.id, label: bot.name }))}
+                    />
+                  )}
                   {ownerBot ? (
                     <IconTooltip label={t`Chat with ${ownerBot.name}`}>
                       <Link
@@ -498,7 +510,7 @@ function TicketDialog({
                     onValueChange={(status) => {
                       if (status !== ticket.status) changeField({ id: ticket.id, status });
                     }}
-                    disabled={busy}
+                    disabled={busy || !!ticket.teamManaged}
                     options={TICKET_STATUSES.map((value) => ({ value, label: statuses[value] }))}
                   />
                 </Field>

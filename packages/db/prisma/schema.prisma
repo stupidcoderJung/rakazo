@@ -36,6 +36,8 @@ model AiDataDecline {
 }
 
 model User {
+  teamTemplates BotTeamTemplate[]
+  createdBotTeams BotTeam[]
   botTemplateShares BotTemplateShare[]
   oauthClients OauthClient[]
   oauthRefreshTokens OauthRefreshToken[]
@@ -968,6 +970,11 @@ model Member {
 }
 
 model Space {
+  workspaceAccounts BotWorkspaceAccount[]
+  workspaceEvents BotWorkspaceEvent[]
+  wikiEntries WikiEntry[]
+  teamTemplates BotTeamTemplate[]
+  botTeams BotTeam[]
   meetingSessions MeetingSession[]
   meetingAllowanceUses MeetingAllowanceUse[]
   aiDataConsents              AiDataConsent[]
@@ -1344,6 +1351,7 @@ model SpaceVoicePreference {
 }
 
 model Bot {
+  workspaceAccounts BotWorkspaceAccount[]
   organizationLoginGrants OrganizationLoginGrant[]
   meetingSessions MeetingSession[]
   screenGeneration Int @default(0)
@@ -1684,6 +1692,7 @@ model TaskCallback {
 }
 
 model Run {
+  teamStep             BotTeamStep?
   id                   String            @id @default(cuid())
   spaceId              String
   space                Space             @relation(fields: [spaceId], references: [id], onDelete: Cascade)
@@ -2005,6 +2014,8 @@ model ExternalEffect {
 }
 
 model Routine {
+  /// Set by the owner for timer and change events. Never inherited by a new owner.
+  teamSchedule   Json?
   id             String    @id @default(cuid())
   spaceId        String
   space          Space     @relation(fields: [spaceId], references: [id], onDelete: Cascade)
@@ -3508,6 +3519,169 @@ model IntegrationProviderConfig {
   @@map("integration_provider_configs")
 }
 
+/// Page revisions have a positive version. Comments have none. Only the current marker changes.
+model WikiEntry {
+  id            String   @id @default(cuid())
+  spaceId       String
+  space         Space    @relation(fields:[spaceId],references:[id],onDelete:Cascade)
+  pageId        String
+  version       Int?
+  current       Boolean  @default(false)
+  userId        String
+  botId         String?
+  accountVersion Int?
+  executionId   String?
+  restoredFrom  Int?
+  nonce         String
+  wikiContent   Json @map("content")
+  createdAt     DateTime @default(now())
+  @@unique([spaceId,nonce])
+  @@unique([spaceId,pageId,version])
+  @@index([spaceId,current,id])
+  @@index([spaceId,pageId,id])
+  @@map("wiki_entries")
+}
+
+/// A disconnected account retains its revision to fence requests in flight.
+model BotWorkspaceAccount {
+  id          String @id @default(cuid())
+  spaceId     String
+  space       Space  @relation(fields:[spaceId],references:[id],onDelete:Cascade)
+  botId       String
+  bot         Bot    @relation(fields:[botId],references:[id],onDelete:Cascade)
+  service     String
+  version     Int
+  access      String?
+  ciphertext  String?
+  tokenHash   String? @unique
+  subjectHash String? @unique
+  updatedAt   DateTime @updatedAt
+  @@unique([spaceId,botId,service])
+  @@map("bot_workspace_accounts")
+}
+
+model BotWorkspaceEvent {
+  id          String @id @default(cuid())
+  spaceId     String
+  space       Space  @relation(fields:[spaceId],references:[id],onDelete:Cascade)
+  botId       String
+  userId      String
+  service     String
+  version     Int
+  action      String
+  target      String?
+  runId       String?
+  executionId String?
+  outcome     String
+  createdAt   DateTime @default(now())
+  @@index([spaceId,botId,service,id])
+  @@map("bot_workspace_events")
+}
+
+model BotTeamTemplate {
+  id          String @id @default(cuid())
+  userId      String
+  user        User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  spaceId     String
+  space       Space @relation(fields:[spaceId],references:[id],onDelete:Cascade)
+  clientNonce String
+  plan        Json
+  createdAt   DateTime @default(now())
+  @@unique([spaceId,userId,clientNonce])
+  @@map("bot_team_templates")
+}
+
+model BotTeam {
+  flows           BotTeamFlow[]
+  executions      BotTeamExecution[]
+  id              String   @id @default(cuid())
+  spaceId         String
+  space           Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  createdByUserId String?
+  createdByUser   User?    @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  clientNonce     String
+  version         Int      @default(1)
+  definition      Json
+  archivedAt      DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([spaceId, createdByUserId, clientNonce])
+  @@index([spaceId, archivedAt, updatedAt])
+  @@map("bot_teams")
+}
+
+/// Version zero is the editable draft. Positive versions are immutable snapshots.
+model BotTeamFlow {
+  id        String  @id @default(cuid())
+  teamId    String
+  team      BotTeam @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  spaceId   String
+  userId    String
+  version   Int
+  revision  Int
+  plan      Json
+  createdAt DateTime @default(now())
+  @@unique([teamId, version])
+  @@index([spaceId, teamId])
+  @@map("bot_team_flows")
+}
+
+model BotTeamExecution {
+  id              String     @id @default(cuid())
+  teamId          String
+  team            BotTeam    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  spaceId         String
+  userId          String
+  version         Int
+  definition      Json
+  plan            Json?
+  deliveries      Int        @default(0)
+  budgetCents     Int?
+  limitReason     String?
+  calls           BotTeamCall[]
+  pausedAt        DateTime?
+  needsDecision   Boolean    @default(false)
+  stoppedAt       DateTime?
+  createdAt       DateTime   @default(now())
+  steps           BotTeamStep[]
+  ticket          Ticket?
+
+  @@index([spaceId, userId, teamId, createdAt])
+  @@map("bot_team_executions")
+}
+
+/// A call is held before dispatch. A missing receipt never frees a previous reservation.
+model BotTeamCall {
+  id          String   @id @default(cuid())
+  executionId String
+  execution   BotTeamExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  runId       String
+  heldMicros  BigInt?
+  spentMicros BigInt?
+  estimated   Boolean @default(false)
+  tokens      Int?
+  createdAt   DateTime @default(now())
+  settledAt   DateTime?
+
+  @@index([executionId, runId])
+  @@map("bot_team_calls")
+}
+
+model BotTeamStep {
+  /// A run can belong to only one execution.
+  id              String   @id
+  run             Run      @relation(fields: [id], references: [id], onDelete: Cascade)
+  executionId     String
+  execution       BotTeamExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  parentRunId     String?
+  pausedAt        DateTime?
+  createdAt       DateTime @default(now())
+
+  @@index([executionId, createdAt])
+  @@map("bot_team_steps")
+}
+
 model Board {
   id           String   @id @default(cuid())
   spaceId      String   @unique
@@ -3544,6 +3718,8 @@ model Ticket {
   completedAt     DateTime?
   archivedAt      DateTime?
   comments        TicketComment[]
+  teamExecutionId String? @unique
+  teamExecution   BotTeamExecution? @relation(fields: [teamExecutionId], references: [id], onDelete: SetNull)
 
   @@unique([boardId, number])
   @@index([spaceId, status])

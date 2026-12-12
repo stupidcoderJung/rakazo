@@ -237,7 +237,15 @@ export function createJobReconciler(
           AND: [
             {
               OR: [
-                { status: "queued" },
+                {
+                  status: "queued",
+                  OR: [
+                    { teamStep: null },
+                    {
+                      teamStep: { pausedAt: null, execution: { pausedAt: null, stoppedAt: null } },
+                    },
+                  ],
+                },
                 {
                   status: { in: ["leased", "running"] },
                   leaseExpiresAt: { lte: now },
@@ -280,6 +288,7 @@ export function createJobReconciler(
             botId: true,
             userId: true,
             sourceMessageId: true,
+            teamStep: { select: { execution: true } },
             status: true,
             error: true,
             bot: { select: { name: true } },

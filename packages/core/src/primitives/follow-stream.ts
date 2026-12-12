@@ -24,6 +24,7 @@ export function followStream<T>(
   open: (signal: AbortSignal) => Promise<AsyncIterable<T>>,
   onFrame: (frame: T) => void,
   onRefused?: () => void,
+  onDisconnect?: () => void,
 ): () => void {
   let active = true;
   let controller: AbortController | undefined;
@@ -47,6 +48,7 @@ export function followStream<T>(
         controller.abort();
       }
       if (!active) return;
+      onDisconnect?.();
       if (failure !== undefined && !isRetryableError(failure)) {
         onRefused?.();
         return;

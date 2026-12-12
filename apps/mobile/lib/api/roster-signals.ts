@@ -1,7 +1,7 @@
 import type { SpaceChangeKind } from "@rakazo/contracts";
 import { CAPABILITY_READ_PATHS } from "@rakazo/contracts";
 import { abortableDelay, isRetryableError, reconnectDelayMs, retryDelayMs } from "@rakazo/core";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { computerUpdates } from "../computers/computer-updates";
 import { invalidateWatchChat } from "../notifications/watch-chat";
 import { useAppForeground } from "../platform/app-foreground";
@@ -13,6 +13,21 @@ import { subscribeSessionGeneration } from "./session";
 
 // One stream for the whole app, open while any screen holds it.
 const rosterListeners = new Set<() => void>();
+const connectionListeners = new Set<() => void>();
+let live: AbortSignal | undefined;
+function connectionChanged(signal?: AbortSignal) {
+  live = signal;
+  for (const listener of connectionListeners) listener();
+}
+function subscribeConnection(listener: () => void) {
+  connectionListeners.add(listener);
+  return () => {
+    connectionListeners.delete(listener);
+  };
+}
+export function useSpaceConnected() {
+  return useSyncExternalStore(subscribeConnection, () => !!live && !live.aborted);
+}
 function refreshCapabilities() {
   for (const path of CAPABILITY_READ_PATHS) void refreshRpcQueriesAfterInFlight(path);
 }
@@ -37,6 +52,10 @@ async function follow(signal: AbortSignal) {
     let failure: unknown;
     let opened = false;
     const connection = new AbortController();
+    const disconnected = () => {
+      if (live === connection.signal) connectionChanged();
+    };
+    connection.signal.addEventListener("abort", disconnected, { once: true });
     const abort = () => connection.abort();
     signal.addEventListener("abort", abort);
     const unfollowIdentity = followIdentity(abort);
@@ -44,6 +63,7 @@ async function follow(signal: AbortSignal) {
       await subscribeRosterSignals(
         () => {
           if (connection.signal.aborted) return;
+          if (!opened) connectionChanged(connection.signal);
           opened = true;
           void refreshOrganizationUnread();
           invalidateWatchChat("roster");
@@ -121,6 +141,9 @@ async function follow(signal: AbortSignal) {
       );
     } catch (error) {
       failure = error;
+    } finally {
+      disconnected();
+      connection.signal.removeEventListener("abort", disconnected);
     }
     const refused = failure !== undefined && !isRetryableError(failure);
     // The server wait still applies if the identity changed before the rejection resumed here.

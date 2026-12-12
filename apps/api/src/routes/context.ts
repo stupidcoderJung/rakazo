@@ -732,12 +732,19 @@ export function createRouterContext(deps: RouterDeps) {
     return user?.labs;
   };
 
-  const boardEnabled = authed.use(async ({ context, next }) => {
-    if (deps.env?.deploymentLabs?.includes("board")) return next();
-    if (!hasLab(await readUserLabs(context.actor, context.userLabs), "board"))
-      throw new ORPCError("NOT_FOUND");
-    return next();
-  });
+  const canUseWorkspace = async (
+    feature: "board" | "bot_teams",
+    actor: Actor,
+    userLabs: string[] | undefined,
+  ) =>
+    deps.env?.deploymentLabs?.includes(feature) ||
+    hasLab(await readUserLabs(actor, userLabs), feature);
+  const workspaceEnabled = (feature: "board" | "bot_teams") =>
+    authed.use(async ({ context, next }) => {
+      if (!(await canUseWorkspace(feature, context.actor, context.userLabs)))
+        throw new ORPCError("NOT_FOUND");
+      return next();
+    });
 
   const calendarEnabled = authed.use(async ({ context, next }) => {
     if (hasLab(deps.env?.deploymentLabs, "calendar")) return next();
@@ -800,7 +807,9 @@ export function createRouterContext(deps: RouterDeps) {
     agentSkills,
     authed,
     callsEnabled,
-    boardEnabled,
+    boardEnabled: workspaceEnabled("board"),
+    botTeamsEnabled: workspaceEnabled("bot_teams"),
+    canUseWorkspace,
     calendarEnabled,
     collectionsEnabled,
     mailEnabled,

@@ -236,13 +236,19 @@ export function SettingsOverlays({
           onLabToggle={async (feature, enabled, client) => {
             const previous = parseLabs(bootstrapMe?.labs);
             const optimistic = withLab(previous, feature, enabled);
-            const apply = (next: LabFeature[]) => {
+            const apply = (
+              next: LabFeature[],
+              hasOpenTeamRequests = bootstrapMe?.hasOpenTeamRequests,
+            ) => {
               setLabs(next);
-              setBootstrapMe((prev) => (prev ? { ...prev, labs: next } : prev));
+              setBootstrapMe((prev) =>
+                prev ? { ...prev, labs: next, hasOpenTeamRequests } : prev,
+              );
             };
             apply(optimistic);
             try {
-              apply((await client.preferences.update({ labToggle: { feature, enabled } })).labs);
+              const saved = await client.preferences.update({ labToggle: { feature, enabled } });
+              apply(saved.labs, saved.hasOpenTeamRequests);
             } catch (error) {
               apply(previous);
               throw error;

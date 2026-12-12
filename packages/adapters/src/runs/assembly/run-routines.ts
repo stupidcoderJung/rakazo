@@ -43,6 +43,7 @@ import {
 import { listAgentSkillRecords } from "../../tools/skill-tools.js";
 import type { ExecutorDeps } from "../executor/executor-deps.js";
 import { notifyRun } from "../lifecycle/run-notifications.js";
+import { scheduledTeam } from "../teams/team-schedule.js";
 import { wakeRun } from "../wakeups/wake-run.js";
 
 /** A routine run stopped by a transient model error gets one more try this much later. */
@@ -78,11 +79,13 @@ export async function scheduleRoutineRetry(
     trigger: string;
     routineId: string | null;
     retryOfRunId: string | null;
+    teamStep?: object | null;
   },
   error: unknown,
 ): Promise<boolean> {
   if (
     run.trigger !== "routine" ||
+    run.teamStep ||
     !run.routineId ||
     run.retryOfRunId ||
     !(error instanceof TransientModelError)
@@ -281,13 +284,49 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
     // the already-loaded list.
     const current = await tx.routine.findUnique({
       where: { id: routine.id },
-      select: { prompt: true, modelProvider: true, modelId: true, thinkingLevel: true },
+      select: {
+        prompt: true,
+        modelProvider: true,
+        modelId: true,
+        thinkingLevel: true,
+        teamSchedule: true,
+        id: true,
+        spaceId: true,
+        botId: true,
+        userId: true,
+        threadId: true,
+        computerPromptHash: true,
+        memberUserId: true,
+        crons: true,
+        watch: true,
+      },
     });
     if (!current) return null;
     const routinePrompt =
       expandSkillReferencesInPrompt(current.prompt, skillRecords) +
       (watchTick?.run ? watchTick.note : "");
-    if (timerNonce) {
+    const linked = current.teamSchedule != null;
+    if (
+      linked &&
+      (current.botId !== bot.id ||
+        current.userId !== routine.userId ||
+        current.spaceId !== routine.spaceId ||
+        current.threadId !== routine.threadId)
+    )
+      return "skipped" as const;
+    const team = linked
+      ? await scheduledTeam(tx, current, routinePrompt, deps.deploymentLabs?.includes("bot_teams"))
+      : null;
+    if (linked && !team) return "skipped" as const;
+    const nonce = team ? routineTimerNonce(routine.id, scheduledAt.toISOString()) : timerNonce;
+    if (team && nonce) {
+      const fired = await tx.run.findUnique({
+        where: { spaceId_clientNonce: { spaceId: routine.spaceId, clientNonce: nonce } },
+        select: { id: true },
+      });
+      if (fired) return "skipped" as const;
+    }
+    if (timerNonce && !team) {
       const pending = await findPendingRoutineTick(tx, {
         routineId: routine.id,
         spaceId: routine.spaceId,
@@ -342,15 +381,20 @@ export async function wakeRoutine(deps: ExecutorDeps, routineId: string, schedul
         status: "queued",
         trigger: "routine",
         routineId: routine.id,
-        clientNonce: timerNonce,
+        clientNonce: nonce,
         ...routineRunModelPin(current),
       },
     });
+    if (team)
+      await tx.botTeamExecution.create({
+        data: { ...team, steps: { create: { id: run.id } } },
+        select: { id: true },
+      });
     return { ...run, coalesced: false };
   };
   const claimed = await deps.prisma.$transaction(
     claim,
-    timerNonce ? THREAD_LOCK_TRANSACTION_OPTIONS : undefined,
+    timerNonce || routine.teamSchedule ? THREAD_LOCK_TRANSACTION_OPTIONS : undefined,
   );
   if (!claimed) return;
   if (claimed === "skipped") {
@@ -426,7 +470,11 @@ export async function notifyRoutineRetryAttemptsExhausted(deps: ExecutorDeps, ru
 }
 
 export async function retryRoutineRun(deps: ExecutorDeps, runId: string) {
-  const failed = await deps.prisma.run.findUnique({ where: { id: runId } });
+  const failed = await deps.prisma.run.findUnique({
+    where: { id: runId },
+    include: { teamStep: { select: { id: true } } },
+  });
+  if (failed?.teamStep) return;
   if (
     !failed?.routineId ||
     failed.trigger !== "routine" ||
