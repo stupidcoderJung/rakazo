@@ -1,4 +1,12 @@
-import { readWiki, searchWiki, wikiMember, writeWiki } from "@rakazo/adapters";
+import {
+  changeWorkspaceAccount,
+  readWiki,
+  searchWiki,
+  wikiMember,
+  workspaceAccounts,
+  workspaceHistory,
+  writeWiki,
+} from "@rakazo/adapters";
 import type {
   Actor,
   ArchiveBotTeamInput,
@@ -114,6 +122,19 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
   }
   return {
     botTeams: {
+      accounts: api.accounts.handler(({ context }) => workspaceAccounts(db, context.actor)),
+      accountHistory: api.accountHistory.handler(({ context, input }) =>
+        workspaceHistory(db, context.actor, input),
+      ),
+      changeAccount: api.changeAccount.handler(({ context, input, signal }) =>
+        changeWorkspaceAccount(
+          db,
+          deps.secrets,
+          context.actor,
+          input,
+          signal ?? new AbortController().signal,
+        ),
+      ),
       wikiSearch: api.wikiSearch.handler(({ context, input }) =>
         searchWiki(db, context.actor, input),
       ),

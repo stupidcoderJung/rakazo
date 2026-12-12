@@ -1,6 +1,7 @@
 import { i18n } from "@lingui/core";
 import { ph, t } from "@lingui/core/macro";
 import type {
+  ListedBot,
   RoutineRun,
   RunActivityRow,
   TeamExecution,
@@ -13,6 +14,8 @@ import type {
   TeamUsage,
   Ticket,
   WikiWrite,
+  WorkspaceAccount,
+  WorkspaceEvent,
 } from "@rakazo/contracts";
 import { TEAM_ASSIGNMENT_LIMIT, TEAM_CALL_LIMIT, TEAM_PROCESSING_MS } from "@rakazo/contracts";
 import { formatCron, formatShortHistoryDate, routineRunLateness, templateRole } from "@rakazo/core";
@@ -395,4 +398,42 @@ export function wikiLinkOptions(items: { id: string; team: string; at: string }[
       label: [item.team, new Date(item.at).toLocaleString()].join(" · "),
     })),
   ];
+}
+
+export function workspaceBotOptions(bots: ListedBot[], accounts: WorkspaceAccount[]) {
+  const available = bots.map((b) => ({ value: b.id, label: b.name, active: true }));
+  const ids = new Set(
+    [...accounts.map((a) => a.botId)].filter((id) => !bots.some((b) => b.id === id)),
+  );
+  return [
+    ...available,
+    ...Array.from(ids, (value, i) => {
+      const number = i + 1;
+      return { value, label: t`Unavailable bot ${number}`, active: false };
+    }),
+  ];
+}
+export function accessChoices() {
+  return [
+    { value: "read", label: t`Read only` },
+    { value: "edit", label: t`Read and edit` },
+  ] as const;
+}
+export function workspaceEventLabel(entry: WorkspaceEvent) {
+  const actions: Record<string, string> = {
+    connect: t`Connected`,
+    rotate: t`Token replaced`,
+    disconnect: t`Disconnected`,
+    search: t`Searched wiki`,
+    read: t`Read page`,
+    create: t`Created page`,
+    edit: t`Edited page`,
+    comment: t`Commented`,
+    restore: t`Restored page`,
+  };
+  const access = accessChoices().find((o) => o.value === entry.target);
+  return {
+    title: [actions[entry.action], access?.label].filter(Boolean).join(" · "),
+    detail: [`v${entry.version}`, new Date(entry.at).toLocaleString()].join(" · "),
+  };
 }

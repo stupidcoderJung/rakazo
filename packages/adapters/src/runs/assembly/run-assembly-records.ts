@@ -449,6 +449,7 @@ export async function loadRunRecords(
     agentSkills,
     nonOwnerChatRun,
     replaysToolHistory,
+    workspaceEnabled: hasLab(effectiveLabs, "bot_teams"),
     ticketBoardEnabled,
     calendarEnabled,
     collectionsEnabled,

@@ -76,6 +76,7 @@ export const READ_ONLY_AGENT_TOOLS = new Set([
   "schedule_list",
   "schedule_events",
   "scratchpad_list",
+  "wiki_read",
   "board_tickets",
   "ticket_get",
   "collections",
@@ -189,6 +190,7 @@ export const PRIVATE_CHAT_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
   "post_to_group",
   "handoff_to_bot",
   "spawn_bot",
+  "wiki_write",
   "ticket_create",
   "ticket_update",
   "ticket_comment",
@@ -196,6 +198,7 @@ export const PRIVATE_CHAT_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 export function selectBuiltinToolsForRun(options: {
+  workspaceTools?: ReadonlySet<string>;
   ticketBoardEnabled?: boolean;
   calendarEnabled?: boolean;
   collectionsEnabled?: boolean;
@@ -342,6 +345,8 @@ export function selectBuiltinToolsForRun(options: {
       (options.hasGroups === true || tool.name !== "post_to_group") &&
       (!options.privateChat || !PRIVATE_CHAT_HIDDEN_TOOLS.has(tool.name)) &&
       (options.privateChat || tool.name !== "suggest_team_learning") &&
+      (!["wiki_read", "wiki_write"].includes(tool.name) ||
+        !!options.workspaceTools?.has(tool.name)) &&
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
       (options.calendarEnabled || tool.name !== "workspace_calendar") &&

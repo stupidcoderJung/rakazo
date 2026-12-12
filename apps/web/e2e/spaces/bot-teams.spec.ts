@@ -27,6 +27,14 @@ test("turns on bot teams independently and saves a lead and teammate", async ({
   await expect(board).toBeEnabled();
   await settings.getByRole("button", { name: "Close user settings" }).click();
   await page.getByTestId("app-rail").getByRole("link", { name: "Bot teams" }).click();
+  await page.getByRole("button", { name: "Bot access" }).click();
+  const account = page.getByRole("dialog");
+  await account.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(account.getByRole("button", { name: "Replace token" })).toBeVisible();
+  await account.getByText("History", { exact: true }).click();
+  await expect(account.getByText(/Connected · Read only/)).toBeVisible();
+  await captureScreenshot(page, testInfo, "bot-team-access");
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Wiki", exact: true }).click();
   const wiki = page.getByRole("dialog");
   await wiki.getByRole("button", { name: "New page" }).click();

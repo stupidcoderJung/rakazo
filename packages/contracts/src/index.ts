@@ -41,6 +41,7 @@ export * from "./bots/bot-template.js";
 export * from "./bots/builtin-tools.js";
 export * from "./bots/external-credentials.js";
 export * from "./bots/scratchpad.js";
+export * from "./bots/team-accounts.js";
 export * from "./bots/team-plan.js";
 export * from "./bots/wiki.js";
 export * from "./clients/app-icons.js";

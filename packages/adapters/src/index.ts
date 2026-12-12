@@ -293,6 +293,11 @@ export { notifyMemberMessage, notifyMemorySuggestion } from "./runs/lifecycle/ru
 export { loadRunOrigin } from "./runs/lifecycle/run-origin.js";
 export * from "./runs/lifecycle/work-activity.js";
 export {
+  changeWorkspaceAccount,
+  workspaceAccounts,
+  workspaceHistory,
+} from "./runs/teams/team-accounts.js";
+export {
   completedResults as completedTeamResults,
   releaseTeamTasks,
 } from "./runs/teams/team-plan.js";

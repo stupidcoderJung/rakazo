@@ -6,6 +6,7 @@ import { ATTACHMENT_COUNT_CEILING } from "../threads/attachments.js";
 import { BotMessageIntent } from "../threads/message-blocks.js";
 import { THREAD_MESSAGE_TEXT_MAX_LENGTH } from "../threads/thread.js";
 import { threadSendOutput } from "../threads/thread-send.js";
+import { workspaceRpc } from "./team-accounts.js";
 import {
   TeamBudget,
   TeamDecisionSchema,
@@ -233,6 +234,7 @@ export const UseTemplate = z.object({
 });
 export type UseTemplate = z.infer<typeof UseTemplate>;
 export const botTeamsRpc = {
+  ...workspaceRpc,
   ...wikiRpc,
   templates: oc.output(z.array(TemplateRecord)),
   saveTemplate: oc.input(SaveTemplate).output(TemplateRecord),

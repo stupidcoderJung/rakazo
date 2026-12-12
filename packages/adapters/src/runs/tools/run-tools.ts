@@ -78,6 +78,7 @@ import {
   userComputerObserve,
   userComputerShell,
 } from "./run-tools-user-computer.js";
+import { workspaceTools } from "./run-tools-workspace.js";
 
 /** The owner's own computer: its shell, screen and computer list. */
 const ownComputerResult = (tool: string) =>
@@ -104,6 +105,7 @@ const TOOL_HANDLERS = new Map<string, ToolHandler>([
     },
   ],
   ...Object.entries(integrationTools),
+  ...Object.entries(workspaceTools),
   ...Object.entries(taskTools),
   ...Object.entries(collectionTools),
   ...Object.entries(messagingTools),
@@ -303,6 +305,8 @@ async function dispatchTool(
     !(await teamToolAllowed(ctx.deps.prisma, ctx.run, name, ctx.workerId, ctx.fence))
   )
     return refuse(refusal("team_access_changed", "This team tool is no longer available."));
+  if (Object.hasOwn(workspaceTools, name) && !ctx.tools.builtins.some((t) => t.name === name))
+    return refuse(refusal("tool_not_offered", "This account is unavailable."));
   if (ctx.tools.disabled.has(name)) {
     return refuse(refusal("tool_disabled", "This tool is disabled for this bot."));
   }

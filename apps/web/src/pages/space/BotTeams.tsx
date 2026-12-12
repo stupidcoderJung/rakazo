@@ -50,6 +50,7 @@ import { spaceChanged } from "../../lib/query/space-changes";
 import { errorText } from "../../lib/query/user-error";
 import { useEventListener } from "../../lib/use-event-listener";
 import { useAppRail } from "../shell/app-rail";
+import { TeamAccounts } from "./TeamAccounts";
 import { TeamTemplateDialog } from "./TeamTemplate";
 import { TeamWiki } from "./TeamWiki";
 import { TeamExecutionView, TeamWorkspace } from "./TeamWorkspace";
@@ -71,7 +72,7 @@ function TeamList() {
   const [params, setParams] = useSearchParams();
   const selected = teams.data?.find((team) => team.id === params.get("team"));
   const [editing, setEditing] = useState<BotTeam | "new" | null>(null);
-  const [wiki, setWiki] = useState(false);
+  const [wiki, setWiki] = useState<string>();
   const [offline, setOffline] = useState(true);
   const [online, setOnline] = useState(() => navigator.onLine);
   useEventListener(window, "online", () => setOnline(true));
@@ -136,7 +137,9 @@ function TeamList() {
   );
   return (
     <div className="flex h-full min-w-0 flex-col overflow-hidden bg-background text-foreground">
-      {wiki ? <TeamWiki offline={offline} close={() => setWiki(false)} /> : null}
+      {wiki !== undefined ? (
+        <TeamWiki offline={offline} pageId={wiki} close={() => setWiki(undefined)} />
+      ) : null}
       <header className="app-drag flex items-center gap-2 border-b px-3 py-3 sm:px-4">
         {desktopBridge() ? <WindowChrome className={rail ? "md:hidden" : undefined} /> : null}
         <Link
@@ -153,9 +156,12 @@ function TeamList() {
         <SectionHeading as="h2" variant="title" className="min-w-0 flex-1 truncate">
           {selected?.definition.name ?? t`Bot teams`}
         </SectionHeading>
-        <div className="app-no-drag flex items-center gap-2">
+        <div className="app-no-drag flex flex-wrap justify-end items-center gap-2">
           {!selected && !archived ? (
-            <Button variant="ghost" onClick={() => setWiki(true)}>{t`Wiki`}</Button>
+            <TeamAccounts bots={activeBots} offline={offline} openPage={setWiki} />
+          ) : null}
+          {!selected && !archived ? (
+            <Button variant="ghost" onClick={() => setWiki("")}>{t`Wiki`}</Button>
           ) : null}
           {selected ? (
             <Button variant="outline" onClick={() => setEditing(selected)}>

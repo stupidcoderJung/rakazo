@@ -153,6 +153,15 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
             spaceId: who.spaceId,
           })),
         });
+        await expect(
+          client(other).changeAccount({
+            botId: writer.id,
+            service: "wiki",
+            access: "read",
+            version: 0,
+          }),
+        ).rejects.toMatchObject({ code: "FORBIDDEN" });
+        expect(await api.accounts()).toEqual({ canManage: false, accounts: [] });
         const first = {
           action: "create" as const,
           title: "Library hours",

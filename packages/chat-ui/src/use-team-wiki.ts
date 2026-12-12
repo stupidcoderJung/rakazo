@@ -3,11 +3,11 @@ import { WikiWrite as writeSchema } from "@rakazo/contracts";
 import { newClientId } from "@rakazo/core";
 import { useState } from "react";
 
-export function useTeamWiki() {
+export function useTeamWiki(pageId = "") {
   const [search, setSearch] = useState("");
   const [query, apply] = useState("");
   const [cursor, setCursor] = useState<string>();
-  const [read, open] = useState<WikiRead>({ pageId: "" });
+  const [read, open] = useState<WikiRead>({ pageId });
   const [draft, edit] = useState<WikiWrite>();
   const [reviewing, showLatest] = useState(false);
   const [linking, link] = useState(false);

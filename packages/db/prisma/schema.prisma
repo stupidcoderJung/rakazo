@@ -970,6 +970,8 @@ model Member {
 }
 
 model Space {
+  workspaceAccounts BotWorkspaceAccount[]
+  workspaceEvents BotWorkspaceEvent[]
   wikiEntries WikiEntry[]
   teamTemplates BotTeamTemplate[]
   botTeams BotTeam[]
@@ -1349,6 +1351,7 @@ model SpaceVoicePreference {
 }
 
 model Bot {
+  workspaceAccounts BotWorkspaceAccount[]
   organizationLoginGrants OrganizationLoginGrant[]
   meetingSessions MeetingSession[]
   screenGeneration Int @default(0)
@@ -3537,6 +3540,42 @@ model WikiEntry {
   @@index([spaceId,current,id])
   @@index([spaceId,pageId,id])
   @@map("wiki_entries")
+}
+
+/// A disconnected account retains its revision to fence requests in flight.
+model BotWorkspaceAccount {
+  id          String @id @default(cuid())
+  spaceId     String
+  space       Space  @relation(fields:[spaceId],references:[id],onDelete:Cascade)
+  botId       String
+  bot         Bot    @relation(fields:[botId],references:[id],onDelete:Cascade)
+  service     String
+  version     Int
+  access      String?
+  ciphertext  String?
+  tokenHash   String? @unique
+  subjectHash String? @unique
+  updatedAt   DateTime @updatedAt
+  @@unique([spaceId,botId,service])
+  @@map("bot_workspace_accounts")
+}
+
+model BotWorkspaceEvent {
+  id          String @id @default(cuid())
+  spaceId     String
+  space       Space  @relation(fields:[spaceId],references:[id],onDelete:Cascade)
+  botId       String
+  userId      String
+  service     String
+  version     Int
+  action      String
+  target      String?
+  runId       String?
+  executionId String?
+  outcome     String
+  createdAt   DateTime @default(now())
+  @@index([spaceId,botId,service,id])
+  @@map("bot_workspace_events")
 }
 
 model BotTeamTemplate {

@@ -10,6 +10,7 @@ const SPACE_CHANGE_PROCEDURES: Record<string, readonly SpaceChangeKind[]> = {
   "botTeams.saveTemplate": ["botTeams"],
   "botTeams.fromTemplate": ["botTeams"],
   "botTeams.wikiWrite": ["botTeams"],
+  "botTeams.changeAccount": ["botTeams"],
   "botTeams.create": ["botTeams"],
   "botTeams.update": ["botTeams"],
   "botTeams.archive": ["botTeams"],

@@ -791,6 +791,109 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       });
       expect(paid.steps).toHaveLength(1);
       expect(paid.steps[0].id).toBe(capped.runId);
+      const editor = lead!.botId;
+      const reader = writer!.botId;
+      const setAccess = (botId: string, version: number, access: string | null, status = 200) =>
+        call("botTeams/changeAccount", { service: "wiki", botId, version, access }, status);
+      const audit = (botId: string) => call("botTeams/accountHistory", { botId, service: "wiki" });
+      await setAccess(editor, 0, "edit");
+      await setAccess(reader, 0, "read");
+      const account = (botId: string) =>
+        db.botWorkspaceAccount.findFirstOrThrow({ where: { botId, service: "wiki" } });
+      const original = await account(editor);
+      const readonly = await account(reader);
+      expect(original.tokenHash).toBeTruthy();
+      expect(original.tokenHash === readonly.tokenHash).toBe(false);
+      expect(original.ciphertext === readonly.ciphertext).toBe(false);
+      const readTeam = await call("botTeams/create", {
+        clientNonce: randomUUID(),
+        definition: { ...definition, members: [writer, lead], name: "Readers" },
+      });
+      const allowedByRun = new Map<string, string[]>();
+      const invoke = async (
+        team: { id: string; version: number },
+        name: string,
+        args: Record<string, unknown>,
+      ) => {
+        runtime.run = async function* (input, context) {
+          allowedByRun.set(
+            input.runId,
+            input.tools.map((t) => t.name),
+          );
+          yield* scripted(
+            {
+              ...input,
+              script: [{ assistant: "Reference", toolCalls: [{ name, args }], complete: true }],
+            },
+            context,
+          );
+        };
+        const response = await call("botTeams/start", {
+          id: team.id,
+          version: team.version,
+          clientNonce: randomUUID(),
+          text: "Check reference",
+        });
+        const view = await inspect(response.executionId);
+        return { view, names: allowedByRun.get(response.runId), runId: response.runId };
+      };
+      const pageData = { action: "create", title: "Opening hours", text: "Friday" };
+      const assignedTeam = { id, version: 2 };
+      const written = await invoke(assignedTeam, "wiki_write", pageData);
+      expect(written.names).toContain("wiki_write");
+      const pages = await call("botTeams/wikiSearch", { query: "Opening" });
+      expect(
+        pages.pages,
+        JSON.stringify(written.view.steps.map((s: { status: string }) => s.status)),
+      ).toMatchObject([{ title: "Opening hours", bot: true }]);
+      const pageId = pages.pages[0].pageId;
+      const searched = await invoke(readTeam, "wiki_read", { query: "Friday" });
+      expect(searched.names).toContain("wiki_read");
+      expect(searched.names).not.toContain("wiki_write");
+      await invoke(readTeam, "wiki_read", { pageId });
+      expect((await audit(reader)).entries).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ version: 1, action: "search" }),
+          expect.objectContaining({ action: "read", target: pageId }),
+        ]),
+      );
+      await invoke(readTeam, "wiki_write", { action: "comment", pageId, text: "not allowed" });
+      await invoke(assignedTeam, "wiki_write", {
+        action: "comment",
+        pageId,
+        text: "not allowed",
+        botId: reader,
+      });
+      expect((await call("botTeams/wikiRead", { pageId })).entries).toHaveLength(1);
+      await setAccess(editor, 1, "edit");
+      await setAccess(editor, 1, null, 409);
+      expect((await account(editor)).tokenHash === original.tokenHash).toBe(false);
+      await invoke(assignedTeam, "wiki_write", { action: "comment", pageId, text: "Ready" });
+      expect((await audit(editor)).entries).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ action: "create", version: 1 }),
+          expect.objectContaining({ action: "comment", version: 2 }),
+        ]),
+      );
+      await setAccess(editor, 2, null);
+      expect(await account(editor)).toMatchObject({
+        ciphertext: null,
+        tokenHash: null,
+        version: 3,
+        access: null,
+      });
+      expect((await invoke(assignedTeam, "wiki_write", pageData)).names).not.toContain(
+        "wiki_write",
+      );
+      const retained = await invoke(readTeam, "wiki_read", { pageId });
+      expect((await audit(reader)).entries[0].stepId).toBe(retained.runId);
+      const visible = JSON.stringify([
+        await call("botTeams/accounts"),
+        await audit(editor),
+        written.view,
+      ]);
+      for (const secret of [original.ciphertext, original.tokenHash, readonly.ciphertext])
+        expect(visible.includes(secret!)).toBe(false);
     } finally {
       await handles.stop();
       await rm(dataDir, { recursive: true, force: true });

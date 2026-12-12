@@ -21,9 +21,17 @@ import { Notice } from "../../components/Notice";
 import { useSave, useSpaceQueries } from "../../lib/query/query";
 import { errorText } from "../../lib/query/user-error";
 
-export function TeamWiki({ offline, close }: { offline: boolean; close: () => void }) {
+export function TeamWiki({
+  offline,
+  close,
+  pageId,
+}: {
+  offline: boolean;
+  close: () => void;
+  pageId: string;
+}) {
   const { t } = useLingui();
-  const w = useTeamWiki();
+  const w = useTeamWiki(pageId);
   const { draft, read } = w;
   const api = useSpaceQueries().botTeams;
   const list = useQuery(

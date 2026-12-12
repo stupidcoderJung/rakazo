@@ -14,6 +14,8 @@ type Procedure = {
 const READS: Record<ReadChangeKind, readonly Procedure[]> = {
   browserRouting: [["bots", "browserEgress"]],
   botTeams: [
+    ["botTeams", "accounts"],
+    ["botTeams", "accountHistory"],
     ["botTeams", "wikiSearch"],
     ["botTeams", "wikiRead"],
     ["botTeams", "templates"],
@@ -58,6 +60,7 @@ const READS: Record<ReadChangeKind, readonly Procedure[]> = {
     ["voice", "models"],
   ],
   runs: [
+    ["botTeams", "accountHistory"],
     ["botTeams", "wikiRequests"],
     ["botTeams", "lead"],
     ["botTeams", "list"],

@@ -16,6 +16,7 @@ import {
 import { useIsFocused, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { Alert } from "react-native";
+import { TeamAccounts } from "../../components/bots/team-accounts";
 import { TeamRequests } from "../../components/bots/team-requests";
 import { TemplateSheet } from "../../components/bots/team-template";
 import { WikiSheet } from "../../components/bots/team-wiki";
@@ -48,7 +49,7 @@ function TeamList() {
   const active = useIsFocused();
   const teams = useScreenQuery(rpcQuery("botTeams/list"));
   const roster = useScreenQuery(rpcQuery("bots/list"));
-  const [wiki, setWiki] = useState(false);
+  const [wiki, setWiki] = useState<string>();
   const [editing, setEditing] = useState<BotTeam | "new" | null>(null);
   const { teamId } = useLocalSearchParams<{ teamId?: string }>();
   const [view, setView] = useState<string | undefined>(teamId);
@@ -73,8 +74,9 @@ function TeamList() {
     <SettingsScreen>
       <SettingsGroup>
         {!archived ? (
-          <SettingsRow title={t`Wiki`} chevron="right" onPress={() => setWiki(true)} />
+          <SettingsRow title={t`Wiki`} chevron="right" onPress={() => setWiki("")} />
         ) : null}
+        {!archived ? <TeamAccounts bots={bots} openPage={setWiki} /> : null}
         {!archived && bots.length >= 2 ? (
           <SettingsRow title={t`New team`} prominent onPress={() => setEditing("new")} />
         ) : null}
@@ -123,7 +125,7 @@ function TeamList() {
           }
         />
       )}
-      {wiki ? <WikiSheet close={() => setWiki(false)} /> : null}
+      {wiki !== undefined ? <WikiSheet pageId={wiki} close={() => setWiki(undefined)} /> : null}
       {viewed ? (
         <TeamRequests
           key={viewed.id}

@@ -511,6 +511,26 @@ describePostgres("row-level security (PostgreSQL)", () => {
           },
         }),
       );
+      keep(
+        "botWorkspaceAccount",
+        await o.botWorkspaceAccount.create({
+          data: { spaceId: t.spaceId, botId: t.botId, service: "wiki", version: 1 },
+        }),
+      );
+      keep(
+        "botWorkspaceEvent",
+        await o.botWorkspaceEvent.create({
+          data: {
+            spaceId: t.spaceId,
+            botId: t.botId,
+            service: "wiki",
+            version: 1,
+            userId: t.userId,
+            action: "disconnect",
+            outcome: "done",
+          },
+        }),
+      );
       const execution = keep(
         "botTeamExecution",
         await o.botTeamExecution.create({

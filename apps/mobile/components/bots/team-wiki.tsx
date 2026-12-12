@@ -14,9 +14,9 @@ import { SettingsGroup, SettingsInputRow, SettingsRow } from "../settings/settin
 import { LoadingIndicator } from "../ui/loading-indicator";
 import { MenuPicker } from "../ui/menu-picker";
 
-export function WikiSheet({ close }: { close: () => void }) {
+export function WikiSheet({ close, pageId }: { close: () => void; pageId: string }) {
   const { t } = useLingui();
-  const w = useTeamWiki();
+  const w = useTeamWiki(pageId);
   const { draft, read } = w;
   const connected = useSpaceConnected();
   const list = useScreenQuery(rpcQuery("botTeams/wikiSearch", w.searchInput), {

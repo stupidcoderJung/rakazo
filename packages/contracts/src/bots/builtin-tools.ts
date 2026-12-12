@@ -96,6 +96,8 @@ export const BUILTIN_TOOL_NAMES = [
   "scratchpad_update",
   "scratchpad_complete",
   "scratchpad_remove",
+  "wiki_read",
+  "wiki_write",
   "board_tickets",
   "ticket_get",
   "ticket_create",

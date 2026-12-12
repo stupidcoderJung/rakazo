@@ -97,6 +97,7 @@ import {
   USER_COMPUTER_SHELL_TOOL,
   userComputerOwner,
 } from "../tools/run-tools-user-computer.js";
+import { workspaceToolNames } from "../tools/run-tools-workspace.js";
 import {
   modelCreditBillingEnabled,
   resolvedModelRunFields,
@@ -826,6 +827,13 @@ export async function selectRunTools(
       });
   const builtins = [
     ...selectBuiltinToolsForRun({
+      workspaceTools:
+        !ownerComputerRoutine &&
+        !conversationThread.groupId &&
+        (run.teamStep ||
+          (parts.records.workspaceEnabled && run.trigger === "user" && run.userId === bot.userId))
+          ? await workspaceToolNames(deps.prisma, run)
+          : undefined,
       ticketBoardEnabled,
       calendarEnabled,
       collectionsEnabled,
