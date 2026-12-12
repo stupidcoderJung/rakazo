@@ -8,6 +8,7 @@ import {
   createDb,
   createPendingSteeringRun,
   provisionMessagingIdentity,
+  readTeamPlan,
   runAsSystem,
   SpaceDeletionInProgressError,
   sendUserMessage,
@@ -18,6 +19,7 @@ import { McpOAuthBroker } from "../../mcp/mcp-oauth.js";
 import { deleteSpentRoutine } from "../../routines/routine-end.js";
 import { routineGroupThreadId } from "../../routines/routine-thread.js";
 import { createRunExecutor } from "../executor/executor.js";
+import { scheduledTeam } from "../teams/team-schedule.js";
 import { createJobReconciler } from "../wakeups/job-reconciler.js";
 
 const url = process.env.DATABASE_URL;
@@ -135,102 +137,231 @@ describePostgres("routine tick prompt and model consistency (PostgreSQL)", () =>
     expect(run).toMatchObject({ modelProvider: "prov-b", modelId: "model-B", modelPinned: true });
   });
 
-  it("commits an MCP event cursor with its routine run and ignores replayed events", async () => {
-    const { spaceId, userId } = identity;
-    const server = await system.mcpServer.create({
+  async function scheduledFixture() {
+    const { spaceId, userId, botId } = identity;
+    const writer = await system.bot.create({
+      data: { spaceId, userId, name: "Reporter", color: "blue" },
+    });
+    const team = await system.botTeam.create({
+      data: {
+        spaceId,
+        createdByUserId: userId,
+        clientNonce: randomUUID(),
+        definition: {
+          name: "News",
+          members: [
+            { botId, role: "Lead" },
+            { botId: writer.id, role: "Writer" },
+          ],
+          peerLinks: [],
+        },
+      },
+    });
+    await system.botTeamFlow.create({
       data: {
         spaceId,
         userId,
-        name: "Build events",
-        slug: "build-events",
-        endpoint: "https://events.example.test/mcp",
-        transport: "streamable_http",
-        allBots: true,
+        teamId: team.id,
+        version: 1,
+        revision: 1,
+        plan: {
+          tasks: [
+            {
+              key: "draft",
+              botId: writer.id,
+              purpose: "Write",
+              deliverable: "Report",
+              useGoal: true,
+            },
+          ],
+        },
       },
     });
-    const name = "build.completed";
-    const watch = { kind: "mcp", mcpEvent: { serverId: server.id, name, arguments: {} } };
+    return {
+      ownerId: userId,
+      teamId: team.id,
+      teamVersion: 1,
+      workflowVersion: 1,
+      parallel: false,
+    };
+  }
+  it("claims the team schedule once, skips overlaps by default, and fails closed on lost access", async () => {
+    const link = await scheduledFixture();
     const routine = await system.routine.create({
       data: {
         ...identity,
-        name: "Build report",
-        prompt: "Summarize the build",
-        crons: [],
+        name: "Report",
+        prompt: "News",
+        crons: ["* * * * *"],
         active: true,
-        watch,
+        teamSchedule: link,
       },
     });
-    const cursors: unknown[] = [];
-    const mcpEvents = new McpEventClient(
-      system,
-      {} as never,
-      new McpOAuthBroker(system, {} as never),
-      {
-        resolveHostname: async () => [{ address: "203.0.113.10", family: 4 }],
-        fetch: async (_url, init) => {
-          const { method, params } = JSON.parse(Buffer.from(init?.body as ArrayBuffer).toString());
-          const response = (result: unknown) => Response.json({ jsonrpc: "2.0", id: 1, result });
-          if (method === "server/discover") {
-            return response({
-              capabilities: { extensions: { "io.modelcontextprotocol/events": {} } },
-            });
-          }
-          if (method === "events/list") {
-            return response({
-              resultType: "complete",
-              events: [{ name, inputSchema: { type: "object" }, delivery: ["poll"] }],
-            });
-          }
-          expect(method).toBe("events/poll");
-          cursors.push(params.cursor);
-          return response({
-            resultType: "complete",
-            cursor: `cursor-${cursors.length}`,
-            hasMore: false,
-            events:
-              params.cursor === null
-                ? []
-                : [
-                    {
-                      eventId: "same-event",
-                      name,
-                      timestamp: "2026-11-29T09:00:00Z",
-                      data: { result: "passed" },
-                    },
-                  ],
-          });
-        },
-      },
-    );
     const executor = createRunExecutor({
       prisma: system,
-      mcpEvents,
-      jobs: { enqueue: async () => undefined, cancel: async () => undefined },
+      deploymentLabs: ["bot_teams"],
+      jobs: { enqueue: async () => undefined },
       events: {
         append: (input: Parameters<typeof appendEvent>[1]) => appendEvent(system, input),
         notify: async () => undefined,
       },
     } as unknown as Parameters<typeof createRunExecutor>[0]);
-    const tick = async (index: number) => {
-      const due = new Date(Date.now() - (5 - index) * 60_000);
+    const tick = async (i: number) => {
+      const due = new Date(Date.now() - (20 - i) * 60000);
       await system.routine.update({ where: { id: routine.id }, data: { nextRunAt: due } });
-      await executor.wakeRoutine(routine.id, due.toISOString());
+      await Promise.all([1, 2].map(() => executor.wakeRoutine(routine.id, due.toISOString())));
+      return system.run.count({ where: { routineId: routine.id } });
     };
-    await tick(1);
-    expect(await system.run.count({ where: { routineId: routine.id } })).toBe(0);
-    await tick(2);
-    await tick(3);
-    const runs = await system.run.findMany({
+    expect(await tick(1)).toBe(1);
+    expect(await tick(2)).toBe(1);
+    await system.routine.update({
+      where: { id: routine.id },
+      data: { teamSchedule: { ...link, parallel: true } },
+    });
+    expect(await tick(3)).toBe(2);
+    const executions = await system.botTeamExecution.findMany({ where: { teamId: link.teamId } });
+    expect(executions).toHaveLength(2);
+    for (const row of executions)
+      expect(readTeamPlan(row)).toMatchObject({ workflowVersion: 1, goalInput: "News" });
+    await system.botTeam.update({ where: { id: link.teamId }, data: { archivedAt: new Date() } });
+    expect(await tick(4)).toBe(2);
+    await system.botTeam.update({ where: { id: link.teamId }, data: { archivedAt: null } });
+    await system.routine.update({
+      where: { id: routine.id },
+      data: { teamSchedule: { ...link, parallel: true, ownerId: "removed" } },
+    });
+    expect(await tick(5)).toBe(2);
+    await system.routine.update({
+      where: { id: routine.id },
+      data: { teamSchedule: { ...link, parallel: true } },
+    });
+    await system
+      .$transaction(async (tx) => {
+        await tx.spaceMember.deleteMany({
+          where: { spaceId: identity.spaceId, userId: identity.userId },
+        });
+
+        expect(
+          await scheduledTeam(
+            tx,
+            { ...routine, teamSchedule: { ...link, parallel: true } },
+            "News",
+            true,
+          ),
+        ).toBeNull();
+        throw new Error("rollback fixture");
+      })
+      .catch((e) => expect(e.message).toEqual("rollback fixture"));
+    await system.run.updateMany({
       where: { routineId: routine.id },
-      include: { task: true },
+      data: { status: "cancelled" },
     });
-    expect(runs).toHaveLength(1);
-    expect(runs[0]?.task.prompt).toContain("passed");
-    expect(cursors).toEqual([null, "cursor-1", "cursor-2"]);
-    expect(await system.routine.findUniqueOrThrow({ where: { id: routine.id } })).toMatchObject({
-      watchState: { outcome: "unchanged", mcp: { cursor: "cursor-3" } },
-    });
+    await system.routine.delete({ where: { id: routine.id } });
   });
+  it.each([true, false])(
+    "commits the event cursor with its run and ignores replayed events (team %s)",
+    async (linked) => {
+      const { spaceId, userId } = identity;
+      const server = await system.mcpServer.create({
+        data: {
+          spaceId,
+          userId,
+          name: "Build events",
+          slug: linked ? "team-events" : "build-events",
+          endpoint: "https://events.example.test/mcp",
+          transport: "streamable_http",
+          allBots: true,
+        },
+      });
+      const name = "build.completed";
+      const watch = { kind: "mcp", mcpEvent: { serverId: server.id, name, arguments: {} } };
+      const routine = await system.routine.create({
+        data: {
+          ...identity,
+          name: "Build report",
+          ...(linked ? { teamSchedule: await scheduledFixture() } : {}),
+          prompt: "Summarize the build",
+          crons: [],
+          active: true,
+          watch,
+        },
+      });
+      const cursors: unknown[] = [];
+      const mcpEvents = new McpEventClient(
+        system,
+        {} as never,
+        new McpOAuthBroker(system, {} as never),
+        {
+          resolveHostname: async () => [{ address: "203.0.113.10", family: 4 }],
+          fetch: async (_url, init) => {
+            const { method, params } = JSON.parse(
+              Buffer.from(init?.body as ArrayBuffer).toString(),
+            );
+            const response = (result: unknown) => Response.json({ jsonrpc: "2.0", id: 1, result });
+            if (method === "server/discover") {
+              return response({
+                capabilities: { extensions: { "io.modelcontextprotocol/events": {} } },
+              });
+            }
+            if (method === "events/list") {
+              return response({
+                resultType: "complete",
+                events: [{ name, inputSchema: { type: "object" }, delivery: ["poll"] }],
+              });
+            }
+            expect(method).toBe("events/poll");
+            cursors.push(params.cursor);
+            return response({
+              resultType: "complete",
+              cursor: `cursor-${cursors.length}`,
+              hasMore: false,
+              events:
+                params.cursor === null
+                  ? []
+                  : [
+                      {
+                        eventId: "same-event",
+                        name,
+                        timestamp: "2026-11-29T09:00:00Z",
+                        data: { result: "passed" },
+                      },
+                    ],
+            });
+          },
+        },
+      );
+      const executor = createRunExecutor({
+        prisma: system,
+        mcpEvents,
+        deploymentLabs: ["bot_teams"],
+        jobs: { enqueue: async () => undefined, cancel: async () => undefined },
+        events: {
+          append: (input: Parameters<typeof appendEvent>[1]) => appendEvent(system, input),
+          notify: async () => undefined,
+        },
+      } as unknown as Parameters<typeof createRunExecutor>[0]);
+      const tick = async (index: number) => {
+        const due = new Date(Date.now() - (5 - index) * 60_000);
+        await system.routine.update({ where: { id: routine.id }, data: { nextRunAt: due } });
+        await executor.wakeRoutine(routine.id, due.toISOString());
+      };
+      await tick(1);
+      expect(await system.run.count({ where: { routineId: routine.id } })).toBe(0);
+      await tick(2);
+      await tick(3);
+      const runs = await system.run.findMany({
+        where: { routineId: routine.id },
+        include: { task: true },
+      });
+      expect(runs).toHaveLength(1);
+      expect(runs[0]?.task.prompt).toContain("passed");
+      expect(await system.botTeamStep.count({ where: { id: runs[0]!.id } })).toBe(linked ? 1 : 0);
+      expect(cursors).toEqual([null, "cursor-1", "cursor-2"]);
+      expect(await system.routine.findUniqueOrThrow({ where: { id: routine.id } })).toMatchObject({
+        watchState: { outcome: "unchanged", mcp: { cursor: "cursor-3" } },
+      });
+    },
+  );
 
   it("holds the MCP assignment until the run transaction ends", async () => {
     const { spaceId, userId, botId } = identity;

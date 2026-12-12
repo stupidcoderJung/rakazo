@@ -1,10 +1,9 @@
+import { pinnedWorkflow } from "@rakazo/adapters";
 import type { Actor, BotTeam, TeamTicketInput } from "@rakazo/contracts";
 import { BotTeamDefinitionSchema } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import { allocateTicketNumber, readJsonColumn } from "@rakazo/db";
-
-import { pinnedWorkflow } from "./team-workflow.js";
 export type TeamStart = Pick<BotTeam, "id" | "version"> & {
   budgetCents?: number | null;
   sourceExecutionId?: string;

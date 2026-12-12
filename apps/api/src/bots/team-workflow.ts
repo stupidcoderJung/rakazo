@@ -1,59 +1,11 @@
-import type { Actor, BotTeamDefinition, TeamFlowSave, TeamFlowState } from "@rakazo/contracts";
-import { BotTeamDefinitionSchema, disabledBuiltinToolSet, TeamFlowDraft } from "@rakazo/contracts";
-import { ClientError, checkTeamFlow } from "@rakazo/core";
-import type { Prisma, PrismaClient } from "@rakazo/db";
+import { readWorkflow, validateWorkflow } from "@rakazo/adapters";
+import type { Actor, TeamFlowSave, TeamFlowState } from "@rakazo/contracts";
+import { BotTeamDefinitionSchema } from "@rakazo/contracts";
+import { ClientError } from "@rakazo/core";
+import type { PrismaClient } from "@rakazo/db";
 import { isSpaceOwner, readJsonColumn, withTransactionRetry } from "@rakazo/db";
 
-type Stored = { id: string; plan: unknown };
-function flow(row: Stored) {
-  return readJsonColumn(
-    TeamFlowDraft,
-    row.plan,
-    { table: "bot_team_flows", column: "plan", id: row.id },
-    "reject",
-  );
-}
 const unavailable = () => new ClientError("NOT_FOUND", "Workflow unavailable.");
-
-async function validate(
-  tx: Prisma.TransactionClient,
-  spaceId: string,
-  definition: BotTeamDefinition,
-  draft: TeamFlowDraft,
-) {
-  const checked = checkTeamFlow(draft, definition);
-  if (!checked.tasks)
-    throw new ClientError("BAD_REQUEST", [checked.key, checked.error].filter(Boolean).join(" "));
-  const bots = await tx.bot.findMany({
-    where: { spaceId, archivedAt: null, id: { in: definition.members.map((m) => m.botId) } },
-    select: { id: true, disabledBuiltinTools: true },
-  });
-  const lead = bots.find((b) => b.id === definition.members[0]?.botId);
-  if (!lead || disabledBuiltinToolSet(lead.disabledBuiltinTools).has("message_bot"))
-    throw new ClientError("BAD_REQUEST", "The lead cannot delegate.");
-  for (const task of checked.tasks) {
-    const bot = bots.find((b) => b.id === task.botId);
-    if (
-      !bot ||
-      task.requiredTools.some((t) => disabledBuiltinToolSet(bot.disabledBuiltinTools).has(t))
-    )
-      throw new ClientError("BAD_REQUEST", `Check the assignee and tools for ${task.key}.`);
-  }
-  return checked.tasks;
-}
-
-export async function pinnedWorkflow(
-  tx: Prisma.TransactionClient,
-  spaceId: string,
-  teamId: string,
-  definition: BotTeamDefinition,
-  version: number,
-) {
-  const row = await tx.botTeamFlow.findFirst({ where: { spaceId, teamId, version } });
-  if (!row || version < 1) throw unavailable();
-  return validate(tx, spaceId, definition, flow(row));
-}
-
 export async function teamWorkflow(
   db: PrismaClient,
   actor: Actor,
@@ -84,8 +36,8 @@ export async function teamWorkflow(
   return {
     versions,
     revision: draft?.revision ?? 0,
-    draft: draft ? flow(draft) : undefined,
-    published: published ? flow(published) : undefined,
+    draft: draft ? readWorkflow(draft) : undefined,
+    published: published ? readWorkflow(published) : undefined,
   };
 }
 
@@ -103,7 +55,7 @@ export async function saveTeamWorkflow(db: PrismaClient, actor: Actor, input: Te
       if ((draft?.revision ?? 0) !== input.revision)
         throw new ClientError("CONFLICT", "Reopen the workflow to review the latest edits.");
       if (input.publish)
-        await validate(
+        await validateWorkflow(
           tx,
           spaceId,
           readJsonColumn(

@@ -155,7 +155,33 @@ export const TeamTicketInput = z.union([
   z.strictObject({ id: Id }),
 ]);
 export type TeamTicketInput = z.infer<typeof TeamTicketInput>;
+export const TeamSchedule = z.strictObject({
+  teamId: Id,
+  teamVersion: z.number().int().positive(),
+  workflowVersion: z.number().int().positive(),
+  parallel: z.boolean().default(false),
+});
+export type TeamSchedule = z.infer<typeof TeamSchedule>;
+export const TeamScheduleEdit = z.strictObject({
+  routineId: Id,
+  updatedAt: IsoDate,
+  schedule: TeamSchedule.nullable(),
+});
+export type TeamScheduleEdit = z.infer<typeof TeamScheduleEdit>;
+const teamRoutine = z.object({
+  id: Id,
+  name: z.string(),
+  timezone: z.string(),
+  crons: z.array(z.string()),
+  active: z.boolean(),
+  watch: z.boolean(),
+  updatedAt: IsoDate,
+  schedule: TeamSchedule.nullable(),
+});
+export type TeamRoutine = z.infer<typeof teamRoutine>;
 export const botTeamsRpc = {
+  schedules: oc.input(z.object({ teamId: Id })).output(z.array(teamRoutine)),
+  schedule: oc.input(TeamScheduleEdit).output(z.object({ saved: z.boolean() })),
   decide: oc.input(TeamDecisionSchema).output(z.object({ revision: z.number().int() })),
   workflow: oc
     .input(z.object({ teamId: Id, version: z.number().int().positive().optional() }))

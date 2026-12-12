@@ -8,12 +8,14 @@ import type {
   TeamLimitReason,
   TeamOperation,
   TeamPlanTask,
+  TeamRoutine,
   TeamUsage,
   Ticket,
 } from "@rakazo/contracts";
 import { TEAM_ASSIGNMENT_LIMIT, TEAM_CALL_LIMIT, TEAM_PROCESSING_MS } from "@rakazo/contracts";
-import { formatShortHistoryDate, routineRunLateness } from "@rakazo/core";
+import { formatCron, formatShortHistoryDate, routineRunLateness } from "@rakazo/core";
 import { activityBrowserRouteMessage, activityPreviewText } from "./activity-preview.js";
+import { cronLabels } from "./cron.js";
 import { runStatusMessages } from "./run-status.js";
 
 /** "5m ago" for the last week, then a short date in `locale`. */
@@ -299,6 +301,19 @@ export function teamFlowRules(task: TeamFlowTask, tasks: TeamFlowTask[]) {
     }),
     limits: [2, 3, 4, 5].map((n) => ({ key: String(n), label: String(n) })),
   };
+}
+export function teamRoutineLabel(routine: TeamRoutine, teamVersion: number) {
+  const link = routine.schedule;
+  return [
+    ...routine.crons.map((c) => formatCron(c, cronLabels(i18n.locale))),
+    routine.watch ? t`Change event` : null,
+    routine.timezone,
+    !routine.active ? t`Paused` : null,
+    link ? t`Workflow v${link.workflowVersion}` : null,
+    link && link.teamVersion !== teamVersion ? t`Team changed. Link again to resume.` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 export function teamFlowChoices(versions: number[]) {
   return [

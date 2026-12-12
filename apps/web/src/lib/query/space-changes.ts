@@ -15,6 +15,7 @@ const READS: Record<ReadChangeKind, readonly Procedure[]> = {
   browserRouting: [["bots", "browserEgress"]],
   botTeams: [
     ["botTeams", "workflow"],
+    ["botTeams", "schedules"],
     ["botTeams", "list"],
     ["botTeams", "lead"],
   ],
@@ -64,6 +65,7 @@ const READS: Record<ReadChangeKind, readonly Procedure[]> = {
     ["mail", "threads"],
   ],
   routines: [
+    ["botTeams", "schedules"],
     ["routines", "list"],
     ["calendar", "range"],
   ],

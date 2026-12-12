@@ -178,12 +178,21 @@ export async function teamHistory(db: PrismaClient, actor: Actor, input: TeamHis
   const roots = matches.flatMap(({ root }) => (root ? [root] : []));
   const inputs = await db.run.findMany({
     where: { ...visible(actor), id: { in: roots } },
-    select: { id: true, threadId: true, sourceMessage: { select: messageFields } },
+    select: {
+      id: true,
+      threadId: true,
+      sourceMessage: { select: messageFields },
+      trigger: true,
+      task: { select: { prompt: true } },
+    },
   });
   const goals = new Map(
     inputs.map((run) => [
       run.id,
-      incoming(run.sourceMessage, run.threadId).instruction.slice(0, 200),
+      (run.trigger === "routine"
+        ? run.task.prompt
+        : incoming(run.sourceMessage, run.threadId).instruction
+      ).slice(0, 200),
     ]),
   );
   return matches.map(({ item, root }) => ({ ...item, goal: goals.get(root ?? "") ?? "" }));
@@ -217,6 +226,8 @@ export async function readTeamExecution(
               threadId: true,
               botId: true,
               error: true,
+              trigger: true,
+              task: { select: { prompt: true } },
               effects: { where: { spaceId: actor.spaceId }, select: { status: true, kind: true } },
               bot: { select: { archivedAt: true } },
               status: true,
@@ -284,6 +295,7 @@ export async function readTeamExecution(
   }
   const steps = row.steps.map(({ id, parentRunId, run, pausedAt }) => {
     const input = incoming(run.sourceMessage, run.threadId);
+    if (!parentRunId && run.trigger === "routine") input.instruction = run.task.prompt;
     return {
       id,
       parentRunId,

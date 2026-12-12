@@ -2008,6 +2008,8 @@ model ExternalEffect {
 }
 
 model Routine {
+  /// Set by the owner for timer and change events. Never inherited by a new owner.
+  teamSchedule   Json?
   id             String    @id @default(cuid())
   spaceId        String
   space          Space     @relation(fields: [spaceId], references: [id], onDelete: Cascade)

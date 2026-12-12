@@ -39,6 +39,8 @@ import { Notice } from "../../components/Notice";
 import { useSave, useSpaceQueries } from "../../lib/query/query";
 import { errorText } from "../../lib/query/user-error";
 
+import { TeamSchedules } from "./TeamSchedules";
+
 type Props = {
   team: BotTeam;
   bots: ListedBot[];
@@ -103,6 +105,7 @@ export function WorkflowPicker(props: Props) {
           ))}
         </Disclosure>
       ) : null}
+      {version ? <TeamSchedules team={team} version={version} disabled={disabled} /> : null}
       {editing ? <Editor {...props} state={flow.data} close={() => setEditing(false)} /> : null}
     </>
   );

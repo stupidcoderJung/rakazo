@@ -24,6 +24,7 @@ import {
   teamActivity,
   teamHistory,
 } from "../bots/team-executions.js";
+import { saveTeamSchedule, teamSchedules } from "../bots/team-schedules.js";
 import { requireTeam } from "../bots/team-start.js";
 import { saveTeamWorkflow, teamWorkflow } from "../bots/team-workflow.js";
 import { sendAsUser } from "../threads/thread-send.js";
@@ -105,6 +106,15 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
   }
   return {
     botTeams: {
+      schedules: api.schedules.handler(({ context, input }) =>
+        teamSchedules(db, context.actor, input.teamId),
+      ),
+      schedule: api.schedule.handler(async ({ context, input }) => {
+        await saveTeamSchedule(db, context.actor, input);
+        await deps.events.publishSpaceChange?.(context.actor.spaceId, "botTeams");
+        await deps.events.publishSpaceChange?.(context.actor.spaceId, "routines");
+        return { saved: true };
+      }),
       workflow: api.workflow.handler(({ context, input }) =>
         teamWorkflow(db, context.actor, input.teamId, input.version),
       ),

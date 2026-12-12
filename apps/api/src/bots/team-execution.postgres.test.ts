@@ -490,6 +490,43 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         { sealed: boolean }[]
       >`SELECT jsonb_exists(plan,'$sealed') AS sealed FROM bot_team_flows WHERE "teamId"=${id}`;
       expect(sealed.map((r) => r.sealed)).toEqual([true, true, true]);
+      const routine = await db.routine.create({
+        data: {
+          spaceId: execution.spaceId,
+          userId: execution.userId,
+          botId: lead!.botId,
+          name: "Editorial calendar",
+          prompt: "Write a brief",
+          crons: ["0 9 * * *"],
+          timezone: "Asia/Seoul",
+        },
+      });
+      const link = {
+        routineId: routine.id,
+        updatedAt: routine.updatedAt.toISOString(),
+        schedule: { teamId: id, teamVersion: 2, workflowVersion: 1 },
+      };
+      await call(
+        "botTeams/schedule",
+        { ...link, schedule: { ...link.schedule, workflowVersion: 999 } },
+        404,
+      );
+      await call("botTeams/schedule", link);
+      const schedules = await call("botTeams/schedules", { teamId: id });
+      expect(schedules).toEqual([
+        expect.objectContaining({
+          name: routine.name,
+          timezone: routine.timezone,
+          schedule: { ...link.schedule, parallel: false },
+        }),
+      ]);
+      await call("botTeams/schedule", { ...link, schedule: null }, 409);
+      await call("botTeams/schedule", {
+        ...link,
+        updatedAt: schedules[0].updatedAt,
+        schedule: null,
+      });
+      expect((await call("botTeams/schedules", { teamId: id }))[0].schedule).toBeNull();
       // A choice with a missing value must not imply approval or dispatch either branch.
       const paths = [
         { ...tasks[0], criterion: { kind: "choice", question: "Include a photo?" } },

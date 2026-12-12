@@ -53,6 +53,7 @@ import {
 import { LoadingIndicator } from "../ui/loading-indicator";
 import { MenuPicker } from "../ui/menu-picker";
 import { TeamActions } from "./team-actions";
+import { TeamSchedules } from "./team-schedules";
 import { TeamBudgetInput, UsageDetails } from "./team-usage";
 import { FlowEditor } from "./team-workflow";
 
@@ -351,6 +352,13 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
                     />
                   ))
                 : null}
+              {version ? (
+                <TeamSchedules
+                  team={team}
+                  version={version}
+                  disabled={!connected || start.pending}
+                />
+              ) : null}
               <SettingsRow
                 title={t`Model budget`}
                 chevron={limitOpen ? "down" : "right"}

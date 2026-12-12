@@ -2,7 +2,7 @@ import type { TeamFlowTask, TeamPlanTask } from "@rakazo/contracts";
 import { TEAM_ASSIGNMENT_LIMIT } from "@rakazo/contracts";
 
 /** Return all tasks reachable from start that feed the exit, including both ends. */
-export function repeatGroup<T extends TeamFlowTask>(tasks: T[], exit: T) {
+function repeatGroup<T extends TeamFlowTask>(tasks: T[], exit: T) {
   const start = exit.criterion?.repeatFrom;
   if (!start) return [];
   const from = new Set([start]);
