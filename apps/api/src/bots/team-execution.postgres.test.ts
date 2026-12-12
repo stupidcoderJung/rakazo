@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { asSystem, loadRunHistoryMessages } from "@rakazo/db";
+import { ScriptedAgentRuntime } from "@rakazo/adapters";
+import { asSystem, loadRunHistoryMessages, readTeamPlan } from "@rakazo/db";
 import { expect, it } from "vitest";
-import { sessionCookieHeader } from "../../../../packages/testkit/src/index.js";
 import { createApp } from "../app.js";
 
 it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
@@ -12,7 +12,9 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
   async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "rakazo-team-test-"));
     const origin = "http://127.0.0.1:5173";
+    const runtime = new ScriptedAgentRuntime();
     const handles = await createApp({
+      runtime,
       databaseUrl: process.env.DATABASE_URL!,
       dataDir,
       sandboxProvider: "fake",
@@ -33,7 +35,11 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
           name: "Test",
         }),
       });
-      const cookie = sessionCookieHeader(signup);
+      expect(signup.ok).toBe(true);
+      const cookie = signup.headers
+        .getSetCookie()
+        .map((part) => part.split(";")[0])
+        .join("; ");
       const call = async (procedure: string, json: unknown = {}) => {
         const response = await handles.app.request(`/rpc/${procedure}`, {
           method: "POST",
@@ -134,6 +140,76 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         ]),
       );
       expect(await call("botTeams/stop", { id: execution.id })).toEqual({ stopped: false });
+      const scripted = runtime.run.bind(runtime);
+      const [lead, writer, designer] = definition.members.slice().reverse();
+      const tasks = [
+        { key: "article", botId: writer!.botId, purpose: "Write the text", deliverable: "Article" },
+        { key: "cover", botId: designer!.botId, purpose: "Create the cover", deliverable: "Cover" },
+        {
+          key: "layout",
+          botId: writer!.botId,
+          purpose: "Combine the drafts",
+          deliverable: "Newsletter",
+          dependsOn: ["article", "cover"],
+        },
+      ];
+      const allowed: string[] = [];
+      runtime.run = async function* (input, context) {
+        const tool = input.tools.find((t) => t.name === "message_bot");
+        if (Object.hasOwn(tool?.inputSchema.properties ?? {}, "team_plan"))
+          allowed.push(input.botId);
+        if (input.botId !== lead!.botId) {
+          yield* scripted(
+            { ...input, script: [{ assistant: "Completed draft", complete: true }] },
+            context,
+          );
+          return;
+        }
+        const receipt = await db.botTeamStep.findUniqueOrThrow({
+          where: { id: input.runId },
+          include: { execution: true },
+        });
+        const item = readTeamPlan(receipt.execution).tasks.find(
+          (t) => t.attempts.at(-1)?.runId === receipt.parentRunId,
+        );
+        const team_plan = item
+          ? { reviews: [{ key: item.key, attempt: 1, decision: "accept" }] }
+          : { tasks };
+        yield* scripted(
+          {
+            ...input,
+            script: [
+              {
+                toolCalls: [{ name: "message_bot", args: { team_plan } }],
+                complete: true,
+                assistant: "Reviewed",
+              },
+            ],
+          },
+          context,
+        );
+      };
+      const started = await call("botTeams/start", {
+        id,
+        version: 2,
+        text: "Prepare a newsletter",
+        clientNonce: randomUUID(),
+      });
+      await handles.awaitIdle?.();
+      const flow = await call("botTeams/execution", { id: started.executionId });
+      expect(flow.tasks).toHaveLength(3);
+      expect(flow.tasks).toEqual(
+        tasks.map((t) =>
+          expect.objectContaining({
+            key: t.key,
+            acceptedRunId: expect.any(String),
+            attempts: [{ runId: expect.any(String) }],
+          }),
+        ),
+      );
+      expect(flow.status).toBe("completed");
+      expect(allowed).toHaveLength(4);
+      expect(new Set(allowed)).toEqual(new Set([lead!.botId]));
     } finally {
       await handles.stop();
       await rm(dataDir, { recursive: true, force: true });

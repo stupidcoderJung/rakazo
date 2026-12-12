@@ -1,4 +1,4 @@
-import type { TeamStep } from "@rakazo/contracts";
+import type { TeamPlanTask, TeamStep } from "@rakazo/contracts";
 import { WAITING_ON_USER_RUN_STATUSES, WORKING_RUN_STATUSES } from "../runs/run-state.js";
 
 export type TeamNode = {
@@ -6,14 +6,24 @@ export type TeamNode = {
   parentId: string | null;
   level: number;
   messages: TeamStep[];
+  inputs: string[];
+  task?: TeamPlanTask;
+  planned?: boolean;
 };
 
 /** A question, its answer and interim updates stay on the task that asked.
  * A result handed back to the lead starts a distinct review turn. */
-export function teamGraph(steps: TeamStep[]): TeamNode[] {
+export function teamGraph(steps: TeamStep[], tasks: TeamPlanTask[] = []): TeamNode[] {
   const nodes: TeamNode[] = [];
   const assigned = new Map<string, TeamNode>();
   const byId = new Map(steps.map((step) => [step.id, step]));
+  // Keep intermediate reviews with their input. The lead's final synthesis is a separate turn.
+  const required = new Set(tasks.flatMap((task) => task.dependsOn));
+  const intermediate = new Set(
+    tasks.flatMap((task) =>
+      required.has(task.key) ? task.attempts.map((attempt) => attempt.runId) : [],
+    ),
+  );
   for (const step of steps) {
     const path: TeamStep[] = [];
     const seen = new Set<string>();
@@ -28,6 +38,7 @@ export function teamGraph(steps: TeamStep[]): TeamNode[] {
       const review =
         item.intent === "result" &&
         item.parentRunId &&
+        !intermediate.has(item.parentRunId) &&
         byId.get(item.parentRunId)?.intent === "request";
       if (parent && item.intent !== "request" && !review) {
         parent.messages.push(item);
@@ -38,13 +49,74 @@ export function teamGraph(steps: TeamStep[]): TeamNode[] {
           parentId: parent?.step.id ?? null,
           level: parent ? parent.level + 1 : 0,
           messages: [item],
+          inputs: parent ? [parent.step.id] : [],
         };
         assigned.set(item.id, node);
         nodes.push(node);
       }
     }
   }
-  return nodes;
+  // Tasks not released yet have a saved instruction and no message or result.
+  for (const node of nodes) node.messages.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const root = nodes.find((n) => !n.parentId);
+  if (!root || !tasks.length) return nodes;
+  const latest = new Map<string, TeamNode>();
+  for (const task of tasks) {
+    for (const attempt of task.attempts) {
+      const assignedNode = assigned.get(attempt.runId);
+      if (assignedNode) {
+        assignedNode.task = task;
+        latest.set(task.key, assignedNode);
+      }
+    }
+    if (task.attempts.length) continue;
+    const pending: TeamNode = {
+      step: {
+        id: `pending.${task.key}`,
+        parentRunId: null,
+        botId: task.botId,
+        status: "queued",
+        attempts: 0,
+        createdAt: root.step.createdAt,
+        startedAt: null,
+        completedAt: null,
+        sourceMessageId: null,
+        replyToMessageId: null,
+        instruction: task.purpose,
+        result: "",
+      },
+      task,
+      planned: true,
+      parentId: null,
+      inputs: [],
+      level: 0,
+      messages: [],
+    };
+    nodes.push(pending);
+    latest.set(task.key, pending);
+  }
+  for (const node of nodes) {
+    if (!node.task) continue;
+    const deps = node.task.dependsOn.flatMap((key) => latest.get(key)?.step.id ?? []);
+    if (deps.length || node.planned) node.inputs = deps.length ? deps : [root.step.id];
+  }
+  // The server checked the plan. Keep a bounded walk for a graph with deleted messages.
+  const positions = new Map(nodes.map((n) => [n.step.id, n]));
+  const visited = new Set<TeamNode>();
+  function depth(node: TeamNode): number {
+    if (visited.has(node)) return node.level;
+    visited.add(node);
+    node.level = Math.max(
+      0,
+      ...node.inputs.map((key) => {
+        const parent = positions.get(key);
+        return parent ? 1 + depth(parent) : 0;
+      }),
+    );
+    return node.level;
+  }
+  for (const node of nodes) depth(node);
+  return nodes.sort((a, b) => a.level - b.level);
 }
 
 export function currentTeamStep(node: TeamNode) {

@@ -1,5 +1,5 @@
 import type { BotMessageIntent } from "@rakazo/contracts";
-import { BotTeamDefinitionSchema } from "@rakazo/contracts";
+import { BotTeamDefinitionSchema, TEAM_ASSIGNMENT_LIMIT } from "@rakazo/contracts";
 import { teamRecipients } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import { readJsonColumn } from "@rakazo/db";
@@ -52,7 +52,7 @@ export async function claimTeamDelivery(
       spaceId: run.spaceId,
       userId: run.userId,
       stoppedAt: null,
-      ...(charge ? { deliveries: { lt: 20 } } : {}),
+      ...(charge ? { deliveries: { lt: TEAM_ASSIGNMENT_LIMIT } } : {}),
     },
     data: { deliveries: { increment: charge ? 1 : 0 } },
   });

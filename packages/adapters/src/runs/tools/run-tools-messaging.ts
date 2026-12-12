@@ -1,8 +1,9 @@
 import { posix } from "node:path";
-import { ATTACHMENT_MAX_COUNT, BotMessageIntent } from "@rakazo/contracts";
+import { ATTACHMENT_MAX_COUNT, BotMessageIntent, TeamPlanChangeSchema } from "@rakazo/contracts";
 import {
   BOT_MESSAGE_MAX_LENGTH,
   BOT_MESSAGE_TOO_LONG,
+  ClientError,
   isBackgroundRunTrigger,
   redactSecrets,
   resolveBotAddress,
@@ -38,6 +39,7 @@ import {
   isProgressMessageTruncated,
   messageUserMaxLength,
 } from "../lifecycle/user-progress.js";
+import { applyTeamPlan } from "../teams/team-plan.js";
 import type { ToolCall, ToolHandlers } from "./run-tool-gate.js";
 import type { AttachmentBlock } from "./run-tools-files.js";
 import {
@@ -363,6 +365,26 @@ export const messagingTools: ToolHandlers = {
   async message_bot(ctx, call) {
     const { deps, run, bot } = ctx;
     const { args, effectKey } = call;
+    if (args.team_plan !== undefined) {
+      const parsed = TeamPlanChangeSchema.safeParse(args.team_plan);
+      const containsSecret = (value: unknown): boolean =>
+        typeof value === "string"
+          ? redactSecrets(value, ctx.secrets) !== value
+          : !!value && typeof value === "object" && Object.values(value).some(containsSecret);
+      if (
+        !parsed.success ||
+        Object.keys(args).some((k) => k !== "team_plan") ||
+        containsSecret(parsed.data)
+      )
+        return call.finish({ error: "Send only a valid team plan with no secrets." });
+      try {
+        const tasks = await applyTeamPlan(deps, run, bot, parsed.data, effectKey);
+        return call.finish({ ok: true, tasks });
+      } catch (error) {
+        if (error instanceof ClientError) return call.finish({ error: error.message });
+        throw error;
+      }
+    }
     const invalid = messageError(ctx, args.message);
     if (invalid) return call.finish({ error: invalid });
     const stored = await prepareSentFiles(ctx, call, {

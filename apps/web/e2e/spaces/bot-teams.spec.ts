@@ -47,6 +47,10 @@ test("turns on bot teams independently and saves a lead and teammate", async ({
   await expect(flow.getByText("Review", { exact: true })).toBeVisible({ timeout: 30000 });
   await flow.getByRole("button", { name: /Writer.*draft the newsletter/ }).click();
   await captureScreenshot(page, testInfo, "bot-team-flow");
+  await flow.getByRole("button", { name: "Messages to Writer from Chief" }).click();
+  await expect(page.getByRole("heading", { name: "Chief → Writer" })).toBeVisible();
+  await page.getByRole("button", { name: "Zoom in" }).click();
+  await page.getByRole("button", { name: "Fit to view" }).click();
   await page.getByRole("button", { name: "List", exact: true }).click();
   await expect(page.getByRole("button", { name: "Graph", exact: true })).toBeVisible();
   await page.reload();

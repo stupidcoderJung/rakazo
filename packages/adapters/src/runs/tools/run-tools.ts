@@ -300,6 +300,13 @@ async function dispatchTool(
   if (ctx.tools.disabled.has(name)) {
     return refuse(refusal("tool_disabled", "This tool is disabled for this bot."));
   }
+  if (
+    ctx.run.teamStep &&
+    TOOL_HANDLERS.has(name) &&
+    !ctx.tools.builtins.some((tool) => tool.name === name)
+  ) {
+    return refuse(refusal("tool_not_offered", `${name} is not available in this team run.`));
+  }
   // A routine with its owner's computer may run only what it was offered, whatever name the
   // runtime emits. It is offered no catalog or connector tool, so no call of its remaps either.
   if (ctx.source.ownerComputerRoutine && !ctx.tools.offered.some((tool) => tool.name === name)) {

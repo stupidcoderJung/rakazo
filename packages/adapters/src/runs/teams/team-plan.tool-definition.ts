@@ -1,0 +1,19 @@
+import type { ConnectorTool } from "@rakazo/adapter-kit";
+import { TeamPlanChangeSchema } from "@rakazo/contracts";
+import { z } from "zod";
+
+const { $schema: _schema, ...plan } = z.toJSONSchema(TeamPlanChangeSchema, { io: "input" });
+
+/** Planning uses the same delegation permission as sending a task to a single bot. */
+export function planningTool(tool: ConnectorTool): ConnectorTool {
+  if (tool.name !== "message_bot") return tool;
+  return {
+    ...tool,
+    description: `${tool.description} For team work, send only team_plan to append tasks or review results. Use {} for the current plan. Each task needs a unique key, teammate botId, purpose, deliverable, dependsOn keys and requiredTools (built-in tool names). Reviews need key, attempt number and decision accept or revise. For revise, supply a reason. The server sends ready tasks. Never send them separately.`,
+    inputSchema: {
+      ...tool.inputSchema,
+      properties: { ...(tool.inputSchema.properties as Record<string, unknown>), team_plan: plan },
+      required: [],
+    },
+  };
+}

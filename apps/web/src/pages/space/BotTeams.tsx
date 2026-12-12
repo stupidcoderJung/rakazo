@@ -63,7 +63,7 @@ function TeamList() {
   const [params, setParams] = useSearchParams();
   const selected = teams.data?.find((team) => team.id === params.get("team"));
   const [editing, setEditing] = useState<BotTeam | "new" | null>(null);
-  const [offline, setOffline] = useState(false);
+  const [offline, setOffline] = useState(true);
   useEffect(
     () =>
       followStream(

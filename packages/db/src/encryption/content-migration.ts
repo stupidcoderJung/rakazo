@@ -26,6 +26,7 @@ interface TableSpec {
     | "meetingSession"
     | "phoneCall"
     | "nativeCalendarRequest"
+    | "botTeamExecution"
     | "routineItem"
     | "pageReaderState"
     | "collectionRecord"
@@ -48,6 +49,16 @@ interface ScannedRow {
 }
 
 const TABLES: TableSpec[] = [
+  {
+    model: "BotTeamExecution",
+    delegate: "botTeamExecution",
+    columns: ["plan"],
+    json: true,
+    scan: (cursor, limit) =>
+      Prisma.sql`SELECT id,jsonb_build_array(plan) AS values,"spaceId","userId" AS owner FROM bot_team_executions WHERE id>${cursor} AND plan IS NOT NULL ORDER BY id LIMIT ${limit}`,
+    writePlaintext: (id, row) =>
+      Prisma.sql`UPDATE bot_team_executions SET plan=${JSON.stringify(row.plan)}::jsonb WHERE id=${id}`,
+  },
   {
     model: "RoutineItem",
     delegate: "routineItem",
@@ -538,6 +549,9 @@ export async function contentEncryptionStatus(
     SELECT 'native_calendar_requests', count(*) FILTER (WHERE operation IS NOT NULL OR result IS NOT NULL),
       count(*) FILTER (WHERE NOT jsonb_exists(operation, '$sealed') OR NOT jsonb_exists(result, '$sealed'))
       FROM native_calendar_requests
+    UNION ALL
+    SELECT 'bot_team_executions', count(*),count(*) FILTER (WHERE NOT jsonb_exists(plan,'$sealed'))
+      FROM bot_team_executions WHERE plan IS NOT NULL
     UNION ALL
     SELECT 'routine_items', count(*), count(*) FILTER (WHERE "itemKey" NOT LIKE 'rkz1:%') FROM routine_items
     UNION ALL

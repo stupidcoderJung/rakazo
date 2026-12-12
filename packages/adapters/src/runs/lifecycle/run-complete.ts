@@ -144,6 +144,8 @@ export async function completeRun(ctx: RunContext) {
   // A request's answer goes to the bot that asked, and the user reads it through that bot. Once
   // it is delivered, the chat keeps only the work; an answer that cannot be delivered stays.
   const quietBlocks =
+    // The lead can only review a committed attempt. Return the result after finalization below.
+    !run.teamStep &&
     botMessageOutcome?.intent === "result" &&
     !reply.publishedMidTurnUserMessage &&
     thread.botId === bot.id

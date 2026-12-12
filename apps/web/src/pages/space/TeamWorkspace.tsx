@@ -8,6 +8,7 @@ import {
   BotAvatar,
   Button,
   buttonVariants,
+  Disclosure,
   SectionHeading,
   Spinner,
   Textarea,
@@ -51,6 +52,8 @@ function statusLabel(status: TeamExecution["status"], t: ReturnType<typeof useLi
       return t`Running`;
     case "waiting":
       return t`Needs input`;
+    case "review":
+      return t`Awaiting review`;
     case "stopping":
       return t`Stopping…`;
     default:
@@ -329,15 +332,26 @@ function Execution({ id, team, select, bots, offline }: Props & { id: string }) 
 }
 function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
   const { t, i18n } = useLingui();
-  const [selected, setSelected] = useState<string>();
+  const [selected, selectNode] = useState<string>();
+  const [edge, setEdge] = useState<string>();
+  function setSelected(id: string, from?: string) {
+    selectNode(id);
+    setEdge(from);
+  }
   const [list, setList] = useState(false);
   const [zoom, setZoom] = useState(1);
   const area = useRef<HTMLElement>(null);
-  const graph = teamGraph(run.steps);
+  const graph = teamGraph(run.steps, run.tasks);
   const node =
-    graph.find((n) => n.step.id === selected) ??
+    graph.find(
+      (n) =>
+        n.step.id === selected ||
+        (!!n.task &&
+          selected === `pending.${n.task.key}` &&
+          n.task.attempts[0]?.runId === n.step.id),
+    ) ??
     graph.find((n) => currentTeamStep(n).status.startsWith("waiting")) ??
-    graph.at(-1);
+    graph.findLast((n) => !n.planned);
   const byBot = new Map(bots.map((bot) => [bot.id, bot]));
   const name = (step: TeamStep) => byBot.get(step.botId)?.name ?? t`Unavailable`;
   const title = (step: TeamStep) =>
@@ -352,18 +366,27 @@ function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
     row.push(item);
     levels.set(item.level, row);
   }
-  const width = Math.max(1, ...Array.from(levels.values(), (items) => items.length)) * 228;
-  const height = levels.size * 152;
+  const cellWidth = (n: TeamNode) => Math.max(228, n.inputs.length * 36 + 12);
+  const rowWidth = (row: TeamNode[]) => row.reduce((w, n) => w + cellWidth(n), 0);
+  const port = (n: TeamNode, index: number) => (index - (n.inputs.length - 1) / 2) * 36;
+  const width = Math.max(228, ...Array.from(levels.values(), rowWidth));
+  const height = levels.size * 152 - 32;
   const cells = graph.map((n) => {
     const row = levels.get(n.level)!;
     return {
       node: n,
-      x: width / 2 + 228 * (row.indexOf(n) - (row.length - 1) / 2),
+      x: (width - rowWidth(row)) / 2 + rowWidth(row.slice(0, row.indexOf(n))) + cellWidth(n) / 2,
       y: n.level * 152 + 12,
     };
   });
   const positions = new Map(cells.map((c) => [c.node.step.id, c]));
   const active = node ? currentTeamStep(node) : undefined;
+  const source = edge && node?.inputs.includes(edge) ? positions.get(edge)?.node : undefined;
+  const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
+  const messages =
+    source && node && node.parentId !== source.step.id
+      ? source.messages.filter((s) => s.id === source.task?.acceptedRunId)
+      : (node?.messages ?? []);
   function card(n: TeamNode) {
     const bot = byBot.get(n.step.botId);
     const state = currentTeamStep(n).status;
@@ -381,10 +404,10 @@ function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
           ) : null}
           <span className="truncate font-medium">{name(n.step)}</span>
         </span>
-        <span className="truncate">{title(n.step)}</span>
+        <span className="truncate">{n.task?.purpose ?? title(n.step)}</span>
         <span className="flex items-center gap-1 text-body-sm text-muted-foreground">
           {state === "completed" ? <Check /> : state === "running" ? <Spinner /> : null}
-          {runStatusLabel(state)}
+          {n.planned ? t`Waiting on tasks` : runStatusLabel(state)}
         </span>
       </Button>
     );
@@ -445,12 +468,19 @@ function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
           <ol className="flex flex-col gap-2">
             {graph.map((n) => (
               <li key={n.step.id}>
-                {n.parentId && positions.get(n.parentId) ? (
-                  <Button variant="ghost" size="sm" onClick={() => setSelected(n.parentId!)}>
-                    <ArrowUp />
-                    {name(positions.get(n.parentId)!.node.step)}
-                  </Button>
-                ) : null}
+                {n.inputs.map((id) =>
+                  positions.has(id) ? (
+                    <Button
+                      key={id}
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setSelected(n.step.id, id)}
+                    >
+                      <ArrowUp />
+                      {name(positions.get(id)!.node.step)}
+                    </Button>
+                  ) : null,
+                )}
                 {card(n)}
               </li>
             ))}
@@ -458,6 +488,33 @@ function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
         ) : (
           <section
             ref={area}
+            onPointerDown={(event) => {
+              if (
+                event.pointerType !== "mouse" ||
+                event.button !== 0 ||
+                (event.target as Element).closest("button")
+              )
+                return;
+              const view = event.currentTarget;
+              view.setPointerCapture(event.pointerId);
+              drag.current = {
+                x: event.clientX,
+                y: event.clientY,
+                left: view.scrollLeft,
+                top: view.scrollTop,
+              };
+            }}
+            onPointerMove={(event) => {
+              const start = drag.current;
+              if (start)
+                event.currentTarget.scrollTo(
+                  start.left + start.x - event.clientX,
+                  start.top + start.y - event.clientY,
+                );
+            }}
+            onLostPointerCapture={() => {
+              drag.current = null;
+            }}
             className="min-h-64 overflow-auto rounded-xl border bg-muted/40 lg:h-[min(62vh,40rem)]"
             aria-label={t`Task graph`}
           >
@@ -475,17 +532,19 @@ function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
                   height={height}
                   className="absolute inset-0 text-muted-foreground"
                 >
-                  {cells.map(({ node: n, x, y }) => {
-                    const from = n.parentId ? positions.get(n.parentId) : null;
-                    return from ? (
-                      <path
-                        key={n.step.id}
-                        fill="none"
-                        stroke="currentColor"
-                        d={`M ${from.x} ${from.y + 96} V ${y - 32} H ${x} V ${y - 6}`}
-                      />
-                    ) : null;
-                  })}
+                  {cells.flatMap(({ node: n, x, y }) =>
+                    n.inputs.map((id, index) => {
+                      const from = positions.get(id);
+                      return from ? (
+                        <path
+                          key={JSON.stringify([id, n.step.id])}
+                          fill="none"
+                          stroke="currentColor"
+                          d={`M ${from.x} ${from.y + 96} V ${y - 24} H ${x + port(n, index)} V ${y}`}
+                        />
+                      ) : null;
+                    }),
+                  )}
                 </svg>
                 {cells.map(({ node: n, x, y }) => (
                   <div
@@ -493,17 +552,23 @@ function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
                     className="absolute"
                     style={{ top: y, left: x - 104, width: 208 }}
                   >
-                    {n.parentId ? (
+                    {n.inputs.map((id, index) => (
                       <Button
+                        key={id}
                         size="icon"
                         variant="outline"
-                        className="absolute -top-10 left-1/2 -translate-x-1/2 rounded-full bg-background dark:bg-background"
-                        aria-label={t`Messages to ${name(n.step)}`}
-                        onClick={() => setSelected(n.step.id)}
+                        className="absolute -top-10 -translate-x-1/2 rounded-full bg-background dark:bg-background"
+                        style={{ left: 104 + port(n, index) }}
+                        aria-label={
+                          n.planned
+                            ? t`Prerequisite for ${name(n.step)} from ${name(positions.get(id)!.node.step)}`
+                            : t`Messages to ${name(n.step)} from ${name(positions.get(id)!.node.step)}`
+                        }
+                        onClick={() => setSelected(n.step.id, id)}
                       >
                         <ArrowDown />
                       </Button>
-                    ) : null}
+                    ))}
                     {card(n)}
                   </div>
                 ))}
@@ -517,25 +582,67 @@ function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
             className="flex min-w-0 flex-col items-start gap-4 rounded-xl border bg-card p-4"
           >
             <div>
-              <SectionHeading as="h3">{name(node.step)}</SectionHeading>
+              <SectionHeading as="h3">
+                {source ? t`${name(source.step)} → ${name(node.step)}` : name(node.step)}
+              </SectionHeading>
               <span className="text-body-sm text-muted-foreground">
-                {runStatusLabel(active.status)}
+                {node.planned ? t`Waiting on tasks` : runStatusLabel(active.status)}
               </span>
             </div>
-            {node.parentId && positions.get(node.parentId) ? (
+            {active.error ? <Notice tone="error">{active.error}</Notice> : null}
+            {source ? (
               <Button
                 variant="link"
                 className="h-auto p-0"
-                onClick={() => setSelected(node.parentId!)}
+                onClick={() => setSelected(node.step.id)}
               >
-                <ArrowUp />
-                {name(positions.get(node.parentId)!.node.step)}
+                {node.task?.purpose ?? title(node.step)}
               </Button>
             ) : null}
-            {node.messages.map((step) => (
+            {!source && node.task ? (
+              <div className="whitespace-pre-wrap break-words text-body-sm">
+                {node.task.deliverable}
+              </div>
+            ) : null}
+            {!source &&
+              node.inputs.map((id) =>
+                positions.has(id) ? (
+                  <Button
+                    key={id}
+                    variant="link"
+                    className="h-auto p-0"
+                    onClick={() => setSelected(id)}
+                  >
+                    <ArrowUp />
+                    {name(positions.get(id)!.node.step)}
+                  </Button>
+                ) : null,
+              )}
+            {messages.map((step) => (
               <div key={step.id} className="flex w-full flex-col gap-2">
-                {step !== node.step ? <span className="font-medium">{name(step)}</span> : null}
-                {step.instruction ? (
+                {step !== node.step && step !== source?.step ? (
+                  <span className="font-medium">{name(step)}</span>
+                ) : null}
+                {step.files?.map((file) => (
+                  <Link
+                    key={file.id}
+                    className="truncate underline"
+                    to={`/app/artifacts/${encodeURIComponent(file.id)}`}
+                  >
+                    {file.name}
+                  </Link>
+                ))}
+                {step.instruction && node.task && step === node.step && !source ? (
+                  <Disclosure
+                    summary={t`Instructions`}
+                    summaryClassName="text-body-sm text-muted-foreground"
+                  >
+                    <p className="mt-2 whitespace-pre-wrap break-words">{step.instruction}</p>
+                  </Disclosure>
+                ) : null}
+                {step.instruction &&
+                (!source || node.parentId === source.step.id) &&
+                (!node.task || step !== node.step || !!source) ? (
                   <p className="whitespace-pre-wrap break-words text-body-sm">{step.instruction}</p>
                 ) : null}
                 {step.result ? (
@@ -543,16 +650,44 @@ function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
                     {step.result}
                   </p>
                 ) : null}
-                <span className="text-body-sm text-muted-foreground">
-                  <time dateTime={step.startedAt ?? step.createdAt}>
-                    {new Date(step.startedAt ?? step.createdAt).toLocaleString(i18n.locale)}
-                  </time>
-                  {step.completedAt ? (
-                    <span> – {new Date(step.completedAt).toLocaleTimeString(i18n.locale)}</span>
-                  ) : null}
-                </span>
+                {step.timeline && step.timeline.length > 1 ? (
+                  step.timeline.map((attempt, i) => (
+                    <span key={attempt.start + i} className="text-body-sm text-muted-foreground">
+                      <span className="block font-medium">
+                        {attempt.status ? runStatusLabel(attempt.status) : t`Interrupted`}
+                      </span>
+                      {new Date(attempt.start).toLocaleString(i18n.locale)}
+                      {attempt.end ? (
+                        <span> – {new Date(attempt.end).toLocaleTimeString(i18n.locale)}</span>
+                      ) : null}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-body-sm text-muted-foreground">
+                    <time dateTime={step.startedAt ?? step.createdAt}>
+                      {new Date(step.startedAt ?? step.createdAt).toLocaleString(i18n.locale)}
+                    </time>
+                    {step.completedAt ? (
+                      <span> – {new Date(step.completedAt).toLocaleTimeString(i18n.locale)}</span>
+                    ) : null}
+                  </span>
+                )}
               </div>
             ))}
+            {!source &&
+              graph
+                .filter((n) => n.inputs.includes(node.step.id))
+                .map((n) => (
+                  <Button
+                    variant="link"
+                    className="h-auto max-w-full p-0"
+                    key={n.step.id}
+                    onClick={() => setSelected(n.step.id)}
+                  >
+                    <ArrowDown />
+                    <span className="truncate">{n.task?.purpose ?? title(n.step)}</span>
+                  </Button>
+                ))}
             {byBot.has(active.botId) ? (
               <Link
                 className={buttonVariants({ variant: "outline" })}

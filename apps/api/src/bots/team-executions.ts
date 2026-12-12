@@ -3,12 +3,14 @@ import { RunStatus } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
   ClientError,
+  runFailureError,
   selectableMessageText,
   WAITING_ON_USER_RUN_STATUSES,
   WORKING_RUN_STATUSES,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
+  readTeamPlan,
   storedMessageBlocks,
   THREAD_LOCK_TRANSACTION_OPTIONS,
   withTransactionRetry,
@@ -23,7 +25,14 @@ const visible = (actor: Actor) => ({
   thread: { spaceId: actor.spaceId, OR: [{ memberUserId: null }, { memberUserId: actor.userId }] },
 });
 const active = { in: [...ACTIVE_RUN_STATUSES] };
-const fields = { id: true, teamId: true, createdAt: true, stoppedAt: true, version: true };
+const fields = {
+  id: true,
+  teamId: true,
+  createdAt: true,
+  stoppedAt: true,
+  version: true,
+  plan: true,
+};
 const messageFields = { id: true, blocks: true, threadId: true, replyToMessageId: true };
 type Source = Prisma.MessageGetPayload<{ select: typeof messageFields }>;
 function incoming(source: Source | null, threadId: string) {
@@ -32,6 +41,9 @@ function incoming(source: Source | null, threadId: string) {
   return {
     intent: fromBot?.intent,
     instruction: fromBot?.text ?? selectableMessageText({ blocks }),
+    files: blocks.flatMap((b) =>
+      b.kind === "image" || b.kind === "file" ? [{ id: b.artifactId, name: b.name }] : [],
+    ),
   };
 }
 type ExecutionFields = Prisma.BotTeamExecutionGetPayload<{ select: typeof fields }>;
@@ -50,7 +62,9 @@ function summary(row: ExecutionFields, goal: string, statuses: string[]) {
           ? "failed"
           : statuses.includes("cancelled")
             ? "cancelled"
-            : "completed";
+            : readTeamPlan(row).tasks.some((t) => !t.acceptedRunId && !t.skipped)
+              ? "review"
+              : "completed";
   return {
     id: row.id,
     teamId: row.teamId,
@@ -145,12 +159,16 @@ export async function readTeamExecution(
             select: {
               threadId: true,
               botId: true,
+              error: true,
               status: true,
               startedAt: true,
               completedAt: true,
               createdAt: true,
               sourceMessage: { select: messageFields },
-              _count: { select: { attempts: true } },
+              attempts: {
+                orderBy: { startedAt: "asc" },
+                select: { status: true, startedAt: true, finishedAt: true },
+              },
             },
           },
         },
@@ -166,9 +184,14 @@ export async function readTeamExecution(
     orderBy: { seq: "asc" },
   });
   const results = new Map<string, string>();
+  const outputs = new Map<string, { id: string; name: string }[]>();
   for (const message of messages) {
     if (!message.runId || threads.get(message.runId) !== message.threadId) continue;
     const blocks = storedMessageBlocks(message);
+    const files = blocks.flatMap((b) =>
+      b.kind === "image" || b.kind === "file" ? [{ id: b.artifactId, name: b.name }] : [],
+    );
+    if (files.length) outputs.set(message.runId, [...(outputs.get(message.runId) ?? []), ...files]);
     const result = blocks
       .flatMap((b) =>
         b.kind === "text" ||
@@ -180,20 +203,32 @@ export async function readTeamExecution(
       .join("\n");
     if (result) results.set(message.runId, result);
   }
-  const steps = row.steps.map(({ id, parentRunId, run }) => ({
-    id,
-    parentRunId,
-    botId: run.botId,
-    status: RunStatus.parse(run.status),
-    attempts: run._count.attempts,
-    createdAt: run.createdAt.toISOString(),
-    startedAt: run.startedAt?.toISOString() ?? null,
-    completedAt: run.completedAt?.toISOString() ?? null,
-    ...incoming(run.sourceMessage, run.threadId),
-    sourceMessageId: run.sourceMessage?.id ?? null,
-    replyToMessageId: run.sourceMessage?.replyToMessageId ?? null,
-    result: results.get(id) ?? "",
-  }));
+  const steps = row.steps.map(({ id, parentRunId, run }) => {
+    const input = incoming(run.sourceMessage, run.threadId);
+    return {
+      id,
+      parentRunId,
+      botId: run.botId,
+      status: RunStatus.parse(run.status),
+      attempts: run.attempts.length,
+      error: runFailureError({ type: `run.${run.status}`, payload: { error: run.error } }),
+      timeline: run.attempts.map((a) => ({
+        status: RunStatus.safeParse(a.status).data ?? null,
+        start: a.startedAt.toISOString(),
+        end: a.finishedAt?.toISOString() ?? null,
+      })),
+      createdAt: run.createdAt.toISOString(),
+      startedAt: run.startedAt?.toISOString() ?? null,
+      completedAt: run.completedAt?.toISOString() ?? null,
+      ...input,
+      files: [
+        ...new Map([...input.files, ...(outputs.get(id) ?? [])].map((f) => [f.id, f])).values(),
+      ],
+      sourceMessageId: run.sourceMessage?.id ?? null,
+      replyToMessageId: run.sourceMessage?.replyToMessageId ?? null,
+      result: results.get(id) ?? "",
+    };
+  });
   return {
     ...summary(
       row,
@@ -201,6 +236,7 @@ export async function readTeamExecution(
       steps.map((s) => s.status),
     ),
     steps,
+    tasks: readTeamPlan(row).tasks,
   };
 }
 

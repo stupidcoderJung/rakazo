@@ -17,7 +17,7 @@ import {
   retry,
   sanitizeMessagingLabel,
 } from "@rakazo/core";
-import type { PrismaClient } from "@rakazo/db";
+import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
   appendEventInTransaction,
   createThreadMessageInTransaction,
@@ -57,7 +57,7 @@ export async function currentBotMessageHop(
 }
 
 export async function loadBotMessageContext(
-  prisma: PrismaClient,
+  prisma: Pick<PrismaClient, "message" | "run">,
   sourceMessageId: string | null | undefined,
 ) {
   if (!sourceMessageId) return undefined;
@@ -194,7 +194,12 @@ export async function messageBot(
     hasSharedFiles?: boolean;
   },
   /** An automatic return to the requester, with the sender's expected run status. */
-  options?: { returnFrom?: "running" | "ended" | "waiting"; forceUnread?: boolean },
+  options?: {
+    returnFrom?: "running" | "ended" | "waiting";
+    forceUnread?: boolean;
+    /** Planned assignments commit with their prerequisites. Only notify after the whole plan commits. */
+    batch?: { tx: Prisma.TransactionClient; after: (() => Promise<void>)[] };
+  },
 ) {
   const message = String(input.message ?? "").trim();
   if (!message) return { ok: false as const, error: "message is required" };
@@ -202,11 +207,13 @@ export async function messageBot(
     return { ok: false as const, error: BOT_MESSAGE_TOO_LONG };
   }
 
-  const sourceContext = await loadBotMessageContext(deps.prisma, run.sourceMessageId);
+  const batch = options?.batch;
+  const db = batch?.tx ?? deps.prisma;
+  const sourceContext = await loadBotMessageContext(db, run.sourceMessageId);
   const intent = input.intent ?? "request";
   const hop = nextBotMessageHop(sourceContext?.hop);
 
-  const candidates = await deps.prisma.bot.findMany({
+  const candidates = await db.bot.findMany({
     where: {
       spaceId: run.spaceId,
       archivedAt: null,
@@ -222,7 +229,7 @@ export async function messageBot(
     return { ok: false as const, error: unresolvedBotError(candidates, sender.id) };
   }
   if (target.id === sender.id) return { ok: false as const, error: "a bot cannot message itself" };
-  const route = await botMessageRoute(deps.prisma, run, target);
+  const route = await botMessageRoute(db, run, target);
   if ("error" in route) return { ok: false as const, error: route.error };
   const returnFrom = options?.returnFrom;
   const returnsToSender =
@@ -294,248 +301,264 @@ export async function messageBot(
         replayed: true;
       };
   try {
-    committed = await withTransactionRetry(() =>
-      deps.prisma.$transaction(async (tx) => {
-        if (!(await spaceTakesWork(tx, run.spaceId)))
-          return { ok: false as const, error: "this Space is being deleted" };
-        for (const threadId of [run.threadId, targetThreadId].sort()) {
-          await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
-        }
-        // Claim the delivery key inside the transaction so a concurrent retry
-        // either sees the winner or loses on the unique (threadId, clientNonce).
-        if (deliveryKey) {
-          const already = await tx.message.findUnique({
-            where: { threadId_clientNonce: { threadId: targetThreadId, clientNonce: deliveryKey } },
-            select: { id: true },
-          });
-          if (already) return { ok: true as const, replayed: true as const };
-        }
-
-        const senderStillRunning = await tx.run.findFirst({
-          where: {
-            id: run.id,
-            spaceId: run.spaceId,
-            threadId: run.threadId,
-            botId: run.botId,
-            userId: run.userId,
-            status:
-              returnFrom === "ended"
-                ? { in: ["completed", "failed", "cancelled"] }
-                : returnFrom === "waiting"
-                  ? "waiting_input"
-                  : "running",
-          },
-          select: { id: true, teamStep: { select: { execution: true, parentRunId: true } } },
+    const deliver = async (tx: Prisma.TransactionClient) => {
+      if (!(await spaceTakesWork(tx, run.spaceId)))
+        return { ok: false as const, error: "this Space is being deleted" };
+      for (const threadId of [run.threadId, targetThreadId].sort()) {
+        await tx.$queryRaw`SELECT id FROM threads WHERE id = ${threadId} FOR UPDATE`;
+      }
+      // Claim the delivery key inside the transaction so a concurrent retry
+      // either sees the winner or loses on the unique (threadId, clientNonce).
+      if (deliveryKey) {
+        const already = await tx.message.findUnique({
+          where: { threadId_clientNonce: { threadId: targetThreadId, clientNonce: deliveryKey } },
+          select: { id: true },
         });
-        if (!senderStillRunning)
-          return { ok: false as const, error: "source run is no longer active" };
+        if (already) return { ok: true as const, replayed: true as const };
+      }
 
-        // Re-read the target inside the transaction: it can be archived between
-        // resolving it above and committing here.
-        const stillAddressable = await tx.bot.findFirst({
-          where: {
-            id: target.id,
-            spaceId: run.spaceId,
-            archivedAt: null,
-          },
-          select: { id: true, conversationMode: true },
-        });
-        if (!stillAddressable)
-          return { ok: false as const, error: `${target.name} is no longer available` };
-        // The bot can switch between shared and private chats since the route was chosen.
-        if (isPrivateBot(stillAddressable) !== (route.memberUserId !== null))
+      const senderStillRunning = await tx.run.findFirst({
+        where: {
+          id: run.id,
+          spaceId: run.spaceId,
+          threadId: run.threadId,
+          botId: run.botId,
+          userId: run.userId,
+          status:
+            returnFrom === "ended"
+              ? { in: ["completed", "failed", "cancelled"] }
+              : returnFrom === "waiting"
+                ? "waiting_input"
+                : "running",
+        },
+        select: { id: true, teamStep: { select: { execution: true, parentRunId: true } } },
+      });
+      if (!senderStillRunning)
+        return { ok: false as const, error: "source run is no longer active" };
+
+      // Re-read the target inside the transaction: it can be archived between
+      // resolving it above and committing here.
+      const stillAddressable = await tx.bot.findFirst({
+        where: {
+          id: target.id,
+          spaceId: run.spaceId,
+          archivedAt: null,
+        },
+        select: { id: true, conversationMode: true },
+      });
+      if (!stillAddressable)
+        return { ok: false as const, error: `${target.name} is no longer available` };
+      // The bot can switch between shared and private chats since the route was chosen.
+      if (isPrivateBot(stillAddressable) !== (route.memberUserId !== null))
+        return {
+          ok: false as const,
+          error: `${target.name} changed how it keeps chats; try again`,
+        };
+
+      const execution = senderStillRunning.teamStep?.execution;
+      if (execution) {
+        if (intent === "request" && execution.plan && !batch)
+          return { ok: false as const, error: "Add tasks to the current plan." };
+        if (
+          intent === "result" &&
+          execution.plan &&
+          !returnFrom &&
+          sourceContext?.intent === "request" &&
+          sourceContext.fromBotId === target.id
+        )
           return {
             ok: false as const,
-            error: `${target.name} changed how it keeps chats; try again`,
+            error: "Finish your turn with the result. It will be delivered after completion.",
           };
-
-        const execution = senderStillRunning.teamStep?.execution;
-        if (execution) {
-          const error = await claimTeamDelivery(tx, execution, run, target.id, intent);
-          if (error) return { ok: false as const, error };
-        }
-        // Echo into the sender's chat in the same transaction so a failed notify
-        // cannot leave one side delivered and the other blank.
-        const outbound = await createThreadMessageInTransaction(tx, {
-          threadId: run.threadId,
-          role: "bot",
-          blocks: [outboundBlock],
-          botId: run.botId,
-          runId: run.id,
-          clientNonce: returnFrom === "running" ? quietReplyNonce(run.id) : undefined,
-          markUnread: options?.forceUnread === true,
-          allowCancelledRun: returnFrom === "ended",
-          lease: runLeaseFor(deps, run.id),
-        });
-        // The peer may have cleared its chat since sending the update that woke this run.
-        const peerReply = proposedReplyTo
-          ? await tx.message.findUnique({
+        const error = await claimTeamDelivery(tx, execution, run, target.id, intent);
+        if (error) return { ok: false as const, error };
+      }
+      // Echo into the sender's chat in the same transaction so a failed notify
+      // cannot leave one side delivered and the other blank.
+      const outbound = await createThreadMessageInTransaction(tx, {
+        threadId: run.threadId,
+        role: "bot",
+        blocks: [outboundBlock],
+        botId: run.botId,
+        runId: run.id,
+        clientNonce: returnFrom === "running" ? quietReplyNonce(run.id) : undefined,
+        markUnread: options?.forceUnread === true,
+        allowCancelledRun: returnFrom === "ended",
+        lease: runLeaseFor(deps, run.id),
+      });
+      // The peer may have cleared its chat since sending the update that woke this run.
+      const peerReply = proposedReplyTo
+        ? await tx.message.findUnique({
+            where: {
+              id: proposedReplyTo,
+              threadId: targetThreadId,
+              ...(senderStillRunning.teamStep
+                ? { runId: senderStillRunning.teamStep.parentRunId }
+                : {}),
+            },
+            select: { id: true, runId: true },
+          })
+        : null;
+      const replyToPeer = peerReply?.id;
+      // Prefer the request evidenced by the incoming update's own exchange.
+      const peerRun =
+        !execution && returningUpdate && peerReply?.runId
+          ? await tx.run.findFirst({
               where: {
-                id: proposedReplyTo,
+                id: peerReply.runId,
                 threadId: targetThreadId,
-                ...(senderStillRunning.teamStep
-                  ? { runId: senderStillRunning.teamStep.parentRunId }
-                  : {}),
+                botId: target.id,
+                trigger: "bot_message",
+                sourceMessage: { threadId: targetThreadId },
               },
-              select: { id: true, runId: true },
+              select: {
+                sourceMessage: { select: { id: true, blocks: true, replyToMessageId: true } },
+              },
             })
           : null;
-        const replyToPeer = peerReply?.id;
-        // Prefer the request evidenced by the incoming update's own exchange.
-        const peerRun =
-          !execution && returningUpdate && peerReply?.runId
-            ? await tx.run.findFirst({
-                where: {
-                  id: peerReply.runId,
-                  threadId: targetThreadId,
-                  botId: target.id,
-                  trigger: "bot_message",
-                  sourceMessage: { threadId: targetThreadId },
-                },
-                select: {
-                  sourceMessage: { select: { id: true, blocks: true, replyToMessageId: true } },
-                },
-              })
-            : null;
-        const peerSource = peerRun?.sourceMessage;
-        const requestId = peerSource
-          ? (peerSource.replyToMessageId ??
-            (await requestBehindInitialFyi(tx, peerSource, run, target.id)))
-          : undefined;
-        // An interim update's link must not mask the original request the delivery answers.
-        const repliesToRequest =
-          replyToPeer !== undefined &&
-          (sourceContext?.intent === undefined ||
-            sourceContext.intent === "request" ||
-            sourceContext.intent === "question");
-        const linkedRequest =
-          requestId !== undefined
-            ? await findOpenRequestTo(tx, targetThreadId, sender.id, {
-                requestId,
-                repeatableUpdate:
-                  returningUpdate && !hasFiles && (intent === "fyi" || intent === "status")
-                    ? { intent, text: message }
-                    : undefined,
-              })
-            : "unrelated";
-        const openRequest =
-          !execution &&
-          linkedRequest === "unrelated" &&
-          !repliesToRequest &&
-          (intent === "result" || intent === "status")
-            ? await findOpenRequestTo(tx, targetThreadId, sender.id)
-            : linkedRequest;
-        const inferredRequestId = typeof openRequest === "object" ? openRequest.id : undefined;
-        const replyToMessageId = inferredRequestId ?? replyToPeer;
-        // Keep the message in both chats, but don't wake the same peer to answer an
-        // update to an update. Requests, their answers and attachments still wake the peer.
-        const stopUpdateLoop =
-          returningUpdate &&
-          !hasFiles &&
-          inferredRequestId === undefined &&
-          !(await runTurnedToUser(tx, run, {
-            includeQueuedMessages: false,
-            messageLimit: DELIVERY_ACTIVITY_LOOKBACK,
-          }));
-        const markUnread =
-          options?.forceUnread === true ||
-          (openRequest === "unknown" && (stopUpdateLoop || returningFyi));
-        const inboundBlock: MessageBlock = {
-          kind: "bot_message_received",
-          fromBotId: sender.id,
-          fromBotName: sender.name,
+      const peerSource = peerRun?.sourceMessage;
+      const requestId = peerSource
+        ? (peerSource.replyToMessageId ??
+          (await requestBehindInitialFyi(tx, peerSource, run, target.id)))
+        : undefined;
+      // An interim update's link must not mask the original request the delivery answers.
+      const repliesToRequest =
+        replyToPeer !== undefined &&
+        (sourceContext?.intent === undefined ||
+          sourceContext.intent === "request" ||
+          sourceContext.intent === "question");
+      const linkedRequest =
+        requestId !== undefined
+          ? await findOpenRequestTo(tx, targetThreadId, sender.id, {
+              requestId,
+              repeatableUpdate:
+                returningUpdate && !hasFiles && (intent === "fyi" || intent === "status")
+                  ? { intent, text: message }
+                  : undefined,
+            })
+          : "unrelated";
+      const openRequest =
+        !execution &&
+        linkedRequest === "unrelated" &&
+        !repliesToRequest &&
+        (intent === "result" || intent === "status")
+          ? await findOpenRequestTo(tx, targetThreadId, sender.id)
+          : linkedRequest;
+      const inferredRequestId = typeof openRequest === "object" ? openRequest.id : undefined;
+      const replyToMessageId = inferredRequestId ?? replyToPeer;
+      // Keep the message in both chats, but don't wake the same peer to answer an
+      // update to an update. Requests, their answers and attachments still wake the peer.
+      const stopUpdateLoop =
+        returningUpdate &&
+        !hasFiles &&
+        inferredRequestId === undefined &&
+        !(await runTurnedToUser(tx, run, {
+          includeQueuedMessages: false,
+          messageLimit: DELIVERY_ACTIVITY_LOOKBACK,
+        }));
+      const markUnread =
+        options?.forceUnread === true ||
+        (openRequest === "unknown" && (stopUpdateLoop || returningFyi));
+      const inboundBlock: MessageBlock = {
+        kind: "bot_message_received",
+        fromBotId: sender.id,
+        fromBotName: sender.name,
+        text: message,
+        hop,
+        intent,
+        returnToMessageId: outbound.id,
+        ...(input.hasSharedFiles ? { hasSharedFiles: true } : {}),
+        ...(markUnread ? { markUnread: true } : {}),
+      };
+      const inbound = await createThreadMessageInTransaction(tx, {
+        threadId: targetThreadId,
+        role: "user",
+        blocks: [inboundBlock, ...files],
+        replyToMessageId,
+        clientNonce: deliveryKey,
+        markUnread,
+      });
+      let nextRunId: string | undefined;
+      if (!stopUpdateLoop) {
+        const inReplyTo =
+          repliesToRequest || inferredRequestId ? "request" : replyToPeer ? "message" : undefined;
+        const prompt = buildBotMessageWakePrompt({
+          from: sender,
           text: message,
-          hop,
           intent,
-          returnToMessageId: outbound.id,
-          ...(input.hasSharedFiles ? { hasSharedFiles: true } : {}),
-          ...(markUnread ? { markUnread: true } : {}),
-        };
-        const inbound = await createThreadMessageInTransaction(tx, {
+          inReplyTo,
+          alwaysShown: openRequest === "unknown",
+        });
+        const recipient = {
+          spaceId: run.spaceId,
+          botId: target.id,
           threadId: targetThreadId,
+          userId: run.userId,
+          status: "queued",
+        };
+        const task = await tx.task.create({ data: { ...recipient, prompt } });
+        const nextRun = await tx.run.create({
+          data: {
+            ...recipient,
+            taskId: task.id,
+            trigger: "bot_message",
+            sourceMessageId: inbound.id,
+          },
+          select: { id: true },
+        });
+        nextRunId = nextRun.id;
+        if (execution)
+          await tx.botTeamStep.create({
+            data: { id: nextRun.id, executionId: execution.id, parentRunId: run.id },
+          });
+        await tx.message.update({ where: { id: inbound.id }, data: { runId: nextRunId } });
+      }
+      const inboundEvent = await appendEventInTransaction(tx, {
+        spaceId: run.spaceId,
+        threadId: targetThreadId,
+        botId: target.id,
+        type: "thread.message.created",
+        runId: nextRunId,
+        payload: {
+          messageId: inbound.id,
+          seq: inbound.seq,
           role: "user",
           blocks: [inboundBlock, ...files],
           replyToMessageId,
-          clientNonce: deliveryKey,
-          markUnread,
-        });
-        let nextRunId: string | undefined;
-        if (!stopUpdateLoop) {
-          const inReplyTo =
-            repliesToRequest || inferredRequestId ? "request" : replyToPeer ? "message" : undefined;
-          const prompt = buildBotMessageWakePrompt({
-            from: sender,
-            text: message,
-            intent,
-            inReplyTo,
-            alwaysShown: openRequest === "unknown",
-          });
-          const recipient = {
-            spaceId: run.spaceId,
-            botId: target.id,
-            threadId: targetThreadId,
-            userId: run.userId,
-            status: "queued",
-          };
-          const task = await tx.task.create({ data: { ...recipient, prompt } });
-          const nextRun = await tx.run.create({
-            data: {
-              ...recipient,
-              taskId: task.id,
-              trigger: "bot_message",
-              sourceMessageId: inbound.id,
-            },
-            select: { id: true },
-          });
-          nextRunId = nextRun.id;
-          if (execution)
-            await tx.botTeamStep.create({
-              data: { id: nextRun.id, executionId: execution.id, parentRunId: run.id },
-            });
-          await tx.message.update({ where: { id: inbound.id }, data: { runId: nextRunId } });
-        }
-        const inboundEvent = await appendEventInTransaction(tx, {
-          spaceId: run.spaceId,
-          threadId: targetThreadId,
-          botId: target.id,
-          type: "thread.message.created",
-          runId: nextRunId,
-          payload: {
-            messageId: inbound.id,
-            seq: inbound.seq,
-            role: "user",
-            blocks: [inboundBlock, ...files],
-            replyToMessageId,
-          },
-        });
-        const outboundEvent = await appendEventInTransaction(tx, {
-          spaceId: run.spaceId,
-          threadId: run.threadId,
-          botId: run.botId,
-          type: "thread.message.created",
-          runId: run.id,
-          allowCancelledRun: returnFrom === "ended",
-          lease: runLeaseFor(deps, run.id),
-          payload: {
-            messageId: outbound.id,
-            // Quiet sends do not anchor the New divider in a live chat.
-            ...(options?.forceUnread ? { seq: outbound.seq } : {}),
-            role: "bot",
-            blocks: [outboundBlock],
-          },
-        });
-        return {
-          ok: true as const,
-          runId: nextRunId,
-          targetEventSeq: inboundEvent.seq,
-          senderEventSeq: outboundEvent.seq,
-        };
-      }, THREAD_LOCK_TRANSACTION_OPTIONS),
-    );
+        },
+      });
+      const outboundEvent = await appendEventInTransaction(tx, {
+        spaceId: run.spaceId,
+        threadId: run.threadId,
+        botId: run.botId,
+        type: "thread.message.created",
+        runId: run.id,
+        allowCancelledRun: returnFrom === "ended",
+        lease: runLeaseFor(deps, run.id),
+        payload: {
+          messageId: outbound.id,
+          // Quiet sends do not anchor the New divider in a live chat.
+          ...(options?.forceUnread ? { seq: outbound.seq } : {}),
+          role: "bot",
+          blocks: [outboundBlock],
+        },
+      });
+      return {
+        ok: true as const,
+        runId: nextRunId,
+        targetEventSeq: inboundEvent.seq,
+        senderEventSeq: outboundEvent.seq,
+      };
+    };
+    committed = batch
+      ? await deliver(batch.tx)
+      : await withTransactionRetry(() =>
+          deps.prisma.$transaction(deliver, THREAD_LOCK_TRANSACTION_OPTIONS),
+        );
   } catch (error) {
     // Two concurrent retries can both miss the in-transaction lookup; the
     // loser hits the unique key. Treat that as a successful replay.
-    if (deliveryKey && isUniqueViolation(error)) {
+    if (!batch && deliveryKey && isUniqueViolation(error)) {
       const winner = await deps.prisma.message.findUnique({
         where: { threadId_clientNonce: { threadId: targetThreadId, clientNonce: deliveryKey } },
         select: { id: true },
@@ -547,16 +570,22 @@ export async function messageBot(
   if ("replayed" in committed) return replayed();
   if (!committed.ok) return committed;
 
-  await deps.events.notify(targetThreadId, committed.targetEventSeq);
-  await deps.events.notify(run.threadId, committed.senderEventSeq);
-  if (committed.runId) {
-    await wakeRun(deps.jobs, committed.runId);
-    if (run.teamStep) await deps.events.publishSpaceChange?.(run.spaceId, "runs");
-  } else {
-    getLogger().info("bot_message.reply_loop_stopped", { runId: run.id, hop });
-  }
+  const { targetEventSeq, senderEventSeq, runId } = committed;
+  const notify = async () => {
+    await deps.events.notify(targetThreadId, targetEventSeq);
+    await deps.events.notify(run.threadId, senderEventSeq);
+    if (runId) {
+      await wakeRun(deps.jobs, runId);
+      if (run.teamStep) await deps.events.publishSpaceChange?.(run.spaceId, "runs");
+    } else {
+      getLogger().info("bot_message.reply_loop_stopped", { runId: run.id, hop });
+    }
+  };
+  if (batch) batch.after.push(notify);
+  else await notify();
   return {
     ok: true as const,
+    ...(batch ? { runId } : {}),
     botId: target.id,
     name: target.name,
     delivered: message,

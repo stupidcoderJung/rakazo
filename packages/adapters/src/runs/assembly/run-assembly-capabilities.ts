@@ -40,7 +40,7 @@ import { grantedPhones } from "../../devices/registry/paired-phones.js";
 import { PHONE_APP_USAGE_TOOL } from "../../devices/tools/phone-app-usage.tool-definition.js";
 import type { RunMediaSources } from "../../media/media-sources.js";
 import { teamChatRunCapabilities } from "../../messaging/team-chat/team-chat-tools.js";
-import { recipientScope } from "../../messaging/team-delivery.js";
+import { executionRoster, recipientScope } from "../../messaging/team-delivery.js";
 import { approvedModelCreditOffering } from "../../model-credits/offerings.js";
 import { resolveDeploymentModel } from "../../models/deployment-model.js";
 import {
@@ -82,6 +82,7 @@ import { agentConnectionTools } from "../../tools/builtin.tool-definition.js";
 import type { RunExecutorServices, RunHold } from "../lifecycle/run-attempt.js";
 import { APPROVED_EFFECT_REPLAY_ORDER } from "../lifecycle/run-effects.js";
 import { createRunWorkspaceCheckpoint, failRunBeforeTurn } from "../lifecycle/run-lifecycle.js";
+import { planningTool } from "../teams/team-plan.tool-definition.js";
 import {
   BUILTIN_AGENT_TOOL_NAMES,
   dispatchToolName,
@@ -896,10 +897,14 @@ export async function selectRunTools(
       ? agentConnectionTools.filter((tool) => !disabledBuiltinTools.has(tool.name))
       : []),
   ];
-  const strategicBuiltins = filterStrategicInitiativeTools(builtins, {
-    trigger: run.trigger,
-    clientNonce: run.clientNonce,
-  });
+  const lead = run.teamStep && executionRoster(run.teamStep.execution).members[0]?.botId === bot.id;
+  const strategicBuiltins = filterStrategicInitiativeTools(
+    lead ? builtins.map(planningTool) : builtins,
+    {
+      trigger: run.trigger,
+      clientNonce: run.clientNonce,
+    },
+  );
   // Connector and MCP results are other services' text, which a routine with its owner's computer
   // never reads (see selectBuiltinToolsForRun's ownPromptOnly).
   const exposedConnectorTools = ownerComputerRoutine

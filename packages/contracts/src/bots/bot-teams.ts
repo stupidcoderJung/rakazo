@@ -5,6 +5,7 @@ import { ATTACHMENT_COUNT_CEILING } from "../threads/attachments.js";
 import { BotMessageIntent } from "../threads/message-blocks.js";
 import { THREAD_MESSAGE_TEXT_MAX_LENGTH } from "../threads/thread.js";
 import { threadSendOutput } from "../threads/thread-send.js";
+import { TeamPlanSchema } from "./team-plan.js";
 
 export const TEAM_NAME_LIMIT = 100;
 export const TEAM_ROLE_LIMIT = 300;
@@ -66,6 +67,11 @@ const teamStep = z.object({
   intent: BotMessageIntent.optional(),
   instruction: z.string(),
   result: z.string(),
+  error: z.string().nullable().optional(),
+  timeline: z
+    .array(z.object({ status: RunStatus.nullable(), start: IsoDate, end: IsoDate.nullable() }))
+    .optional(),
+  files: z.array(z.object({ id: Id, name: z.string() })).optional(),
   createdAt: IsoDate,
   startedAt: IsoDate.nullable(),
   completedAt: IsoDate.nullable(),
@@ -79,9 +85,9 @@ const summary = z.object({
   version: z.number().int(),
   createdAt: IsoDate,
   goal: z.string(),
-  status: z.enum(["working", "waiting", "failed", "stopping", "cancelled", "completed"]),
+  status: z.enum(["working", "waiting", "review", "failed", "stopping", "cancelled", "completed"]),
 });
-const execution = summary.extend({ steps: z.array(teamStep) });
+const execution = summary.extend({ steps: z.array(teamStep), tasks: TeamPlanSchema.shape.tasks });
 export type TeamExecution = z.infer<typeof execution>;
 export type TeamStep = z.infer<typeof teamStep>;
 export const botTeamsRpc = {

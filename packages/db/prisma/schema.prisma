@@ -3538,6 +3538,7 @@ model BotTeamExecution {
   userId          String
   version         Int
   definition      Json
+  plan            Json?
   deliveries      Int        @default(0)
   stoppedAt       DateTime?
   createdAt       DateTime   @default(now())

@@ -10,11 +10,11 @@ import { formatRelativeTime, runStatusLabel } from "@rakazo/i18n/activity";
 import { router } from "expo-router";
 import { useState } from "react";
 import { Alert } from "react-native";
-import { useSpaceChanges } from "../../lib/api/roster-signals";
+import { useSpaceChanges, useSpaceConnected } from "../../lib/api/roster-signals";
 import { errorText } from "../../lib/api/user-error";
 import type { PickedAttachment } from "../../lib/composer/pick-attachments";
 import { pickDocuments } from "../../lib/composer/pick-attachments";
-import { refreshRpcQueries, rpcQuery, useSave } from "../../lib/query/query";
+import { refreshRpcQueriesAfterInFlight, rpcQuery, useSave } from "../../lib/query/query";
 import { useScreenQuery } from "../../lib/query/screen-query";
 import { FormModalSheet } from "../native/form-modal-sheet";
 import { SettingsGroup, SettingsInputRow, SettingsRow } from "../settings/settings-group";
@@ -29,6 +29,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<PickedAttachment[]>([]);
   const me = useScreenQuery(rpcQuery("me"));
+  const connected = useSpaceConnected();
   const read = rpcQuery("botTeams/history", { teamId: team.id, before });
   const history = useScreenQuery(read);
   const current = useScreenQuery(rpcQuery("botTeams/execution", { id: id ?? "" }), {
@@ -37,8 +38,8 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
   useSpaceChanges(
     "runs",
     () => {
-      void refreshRpcQueries("botTeams/history");
-      if (id) void refreshRpcQueries("botTeams/execution");
+      void refreshRpcQueriesAfterInFlight("botTeams/history");
+      if (id) void refreshRpcQueriesAfterInFlight("botTeams/execution");
     },
     true,
   );
@@ -101,9 +102,10 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
       busy={start.pending}
       automaticallyAdjustKeyboardInsets
       confirmLabel={!id && !team.archived && lead ? t`Start` : undefined}
-      canConfirm={!!text.trim() && !history.error}
+      canConfirm={connected && !!text.trim() && !history.error}
       onConfirm={() => start.run()}
     >
+      {!connected ? <SettingsRow title={t`Reconnecting…`} /> : null}
       {id ? (
         <>
           <SettingsGroup>
@@ -115,7 +117,13 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
               onPress={() => void current.refetch()}
             />
           ) : current.data?.teamId === team.id ? (
-            <Execution key={id} run={current.data} bots={bots} onClose={onClose} />
+            <Execution
+              key={id}
+              run={current.data}
+              bots={bots}
+              onClose={onClose}
+              connected={connected && !current.isFetching}
+            />
           ) : (
             <LoadingIndicator />
           )}
@@ -199,10 +207,12 @@ function Execution({
   run,
   bots,
   onClose,
+  connected,
 }: {
   run: TeamExecution;
   bots: ListedBot[];
   onClose: () => void;
+  connected: boolean;
 }) {
   const { t, i18n } = useLingui();
   const [selected, setSelected] = useState<string>();
@@ -214,35 +224,50 @@ function Execution({
     ],
     onFailed: (error) => Alert.alert(errorText(error, t`Could not stop request`)),
   });
-  const graph = teamGraph(run.steps);
+  const graph = teamGraph(run.steps, run.tasks);
   const name = (step: TeamStep) => bots.find((b) => b.id === step.botId)?.name ?? t`Unavailable`;
   return (
     <>
       {graph.map((node) => {
-        const { step, parentId } = node;
+        const { step } = node;
         const active = currentTeamStep(node);
-        const expanded = step.id === selected;
-        const parent = graph.find((n) => n.step.id === parentId);
-        const children = graph.filter((n) => n.parentId === step.id);
+        const expanded =
+          step.id === selected ||
+          (!!node.task &&
+            selected === `pending.${node.task.key}` &&
+            node.task.attempts[0]?.runId === step.id);
+        const parents = graph.filter((n) => node.inputs.includes(n.step.id));
+        const children = graph.filter((n) => n.inputs.includes(step.id));
         return (
           <SettingsGroup key={step.id}>
             <SettingsRow
               title={name(step)}
-              detail={step.intent === "result" ? t`Review` : step.instruction.slice(0, 100)}
-              value={runStatusLabel(active.status)}
+              detail={
+                node.task?.purpose ??
+                (step.intent === "result" ? t`Review` : step.instruction.slice(0, 100))
+              }
+              value={node.planned ? t`Waiting on tasks` : runStatusLabel(active.status)}
               chevron={expanded ? "down" : "right"}
               accessibilityState={{ expanded }}
               onPress={() => setSelected(expanded ? undefined : step.id)}
             />
             {expanded ? (
               <>
-                {parent ? (
+                {active.error ? <SettingsRow title={active.error} /> : null}
+                {node.task ? <SettingsRow title={node.task.deliverable} /> : null}
+                {parents.map((parent) => (
                   <SettingsRow
+                    key={parent.step.id}
                     title={t`From ${name(parent.step)}`}
                     onPress={() => setSelected(parent.step.id)}
                   />
-                ) : null}
-                {node.messages.map((message) => (
+                ))}
+                {node.messages
+                  .flatMap((message) => message.files ?? [])
+                  .map((file) => (
+                    <SettingsRow key={file.id} title={file.name} />
+                  ))}
+                {node.messages.flatMap((message) => [
                   <SettingsRow
                     key={message.id}
                     title={message.instruction || name(message)}
@@ -250,8 +275,18 @@ function Execution({
                     value={new Date(message.startedAt ?? message.createdAt).toLocaleString(
                       i18n.locale,
                     )}
-                  />
-                ))}
+                  />,
+                  ...(message.timeline ?? []).map((attempt, i) => (
+                    <SettingsRow
+                      key={`${message.id}.${i}`}
+                      title={attempt.status ? runStatusLabel(attempt.status) : t`Interrupted`}
+                      detail={[attempt.start, attempt.end]
+                        .filter(Boolean)
+                        .map((when) => new Date(when!).toLocaleTimeString(i18n.locale))
+                        .join(" – ")}
+                    />
+                  )),
+                ])}
                 {children.map((n) => (
                   <SettingsRow
                     key={n.step.id}
@@ -279,7 +314,7 @@ function Execution({
           <SettingsRow
             destructive
             title={stop.pending ? t`Stopping…` : t`Stop request`}
-            disabled={stop.pending}
+            disabled={stop.pending || !connected}
             onPress={() =>
               Alert.alert(
                 t`Stop this request?`,

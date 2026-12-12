@@ -37,4 +37,24 @@ it("keeps questions with the task, preserves both branches and separates lead wo
   ]);
   expect(graph[2]!.messages.map((m) => m.id)).toEqual(["cover", "ask", "answer"]);
   expect(currentTeamStep(graph[2]!).id).toBe("ask");
+  const planned = teamGraph(
+    steps,
+    ["article", "cover", "join"].map((key) => ({
+      key,
+      purpose: key,
+      deliverable: key,
+      botId: key,
+      requiredTools: [],
+      dependsOn: key === "join" ? ["article", "cover"] : [],
+      attempts: key === "join" ? [] : [{ runId: key }],
+    })),
+  );
+  expect(planned.find((n) => n.task?.key === "join")).toMatchObject({
+    inputs: ["article", "cover"],
+    level: 2,
+    planned: true,
+    messages: [],
+  });
+  expect(planned.map((n) => n.step.id)).toEqual(["lead", "article", "cover", "pending.join"]);
+  expect(planned[1]!.messages.map((m) => m.id)).toEqual(["article", "review"]);
 });
