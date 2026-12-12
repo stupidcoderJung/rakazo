@@ -209,10 +209,11 @@ export function createBackgroundJobHandlers(deps: {
 
   return {
     "cli.profile.cleanup": async (payload) => {
-      if ("deletedUserId" in payload) {
+      if ("deletedUserId" in payload || payload.afterOwnerDeletion) {
+        const id = "deletedUserId" in payload ? payload.deletedUserId : payload.userId;
         const user = await runAsSystem("check that the CLI owner was deleted", () =>
           deps.prisma.user.findUnique({
-            where: { id: payload.deletedUserId },
+            where: { id },
             select: { id: true },
           }),
         );

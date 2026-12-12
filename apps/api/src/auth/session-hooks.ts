@@ -1,10 +1,12 @@
 import type { PrismaPushTokenStore, WorkActivities } from "@rakazo/adapters";
 import {
+  connectablePersonalCli,
   ownerCliCleanupJob,
   ownerCliProfileRoot,
   removeLegacyCliAccounts,
   removeOwnerCliAccounts,
   removePiUserSessions,
+  savedCliProfileId,
 } from "@rakazo/adapters";
 import type { AuthEnv } from "@rakazo/auth";
 import type { ThreadEvents } from "@rakazo/db";
@@ -29,6 +31,24 @@ type AccountDeletionDeps = {
   workActivities: WorkActivities | undefined;
 };
 
+/** The mount can be temporarily disabled. Only a known host login has no files to retire. */
+async function needsCliCleanup({ prisma, secrets }: SpaceDeletionDeps, userId: string) {
+  if (ownerCliProfileRoot()) return true;
+  const credentials = await prisma.userModelCredential.findMany({
+    where: { userId },
+    select: { provider: true, secretId: true },
+  });
+  for (const { provider, secretId } of credentials) {
+    if (!connectablePersonalCli(provider)?.descriptor.forOwnerHome) continue;
+    const row = await prisma.secret.findFirst({
+      where: { id: secretId, userId, spaceId: null },
+      select: { ciphertext: true },
+    });
+    if (!row || (await savedCliProfileId(secrets, row.ciphertext, secretId)) !== null) return true;
+  }
+  return false;
+}
+
 /** The same teardown and seat reconciliation for self-service and operator deletion. */
 export function accountDeletionHooks(
   deps: AccountDeletionDeps,
@@ -42,7 +62,7 @@ export function accountDeletionHooks(
     beforeDeleteUser: async (userId) => {
       // Both deletion entry points run this hook before they may delete the user.
       // A crash after commit must leave a cleanup job even if afterDeleteUser never runs.
-      if (ownerCliProfileRoot())
+      if (await needsCliCleanup(spaceDeletion, userId))
         await spaceDeletion.jobs.enqueue({
           name: "cli.profile.cleanup",
           payload: { deletedUserId: userId },
@@ -52,8 +72,17 @@ export function accountDeletionHooks(
       // Calendar cleanup and billing run under the Space claims, before content teardown.
       await deleteAccountContent({ ...spaceDeletion, events: deps.events, billing }, userId);
       // Legacy profile names need the credential records before the account is removed.
-      await removeLegacyCliAccounts(userId, prisma, spaceDeletion.secrets, (provider, profileId) =>
-        spaceDeletion.jobs.enqueue(ownerCliCleanupJob(provider, userId, profileId)),
+      await removeLegacyCliAccounts(
+        userId,
+        prisma,
+        spaceDeletion.secrets,
+        (provider, profileId) => {
+          const job = ownerCliCleanupJob(provider, userId, profileId);
+          return spaceDeletion.jobs.enqueue({
+            ...job,
+            payload: { ...job.payload, afterOwnerDeletion: true },
+          });
+        },
       );
       await removePiUserSessions(dataDir, userId);
       await logged("push token removal failed", pushTokens.remove(userId));

@@ -54,6 +54,9 @@ it("keeps legacy cleanup retryable before deleting the account when the mount is
   const enqueue = vi.fn(async () => {});
   await removeLegacyCliAccounts("member", prisma, store, enqueue);
   expect(enqueue).toHaveBeenCalledWith(provider, profileId);
+  vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", undefined);
+  await removeLegacyCliAccounts("member", prisma, store, enqueue);
+  expect(enqueue).toHaveBeenCalledTimes(2);
   enqueue.mockRejectedValueOnce(new Error("queue unavailable"));
   await expect(removeLegacyCliAccounts("member", prisma, store, enqueue)).rejects.toThrow(
     "queue unavailable",

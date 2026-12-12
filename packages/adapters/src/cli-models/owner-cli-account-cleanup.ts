@@ -3,7 +3,7 @@ import type { SecretStore } from "@rakazo/adapter-kit";
 import { ConnectionSetupError } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
-import { parseModelSecret } from "../models/model-secret.js";
+import { savedCliProfileId } from "../models/model-secret.js";
 import { connectableAgentClis } from "./agent-clis.js";
 import {
   checkOwnerProfileRoot,
@@ -19,7 +19,7 @@ export async function removeLegacyCliAccounts(
   retryRemoval: (provider: string, profileId: string) => Promise<void>,
 ) {
   const root = ownerCliProfileRoot();
-  if (!root || !ownerId) return;
+  if (!ownerId) return;
   const providers = connectableAgentClis()
     .filter((cli) => cli.forOwnerHome)
     .map((cli) => cli.id);
@@ -28,19 +28,19 @@ export async function removeLegacyCliAccounts(
     select: { provider: true, secretId: true },
   });
   for (const credential of credentials) {
-    if (!secrets?.load)
-      throw new ConnectionSetupError(
-        "Open the configured secret store to retire old CLI profiles.",
-      );
     const row = await prisma.secret.findFirstOrThrow({
       where: { id: credential.secretId, userId: ownerId, spaceId: null },
       select: { ciphertext: true },
     });
-    const secret = parseModelSecret(await secrets.load(row.ciphertext, credential.secretId));
-    if (secret.kind !== "cli" || !secret.profileId) continue;
+    const profileId = await savedCliProfileId(secrets, row.ciphertext, credential.secretId);
+    if (!profileId) continue;
+    if (!root) {
+      await retryRemoval(credential.provider, profileId);
+      continue;
+    }
     try {
       await checkOwnerProfileRoot(root);
-      await rm(legacyProfileDirectory(root, credential.provider, ownerId, secret.profileId), {
+      await rm(legacyProfileDirectory(root, credential.provider, ownerId, profileId), {
         recursive: true,
         force: true,
       });
@@ -48,7 +48,7 @@ export async function removeLegacyCliAccounts(
       getLogger().error("legacy CLI removal failed", error);
       // The account cascade deletes the only mapping to this immutable generation.
       // Hand it to the durable profile job before allowing that cascade to proceed.
-      await retryRemoval(credential.provider, secret.profileId);
+      await retryRemoval(credential.provider, profileId);
     }
   }
 }

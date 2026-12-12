@@ -81,6 +81,9 @@ it.skipIf(process.platform !== "linux")(
       await expect(cleanup(profile)).resolves.toBeUndefined();
       user.findUnique.mockResolvedValue({ id: profile.userId });
       await expect(cleanup(account)).rejects.toThrow("CLI owner has not been deleted");
+      await expect(
+        cleanup({ ...profile, profileId: "current", afterOwnerDeletion: true }),
+      ).rejects.toThrow("CLI owner has not been deleted");
       await expect(stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
       expect((await stat(current)).isDirectory()).toBe(true);
     } finally {
