@@ -170,8 +170,8 @@ export function useThreadSync({
   const terminalRunReceipts = useRef(new Set<string>());
 
   /**
-   * Each chat's last snapshot, so reopening it paints at once. The live load and
-   * subscription still run and replace it, so it is only ever a first frame.
+   * The latest message window for each chat. A matching head cursor lets a revisit
+   * keep the cached window and start the subscription from that cursor.
    */
   function cachedThreadKey(target: { botId: string } | { groupId: string }) {
     return queries.threads.get.queryKey({ input: target });
@@ -258,11 +258,12 @@ export function useThreadSync({
       rpc.threads.get({ groupId: id }, signal ? { signal } : undefined));
     markOnce("rk:renderer:thread-response");
     if (activeGroupId.current !== id || request !== groupRefreshEpoch.current) return snap;
+    const viewIsExpanded = expandedHistoryThread.current === snap.threadId;
     const reconciled = reconcileRefreshedThread(
       snapshotRef.current,
       snap,
       computerRef.current,
-      expandedHistoryThread.current === snap.threadId,
+      viewIsExpanded,
     );
     // Re-read the scroller: the await gave a chat switch time to remount the
     // transcript, so the pre-request element may now be detached. The replacement
@@ -271,7 +272,7 @@ export function useThreadSync({
     const transcriptRemounted = scrollElement !== null && scrollElement !== preRequestElement;
     webLogoAvatarActivity.reconcile(snap);
     commitSnapshot(reconciled.snapshot);
-    queryClient.setQueryData(threadKey, reconciled.snapshot);
+    queryClient.setQueryData(threadKey, viewIsExpanded ? snap : reconciled.snapshot);
     noteThreadCached(threadKey);
     if (!computerOpenRef.current) commitComputer(null);
     setRoutines([]);
@@ -321,15 +322,16 @@ export function useThreadSync({
     // can start at the top; only stick if no scroll occurred during the load.
     const scrollElement = messageScroll.current;
     const transcriptRemounted = scrollElement !== null && scrollElement !== preRequestElement;
+    const viewIsExpanded = expandedHistoryThread.current === snap.threadId;
     const reconciled = reconcileRefreshedThread(
       snapshotRef.current,
       snap,
       computerRef.current,
-      expandedHistoryThread.current === snap.threadId,
+      viewIsExpanded,
     );
     webLogoAvatarActivity.reconcile(snap);
     commitSnapshot(reconciled.snapshot);
-    queryClient.setQueryData(threadKey, reconciled.snapshot);
+    queryClient.setQueryData(threadKey, viewIsExpanded ? snap : reconciled.snapshot);
     noteThreadCached(threadKey);
     commitComputer(reconciled.computer);
     cacheComputerFor(id, { computer: reconciled.computer });
@@ -554,7 +556,11 @@ export function useThreadSync({
       abort.abort();
       webLogoAvatarActivity.resetSource(avatarSource);
       const left = snapshotRef.current;
-      if (left?.botId === active.id && !left.groupId) {
+      if (
+        left?.botId === active.id &&
+        !left.groupId &&
+        expandedHistoryThread.current !== left.threadId
+      ) {
         queryClient.setQueryData(threadKey, left);
         noteThreadCached(threadKey);
       }
@@ -666,7 +672,7 @@ export function useThreadSync({
       abort.abort();
       webLogoAvatarActivity.resetSource(avatarSource);
       const left = snapshotRef.current;
-      if (left?.groupId === groupId) {
+      if (left?.groupId === groupId && expandedHistoryThread.current !== left.threadId) {
         queryClient.setQueryData(threadKey, left);
         noteThreadCached(threadKey);
       }

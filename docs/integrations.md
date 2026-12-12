@@ -49,6 +49,7 @@ The **+** in **Integrations** adds tools that aren't in the catalog:
 - **OpenAPI** and **GraphQL**: point at an API's description and the bot can call it.
 - **Executor**: a tool gateway you sign in to with your Executor account. For a self-hosted
   Executor, change the URL to its own `/mcp` address.
+- **From GitHub**: install a plugin from its repository. See [Build a plugin](./build-a-plugin.md).
 
 Choose an authentication method (**No auth**, **Bearer token** or **API key header**) and then
 **Verify and add**. Credentials are encrypted and never sent to the model.

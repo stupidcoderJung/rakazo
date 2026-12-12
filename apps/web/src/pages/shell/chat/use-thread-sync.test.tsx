@@ -977,3 +977,42 @@ it("refetches threads.get on revisit when threads.head has moved ahead of the ca
   expect(initial).toBe(fresh);
   act(() => root.unmount());
 });
+
+it.each([false, true])(
+  "keeps the latest message window in the revisit cache after viewing older history (group: %s)",
+  async (inGroup) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const latest = {
+      ...(inGroup ? { groupId: "group-1" } : { botId: "bot-1" }),
+      threadId: "thread-1",
+      cursor: 42,
+      messages: [],
+      olderCursor: 40,
+      run: null,
+    } as unknown as ThreadSnapshot;
+    const input = syncInput({
+      inGroup,
+      get: vi.fn(async () => latest),
+      commitSnapshot: vi.fn(),
+    });
+
+    function Probe() {
+      useThreadSync(input);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    await act(async () => root.render(createElement(Probe)));
+
+    const older = { ...latest, olderCursor: 10 };
+    input.thread.snapshotRef.current = older;
+    input.thread.expandedHistoryThread.current = older.threadId;
+    await act(async () => {
+      await vi.mocked(runThreadSubscription).mock.calls[0]![0].loadInitial();
+    });
+    expect(queryClient.setQueryData).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(queryClient.setQueryData).mock.calls[0]![1]).toBe(latest);
+
+    act(() => root.unmount());
+    expect(queryClient.setQueryData).toHaveBeenCalledTimes(1);
+  },
+);
