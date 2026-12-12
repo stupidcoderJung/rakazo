@@ -12,6 +12,7 @@ import type {
   TeamTemplate,
   TeamUsage,
   Ticket,
+  WikiWrite,
 } from "@rakazo/contracts";
 import { TEAM_ASSIGNMENT_LIMIT, TEAM_CALL_LIMIT, TEAM_PROCESSING_MS } from "@rakazo/contracts";
 import { formatCron, formatShortHistoryDate, routineRunLateness, templateRole } from "@rakazo/core";
@@ -353,4 +354,45 @@ export function teamTemplateLabels(template: TeamTemplate) {
     return { key: task.key, label: `${i + 1}. ${who}`, detail };
   });
   return { roles, peers, steps };
+}
+
+export function wikiByline(item: {
+  version: number | null;
+  author: string;
+  bot: boolean;
+  at: string;
+  restoredFrom?: number | null;
+}) {
+  const { author, restoredFrom } = item;
+  return [
+    item.version ? `v${item.version}` : "",
+    restoredFrom ? t`Restored from v${restoredFrom}` : "",
+    item.bot ? t`${author} (bot)` : author,
+    new Date(item.at).toLocaleString(),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+export function wikiEditLabel(draft?: WikiWrite) {
+  switch (draft?.action) {
+    case "create":
+      return t`New page`;
+    case "edit":
+      return t`Edit page`;
+    case "restore":
+      return t`Restore v${draft.from}?`;
+    case "comment":
+      return t`Add comment`;
+    default:
+      return t`Wiki`;
+  }
+}
+export function wikiLinkOptions(items: { id: string; team: string; at: string }[] = []) {
+  return [
+    { value: "none", label: t`No request` },
+    ...items.map((item) => ({
+      value: item.id,
+      label: [item.team, new Date(item.at).toLocaleString()].join(" · "),
+    })),
+  ];
 }

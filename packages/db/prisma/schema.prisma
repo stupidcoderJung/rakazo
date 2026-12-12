@@ -970,6 +970,7 @@ model Member {
 }
 
 model Space {
+  wikiEntries WikiEntry[]
   teamTemplates BotTeamTemplate[]
   botTeams BotTeam[]
   meetingSessions MeetingSession[]
@@ -3513,6 +3514,29 @@ model IntegrationProviderConfig {
   updatedAt  DateTime @updatedAt
 
   @@map("integration_provider_configs")
+}
+
+/// Page revisions have a positive version. Comments have none. Only the current marker changes.
+model WikiEntry {
+  id            String   @id @default(cuid())
+  spaceId       String
+  space         Space    @relation(fields:[spaceId],references:[id],onDelete:Cascade)
+  pageId        String
+  version       Int?
+  current       Boolean  @default(false)
+  userId        String
+  botId         String?
+  accountVersion Int?
+  executionId   String?
+  restoredFrom  Int?
+  nonce         String
+  content       Json
+  createdAt     DateTime @default(now())
+  @@unique([spaceId,nonce])
+  @@unique([spaceId,pageId,version])
+  @@index([spaceId,current,id])
+  @@index([spaceId,pageId,id])
+  @@map("wiki_entries")
 }
 
 model BotTeamTemplate {

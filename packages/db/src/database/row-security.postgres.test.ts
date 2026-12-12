@@ -499,6 +499,18 @@ describePostgres("row-level security (PostgreSQL)", () => {
           data: { spaceId: t.spaceId, userId: t.userId, clientNonce: "example", plan: {} },
         }),
       );
+      keep(
+        "wikiEntry",
+        await o.wikiEntry.create({
+          data: {
+            spaceId: t.spaceId,
+            userId: t.userId,
+            nonce: "example",
+            pageId: "page",
+            content: {},
+          },
+        }),
+      );
       const execution = keep(
         "botTeamExecution",
         await o.botTeamExecution.create({

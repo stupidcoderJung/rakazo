@@ -138,6 +138,92 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
         ).rejects.toMatchObject({ code: "NOT_FOUND" });
       });
       await runAsTenant(actor, async () => {
+        const createdAt = new Date();
+        const membership = (who: Actor) => ({
+          userId: who.userId,
+          id: randomUUID(),
+          role: "member",
+          createdAt,
+          organizationId: org,
+        });
+        await db.member.createMany({ data: [actor, other].map(membership) });
+        await db.spaceMember.createMany({
+          data: [actor, other, outside].map((who) => ({
+            ...membership(who),
+            spaceId: who.spaceId,
+          })),
+        });
+        const first = {
+          action: "create" as const,
+          title: "Library hours",
+          text: "금요일 재개관",
+          clientNonce: randomUUID(),
+          executionId: execution.id,
+        };
+        const [page, replayPage] = await Promise.all([api.wikiWrite(first), api.wikiWrite(first)]);
+        expect(page).toEqual(replayPage);
+        const { pageId } = page;
+        const reader = client(other);
+        expect((await reader.wikiSearch({ query: "LIBRARY" })).pages).toHaveLength(1);
+        expect((await reader.wikiSearch({ query: "재개관" })).pages[0]?.pageId).toBe(pageId);
+        expect((await reader.wikiRead({ pageId })).executionId).toBeUndefined();
+        expect((await api.wikiRead({ pageId })).executionId).toEqual(execution.id);
+        await expect(
+          reader.wikiWrite({ ...first, clientNonce: randomUUID() }),
+        ).rejects.toMatchObject({ code: "NOT_FOUND" });
+        await runAsTenant(outside, async () => {
+          expect((await client(outside).wikiSearch({ query: "" })).pages).toEqual([]);
+          await expect(client(outside).wikiRead({ pageId })).rejects.toMatchObject({
+            code: "NOT_FOUND",
+          });
+          await expect(
+            client(outside).wikiWrite({
+              action: "comment",
+              pageId,
+              text: "hidden",
+              clientNonce: randomUUID(),
+            }),
+          ).rejects.toMatchObject({ code: "NOT_FOUND" });
+        });
+        const simultaneous = await Promise.allSettled(
+          [reader, api].map((c, i) =>
+            c.wikiWrite({
+              ...page,
+              action: "edit",
+              title: first.title,
+              text: String(i),
+              clientNonce: randomUUID(),
+            }),
+          ),
+        );
+        expect(simultaneous.filter((t) => t.status === "fulfilled")).toHaveLength(1);
+        expect(simultaneous.find((t) => t.status === "rejected")?.reason).toMatchObject({
+          code: "CONFLICT",
+        });
+        const comment = {
+          pageId,
+          action: "comment" as const,
+          text: "Could you confirm?",
+          clientNonce: randomUUID(),
+        };
+        await Promise.all([reader.wikiWrite(comment), reader.wikiWrite(comment)]);
+        const restored = await api.wikiWrite({
+          action: "restore",
+          pageId,
+          version: 2,
+          from: 1,
+          clientNonce: randomUUID(),
+        });
+        expect(restored.version).toBe(3);
+        const snapshot = await api.wikiRead({ pageId });
+        expect(snapshot.entries).toHaveLength(4);
+        expect(snapshot.text).toBe(first.text);
+        expect((await api.wikiRead({ pageId, version: 2 })).text).not.toBe(first.text);
+        expect(snapshot.entries.find((e) => e.version === 3)?.restoredFrom).toEqual(1);
+        await db.spaceMember.deleteMany({
+          where: { spaceId: other.spaceId, userId: other.userId },
+        });
+        await expect(reader.wikiRead({ pageId })).rejects.toMatchObject({ code: "FORBIDDEN" });
         const draft = {
           tasks: [
             {

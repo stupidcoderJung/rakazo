@@ -27,6 +27,15 @@ test("turns on bot teams independently and saves a lead and teammate", async ({
   await expect(board).toBeEnabled();
   await settings.getByRole("button", { name: "Close user settings" }).click();
   await page.getByTestId("app-rail").getByRole("link", { name: "Bot teams" }).click();
+  await page.getByRole("button", { name: "Wiki", exact: true }).click();
+  const wiki = page.getByRole("dialog");
+  await wiki.getByRole("button", { name: "New page" }).click();
+  await wiki.getByLabel("Title", { exact: true }).fill("Publishing guide");
+  await wiki.getByLabel("Page content").fill("Drafts are due on Friday.");
+  await wiki.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(wiki.getByText("Drafts are due on Friday.")).toBeVisible();
+  await captureScreenshot(page, testInfo, "bot-team-wiki");
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "New team" }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Team name").fill("Editorial");

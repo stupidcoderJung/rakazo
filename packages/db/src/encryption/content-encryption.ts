@@ -77,6 +77,12 @@ export const ENCRYPTED_MODELS: Record<string, ModelSpec> = {
     space: { column: "spaceId" },
     ownerRelation: "user",
   },
+  WikiEntry: {
+    table: "wiki_entries",
+    fields: { content: { plainKeys: NO_PLAINTEXT_KEYS } },
+    space: { column: "spaceId" },
+    ownerRelation: "user",
+  },
   BotTeamExecution: {
     table: "bot_team_executions",
     fields: { plan: { plainKeys: NO_PLAINTEXT_KEYS } },

@@ -16,6 +16,7 @@ import {
   TeamPlanSchema,
   TeamUsageSchema,
 } from "./team-plan.js";
+import { wikiRpc } from "./wiki.js";
 
 export const TEAM_NAME_LIMIT = 100;
 export const TEAM_ROLE_LIMIT = 300;
@@ -232,6 +233,7 @@ export const UseTemplate = z.object({
 });
 export type UseTemplate = z.infer<typeof UseTemplate>;
 export const botTeamsRpc = {
+  ...wikiRpc,
   templates: oc.output(z.array(TemplateRecord)),
   saveTemplate: oc.input(SaveTemplate).output(TemplateRecord),
   fromTemplate: oc.input(UseTemplate).output(BotTeamSchema),

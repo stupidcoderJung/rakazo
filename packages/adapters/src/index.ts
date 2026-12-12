@@ -297,6 +297,7 @@ export {
   releaseTeamTasks,
 } from "./runs/teams/team-plan.js";
 export * from "./runs/teams/team-schedule.js";
+export * from "./runs/teams/team-wiki.js";
 export * from "./runs/teams/team-workflow.js";
 export * from "./runs/wakeups/background-job-handlers.js";
 export * from "./runs/wakeups/job-reconciler.js";

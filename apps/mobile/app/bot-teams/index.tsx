@@ -18,6 +18,7 @@ import { useState } from "react";
 import { Alert } from "react-native";
 import { TeamRequests } from "../../components/bots/team-requests";
 import { TemplateSheet } from "../../components/bots/team-template";
+import { WikiSheet } from "../../components/bots/team-wiki";
 import { FormModalSheet } from "../../components/native/form-modal-sheet";
 import {
   SettingsGroup,
@@ -47,6 +48,7 @@ function TeamList() {
   const active = useIsFocused();
   const teams = useScreenQuery(rpcQuery("botTeams/list"));
   const roster = useScreenQuery(rpcQuery("bots/list"));
+  const [wiki, setWiki] = useState(false);
   const [editing, setEditing] = useState<BotTeam | "new" | null>(null);
   const { teamId } = useLocalSearchParams<{ teamId?: string }>();
   const [view, setView] = useState<string | undefined>(teamId);
@@ -70,6 +72,9 @@ function TeamList() {
   return (
     <SettingsScreen>
       <SettingsGroup>
+        {!archived ? (
+          <SettingsRow title={t`Wiki`} chevron="right" onPress={() => setWiki(true)} />
+        ) : null}
         {!archived && bots.length >= 2 ? (
           <SettingsRow title={t`New team`} prominent onPress={() => setEditing("new")} />
         ) : null}
@@ -118,6 +123,7 @@ function TeamList() {
           }
         />
       )}
+      {wiki ? <WikiSheet close={() => setWiki(false)} /> : null}
       {viewed ? (
         <TeamRequests
           key={viewed.id}

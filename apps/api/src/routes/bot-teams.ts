@@ -1,3 +1,4 @@
+import { readWiki, searchWiki, wikiMember, writeWiki } from "@rakazo/adapters";
 import type {
   Actor,
   ArchiveBotTeamInput,
@@ -113,6 +114,34 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
   }
   return {
     botTeams: {
+      wikiSearch: api.wikiSearch.handler(({ context, input }) =>
+        searchWiki(db, context.actor, input),
+      ),
+      wikiRead: api.wikiRead.handler(({ context, input }) => readWiki(db, context.actor, input)),
+      wikiWrite: api.wikiWrite.handler(({ context: { actor }, input }) =>
+        db.$transaction(async (tx) =>
+          writeWiki(tx, { ...actor, author: await wikiMember(tx, actor) }, input),
+        ),
+      ),
+      wikiRequests: api.wikiRequests.handler(async ({ context: { actor } }) => {
+        await wikiMember(db, actor);
+        const rows = await db.botTeamExecution.findMany({
+          where: { spaceId: actor.spaceId, userId: actor.userId },
+          orderBy: { createdAt: "desc" },
+          take: 50,
+          select: { id: true, createdAt: true, definition: true },
+        });
+        return rows.map((row) => ({
+          id: row.id,
+          team: readJsonColumn(
+            BotTeamDefinitionSchema,
+            row.definition,
+            { table: "bot_team_executions", column: "definition", id: row.id },
+            "reject",
+          ).name,
+          at: row.createdAt.toISOString(),
+        }));
+      }),
       schedules: api.schedules.handler(({ context, input }) =>
         teamSchedules(db, context.actor, input.teamId),
       ),
