@@ -1,5 +1,5 @@
 import type { Actor, BotTeam, TeamExecution } from "@rakazo/contracts";
-import { BotTeamDefinitionSchema, RunStatus } from "@rakazo/contracts";
+import { BotTeamDefinitionSchema, RunStatus, TeamLimitReason } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
   ClientError,
@@ -16,6 +16,8 @@ import {
   readTeamPlan,
   storedMessageBlocks,
   THREAD_LOCK_TRANSACTION_OPTIONS,
+  teamProcessingMs,
+  teamUsage,
   withTransactionRetry,
 } from "@rakazo/db";
 import type { RouterDeps } from "../router.js";
@@ -201,6 +203,12 @@ export async function readTeamExecution(
     select: {
       ...fields,
       definition: true,
+      budgetCents: true,
+      limitReason: true,
+      deliveries: true,
+      calls: {
+        select: { runId: true, tokens: true, spentMicros: true, heldMicros: true, estimated: true },
+      },
       steps: {
         where: { run: visible(actor) },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
@@ -274,6 +282,7 @@ export async function readTeamExecution(
       id,
       parentRunId,
       botId: run.botId,
+      usage: teamUsage(row.calls.filter((c) => c.runId === id)),
       status: RunStatus.parse(run.status),
       attempts: run.attempts.length,
       paused: !!(pausedAt || row.pausedAt),
@@ -308,6 +317,11 @@ export async function readTeamExecution(
     ...summary(row, steps.find((s) => !s.parentRunId)?.instruction ?? "", steps),
     ...(!row.stoppedAt && steps.some((s) => s.outcomeUnknown) ? { status: "review" as const } : {}),
     steps,
+    budgetCents: row.budgetCents,
+    limitReason: row.stoppedAt ? undefined : TeamLimitReason.safeParse(row.limitReason).data,
+    deliveries: row.deliveries,
+    usage: teamUsage(row.calls),
+    processingMs: await teamProcessingMs(db, id),
     canStop:
       !row.stoppedAt &&
       (row.needsDecision ||

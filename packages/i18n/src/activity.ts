@@ -1,6 +1,15 @@
 import { i18n } from "@lingui/core";
 import { ph, t } from "@lingui/core/macro";
-import type { RoutineRun, RunActivityRow, TeamOperation, TeamPlanTask } from "@rakazo/contracts";
+import type {
+  RoutineRun,
+  RunActivityRow,
+  TeamExecution,
+  TeamLimitReason,
+  TeamOperation,
+  TeamPlanTask,
+  TeamUsage,
+} from "@rakazo/contracts";
+import { TEAM_ASSIGNMENT_LIMIT, TEAM_CALL_LIMIT, TEAM_PROCESSING_MS } from "@rakazo/contracts";
 import { formatShortHistoryDate, routineRunLateness } from "@rakazo/core";
 import { activityBrowserRouteMessage, activityPreviewText } from "./activity-preview.js";
 import { runStatusMessages } from "./run-status.js";
@@ -51,6 +60,8 @@ export function activityPreview(run: RunActivityRow): string {
 
 export function teamActionLabel(action: TeamOperation["action"]) {
   switch (action) {
+    case "budget":
+      return t`Model budget`;
     case "retry":
       return t`Retry task`;
     case "stop":
@@ -80,4 +91,50 @@ export function teamTaskLabel(
   if (task?.decisionReason) return t`Needs input`;
   if (planned) return t`Waiting on tasks`;
   return runStatusLabel(status);
+}
+
+export function teamHoldLabel(reason: TeamLimitReason) {
+  switch (reason) {
+    case "budget":
+      return t`The next call exceeds the model budget.`;
+    case "pricing":
+      return t`The next call has no known maximum cost.`;
+    case "calls":
+      return t`Model call limit reached`;
+    case "time":
+      return t`Processing time limit reached`;
+  }
+}
+export function teamUsageRows(usage: TeamUsage, locale: string, run?: TeamExecution) {
+  const money = new Intl.NumberFormat(locale, {
+    style: "currency",
+    currency: "USD",
+    maximumFractionDigits: 6,
+  });
+  const number = new Intl.NumberFormat(locale);
+  const rows = [
+    {
+      label: t`Model calls`,
+      value: run ? `${usage.calls} / ${TEAM_CALL_LIMIT}` : String(usage.calls),
+    },
+    { label: t`Tokens`, value: number.format(usage.tokens) },
+  ];
+  if (run) {
+    const sec = Math.ceil(run.processingMs / 1000);
+    rows.push(
+      {
+        label: t`Processing time`,
+        value: `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")} / ${TEAM_PROCESSING_MS / 60000}:00`,
+      },
+      { label: t`Assignments`, value: `${run.deliveries} / ${TEAM_ASSIGNMENT_LIMIT}` },
+    );
+  }
+  if (usage.calls && (usage.confirmedUsd || (!usage.estimatedUsd && !usage.missing)))
+    rows.push({ label: t`Confirmed cost`, value: money.format(usage.confirmedUsd) });
+  if (usage.estimatedUsd)
+    rows.push({ label: t`Estimated cost`, value: money.format(usage.estimatedUsd) });
+  if (usage.heldUsd) rows.push({ label: t`Reserved`, value: money.format(usage.heldUsd) });
+  if (usage.missing)
+    rows.push({ label: t`Cost unavailable`, value: `${usage.missing} / ${usage.calls}` });
+  return rows;
 }

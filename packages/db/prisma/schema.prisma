@@ -3540,6 +3540,9 @@ model BotTeamExecution {
   definition      Json
   plan            Json?
   deliveries      Int        @default(0)
+  budgetCents     Int?
+  limitReason     String?
+  calls           BotTeamCall[]
   pausedAt        DateTime?
   needsDecision   Boolean    @default(false)
   stoppedAt       DateTime?
@@ -3548,6 +3551,23 @@ model BotTeamExecution {
 
   @@index([spaceId, userId, teamId, createdAt])
   @@map("bot_team_executions")
+}
+
+/// A call is held before dispatch. A missing receipt never frees a previous reservation.
+model BotTeamCall {
+  id          String   @id @default(cuid())
+  executionId String
+  execution   BotTeamExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  runId       String
+  heldMicros  BigInt?
+  spentMicros BigInt?
+  estimated   Boolean @default(false)
+  tokens      Int?
+  createdAt   DateTime @default(now())
+  settledAt   DateTime?
+
+  @@index([executionId, runId])
+  @@map("bot_team_calls")
 }
 
 model BotTeamStep {

@@ -3,6 +3,20 @@ import { hasNoNulByte, Id, IsoDate } from "../ids.js";
 
 export const TEAM_ASSIGNMENT_LIMIT = 20;
 export const TEAM_REVISION_LIMIT = 2;
+export const TEAM_CALL_LIMIT = 120;
+export const TEAM_PROCESSING_MS = 60 * 60 * 1000;
+export const TeamBudget = z.number().int().positive().max(100_000_000).nullable();
+export const TeamLimitReason = z.enum(["calls", "time", "budget", "pricing"]);
+export type TeamLimitReason = z.infer<typeof TeamLimitReason>;
+export const TeamUsageSchema = z.object({
+  calls: z.number().int(),
+  tokens: z.number().int(),
+  confirmedUsd: z.number(),
+  estimatedUsd: z.number(),
+  heldUsd: z.number(),
+  missing: z.number().int(),
+});
+export type TeamUsage = z.infer<typeof TeamUsageSchema>;
 const key = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/);
 const instruction = z.string().trim().min(1).max(1600).refine(hasNoNulByte);
 const task = z.strictObject({
@@ -26,6 +40,7 @@ export const TeamPlanChangeSchema = z.strictObject({
 });
 export type TeamPlanChange = z.infer<typeof TeamPlanChangeSchema>;
 const operation = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("budget"), budgetCents: TeamBudget }),
   z.strictObject({ action: z.literal("stop"), key }),
   z.strictObject({ action: z.literal("skip"), key }),
   z.strictObject({ action: z.literal("accept"), key }),

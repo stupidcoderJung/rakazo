@@ -85,7 +85,10 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
           new Set(ids),
         );
       const lead = steps.find((step) => step.parentRunId === null)?.run;
-      const toggle = operation.action === "pause" || operation.action === "resume";
+      const toggle =
+        operation.action === "budget" ||
+        operation.action === "pause" ||
+        operation.action === "resume";
       if (
         !lead ||
         lead.botId !== team.members[0]?.botId ||
@@ -93,7 +96,8 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
       )
         conflict("The lead must finish planning first.");
       const run = { ...lead, teamStep: { execution: row } };
-      if (row.pausedAt && operation.action !== "resume") conflict("Resume the request first.");
+      if (row.pausedAt && operation.action !== "resume" && operation.action !== "budget")
+        conflict("Resume the request first.");
       const active = (status: string) => ACTIVE_RUN_STATUSES.some((s) => s === status);
       const unverified = (record: typeof lead) =>
         record.effects.some((e) =>
@@ -125,7 +129,25 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
           true,
         );
       };
-      if (operation.action === "pause" || operation.action === "resume") {
+      if (operation.action === "budget") {
+        if (
+          !runs.some((r) => active(r.status)) &&
+          !plan.tasks.some((t) => !t.acceptedRunId && !t.skipped)
+        )
+          conflict("This request has ended.");
+        if (operation.budgetCents !== null) {
+          const costs = await tx.botTeamCall.findMany({
+            where: { executionId: id },
+            select: { heldMicros: true, spentMicros: true },
+          });
+          if (costs.some((c) => c.heldMicros === null && c.spentMicros === null))
+            conflict("A previous call has no known cost bound.");
+          const used = costs.reduce((sum, c) => sum + (c.spentMicros ?? c.heldMicros ?? 0n), 0n);
+          if (used > BigInt(operation.budgetCents) * 10000n)
+            conflict("The limit is below current charges and reservations.");
+        }
+        row.budgetCents = operation.budgetCents;
+      } else if (operation.action === "pause" || operation.action === "resume") {
         const pause = operation.action === "pause";
         const task = operation.key ? plan.tasks.find((t) => t.key === operation.key) : undefined;
         if (
@@ -156,6 +178,9 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
             data: { pausedAt },
           });
         } else {
+          if (!pause && (row.limitReason === "time" || row.limitReason === "calls"))
+            conflict("The execution limit has been reached.");
+          if (!pause) row.limitReason = null;
           row.pausedAt = pausedAt;
           // A release below reads the sender again in this transaction.
           if (!pause)
@@ -287,6 +312,8 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
         data: {
           plan,
           pausedAt: row.pausedAt,
+          budgetCents: row.budgetCents,
+          limitReason: row.limitReason,
           needsDecision: plan.tasks.some((t) => !!t.paused || !!t.stopped || !!t.decisionReason),
         },
         select: { id: true },

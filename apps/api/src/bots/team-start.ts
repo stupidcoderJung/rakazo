@@ -4,7 +4,7 @@ import { ClientError } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import { readJsonColumn } from "@rakazo/db";
 
-type Revision = Pick<BotTeam, "id" | "version">;
+type Revision = Pick<BotTeam, "id" | "version"> & { budgetCents?: number | null };
 
 export async function requireTeam(
   db: Pick<Prisma.TransactionClient, "botTeam">,
@@ -52,6 +52,7 @@ export async function attachTeamRequest(
   await tx.botTeamExecution.create({
     data: {
       teamId: revision.id,
+      budgetCents: revision.budgetCents,
       version: revision.version,
       spaceId: actor.spaceId,
       userId: actor.userId,

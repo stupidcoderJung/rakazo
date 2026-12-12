@@ -93,6 +93,24 @@ export class ScriptedAgentRuntime implements AgentRuntime {
           yield { type: "done", text: "stopped" };
           return;
         }
+        const observer = request.guardModelCall?.();
+        if (observer) {
+          const id = await observer.beforeCall({
+            provider: "scripted",
+            modelId: "scripted",
+            runId: request.runId,
+            inputTokensEstimate: 12,
+            maxOutputTokens: 40,
+            maxCostUsd: 0,
+          });
+          await observer.afterCall(id, {
+            inputTokens: 12,
+            outputTokens: 40,
+            totalTokens: 52,
+            costUsd: 0,
+            costSource: "free-endpoint",
+          });
+        }
         if (turn.assistant) {
           yield { type: "progress", text: "working…", activity: true };
           yield { type: "text", text: turn.assistant };

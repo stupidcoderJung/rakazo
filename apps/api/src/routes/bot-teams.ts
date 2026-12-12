@@ -157,7 +157,7 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
         const team = await requireTeam(db, actor, input);
         const sent = await sendAsUser(deps, actor, {
           botId: team.members[0]!.botId,
-          team: { id: input.id, version: input.version },
+          team: { id: input.id, version: input.version, budgetCents: input.budgetCents },
           text: input.text,
           artifactIds: input.artifactIds,
           imageHandling: "confirm",

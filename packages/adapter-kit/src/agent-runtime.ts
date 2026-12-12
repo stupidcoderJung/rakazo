@@ -173,6 +173,8 @@ export type AgentContextStrategy = "current" | "retrieval" | "snapshots" | "cach
 export const DEFAULT_CONTEXT_STRATEGY: AgentContextStrategy = "retrieval";
 
 export interface AgentRunRequest {
+  /** Apply a request-scoped admission check around the selected model, including backups. */
+  guardModelCall?: (billing?: ModelCallObserver) => ModelCallObserver;
   /** Server-authorized resource for model work performed outside a persisted chat run. */
   auxiliaryResource?:
     | { kind: "compaction"; requesterId: string; spaceId: string }
@@ -382,6 +384,8 @@ export interface AgentUsage {
 export type UsageOperationKind = "answer" | "setup" | "retrieval" | "subagent" | "compaction";
 
 export interface ModelCallObserver {
+  /** The tariff may replace the model's native prices. */
+  maximumCharge?(call: Parameters<ModelCallObserver["beforeCall"]>[0]): number | undefined;
   beforeCall(call: {
     callId?: string;
     runId?: string;

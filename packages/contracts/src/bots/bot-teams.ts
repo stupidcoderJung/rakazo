@@ -5,7 +5,13 @@ import { ATTACHMENT_COUNT_CEILING } from "../threads/attachments.js";
 import { BotMessageIntent } from "../threads/message-blocks.js";
 import { THREAD_MESSAGE_TEXT_MAX_LENGTH } from "../threads/thread.js";
 import { threadSendOutput } from "../threads/thread-send.js";
-import { TeamDecisionSchema, TeamPlanSchema } from "./team-plan.js";
+import {
+  TeamBudget,
+  TeamDecisionSchema,
+  TeamLimitReason,
+  TeamPlanSchema,
+  TeamUsageSchema,
+} from "./team-plan.js";
 
 export const TEAM_NAME_LIMIT = 100;
 export const TEAM_ROLE_LIMIT = 300;
@@ -75,6 +81,7 @@ const teamStep = z.object({
   needsApproval: z.boolean().optional(),
   outcomeUnknown: z.boolean().optional(),
   completedEffects: z.number().int().optional(),
+  usage: TeamUsageSchema.optional(),
   error: z.string().nullable().optional(),
   timeline: z
     .array(z.object({ status: RunStatus.nullable(), start: IsoDate, end: IsoDate.nullable() }))
@@ -97,6 +104,11 @@ const summary = z.object({
 });
 const execution = summary.extend({
   steps: z.array(teamStep),
+  budgetCents: TeamBudget,
+  limitReason: TeamLimitReason.optional(),
+  usage: TeamUsageSchema,
+  processingMs: z.number(),
+  deliveries: z.number().int(),
   tasks: TeamPlanSchema.shape.tasks,
   canStop: z.boolean(),
   leadUnavailable: z.boolean().optional(),
@@ -130,6 +142,7 @@ export const botTeamsRpc = {
           .refine(hasNoNulByte, NO_NUL_MESSAGE),
         clientNonce: CreateBotTeamInput.shape.clientNonce,
         artifactIds: z.array(Id).max(ATTACHMENT_COUNT_CEILING).optional(),
+        budgetCents: TeamBudget.optional(),
       }),
     )
     .output(threadSendOutput.extend({ executionId: Id })),

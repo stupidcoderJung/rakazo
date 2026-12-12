@@ -6,7 +6,7 @@ import type {
   TeamPlanChange,
   TeamPlanTask,
 } from "@rakazo/contracts";
-import { TEAM_ASSIGNMENT_LIMIT, TEAM_REVISION_LIMIT } from "@rakazo/contracts";
+import { TEAM_ASSIGNMENT_LIMIT, TEAM_REVISION_LIMIT, TeamBudget } from "@rakazo/contracts";
 
 function planProblem(team: BotTeamDefinition, tasks: TeamPlanTask[]) {
   if (tasks.length > TEAM_ASSIGNMENT_LIMIT) return "The plan has too many tasks.";
@@ -146,7 +146,7 @@ export function relatedTeamSteps(
 }
 
 export function taskOptions(run: TeamExecution, task: TeamPlanTask) {
-  const actions: TeamOperation["action"][] = [];
+  const actions: Exclude<TeamOperation["action"], "budget" | "confirm">[] = [];
   if (run.confirmedAt || task.skipped || run.status === "stopping" || run.status === "cancelled")
     return actions;
   const current = run.steps.find((s) => s.id === task.attempts.at(-1)?.runId);
@@ -168,4 +168,14 @@ export function taskOptions(run: TeamExecution, task: TeamPlanTask) {
     actions.push("retry");
   if (!current?.completedEffects) actions.push("change");
   return actions;
+}
+
+/** Empty removes the optional ceiling. An invalid edit must never silently remove it. */
+export function teamBudgetCents(value: string): number | null | undefined {
+  const amount = value.trim();
+  if (!amount) return null;
+  const match = /^([0-9]+)(?:[.,]([0-9]{1,2}))?$/.exec(amount);
+  if (!match) return undefined;
+  return TeamBudget.safeParse(Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0")))
+    .data;
 }

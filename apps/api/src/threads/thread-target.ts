@@ -533,7 +533,7 @@ export async function sendThreadMessage(
   actor: Actor,
   target: ThreadTarget,
   input: {
-    team?: { id: string; version: number };
+    team?: { id: string; version: number; budgetCents?: number | null };
     text?: string;
     artifactIds?: string[];
     imageHandling?: "confirm" | "file";

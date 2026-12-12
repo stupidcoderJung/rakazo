@@ -1,6 +1,6 @@
 import { TeamPlanChangeSchema, TeamPlanSchema } from "@rakazo/contracts";
 import { expect, it } from "vitest";
-import { changeTeamPlan, dependentTasks, pastTeamSteps } from "./team-plan.js";
+import { changeTeamPlan, dependentTasks, pastTeamSteps, teamBudgetCents } from "./team-plan.js";
 
 const team = {
   name: "Newsletter",
@@ -113,4 +113,12 @@ it("retires replies recursively, preserving separate assignments and independent
       tasks,
     ),
   ).toEqual(new Set(["a", "question", "answer"]));
+});
+
+it("distinguishes removing a limit from an invalid currency edit", () => {
+  expect(teamBudgetCents("")).toBeNull();
+  expect(teamBudgetCents(" 0.29 ")).toBe(29);
+  expect(teamBudgetCents("10,5")).toBe(1050);
+  for (const bad of ["0", "-1", "NaN", "1.234", "1e5", "1000001"])
+    expect(teamBudgetCents(bad)).toBeUndefined();
 });

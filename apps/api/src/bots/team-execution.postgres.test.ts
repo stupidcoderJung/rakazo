@@ -217,6 +217,10 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         ),
       );
       expect(flow.status).toBe("completed");
+      expect(flow.usage).toMatchObject({ calls: 7, tokens: 364, confirmedUsd: 0, missing: 0 });
+      expect(flow.processingMs).toBeGreaterThan(0);
+      expect(flow.deliveries).toBe(3);
+      expect(flow.steps.every((s: { usage: { calls: number } }) => s.usage.calls === 1)).toBe(true);
       const delivered = notices.mock.calls.filter(
         ([message]) => message.teamExecutionId === flow.id,
       );
@@ -311,10 +315,56 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       expect(skipped.tasks[2].attempts).toHaveLength(1);
       expect(skipped.tasks[2].acceptedRunId).toBeTruthy();
       expect(skipped.status).toBe("completed");
+      // Exercise a real worker hold before dispatch, then resume the very same run.
+      runtime.run = async function* (input, context) {
+        const guard = input.guardModelCall!();
+        const hold = await guard.beforeCall({
+          provider: "fixture",
+          modelId: "fixture",
+          inputTokensEstimate: 10,
+          maxOutputTokens: 20,
+          maxCostUsd: 0.1,
+        });
+        await guard.afterCall(hold, {
+          inputTokens: 10,
+          outputTokens: 3,
+          costUsd: 0.03,
+          costSource: "provider-reported",
+        });
+        yield* scripted(
+          { ...input, guardModelCall: undefined, script: [{ assistant: "Ready", complete: true }] },
+          context,
+        );
+      };
+      const capped = await call("botTeams/start", {
+        id,
+        version: 2,
+        text: "Small budget",
+        clientNonce: randomUUID(),
+        budgetCents: 5,
+      });
+      const limited = await inspect(capped.executionId);
+      expect(limited).toMatchObject({
+        status: "waiting",
+        limitReason: "budget",
+        budgetCents: 5,
+        usage: { calls: 0 },
+      });
+      await decide(limited, { action: "budget", budgetCents: 10 });
+      const changed = await inspect(capped.executionId);
+      expect(changed.pausedAt).toBeTruthy();
+      await decide(changed, { action: "resume" });
+      const paid = await inspect(capped.executionId);
+      expect(paid).toMatchObject({
+        status: "completed",
+        usage: { calls: 1, tokens: 13, confirmedUsd: 0.03, heldUsd: 0 },
+      });
+      expect(paid.steps).toHaveLength(1);
+      expect(paid.steps[0].id).toBe(capped.runId);
     } finally {
       await handles.stop();
       await rm(dataDir, { recursive: true, force: true });
     }
   },
-  60_000,
+  120_000,
 );

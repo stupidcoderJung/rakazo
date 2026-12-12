@@ -69,7 +69,7 @@ export function TeamActions({
       ],
     );
   }
-  if (!task && run.canStop)
+  if (!task && run.canStop && run.limitReason !== "time" && run.limitReason !== "calls")
     return (
       <SettingsRow
         title={teamActionLabel(run.pausedAt ? "resume" : "pause")}
@@ -133,7 +133,7 @@ export function TeamActions({
           onChange={(value) => {
             const action = actions.find((a) => a === value);
             if (action === "change") setEditing(true);
-            else if (action && action !== "confirm") verify({ action, key: task.key });
+            else if (action) verify({ action, key: task.key });
           }}
         />
       ) : null}

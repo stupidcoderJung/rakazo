@@ -5,8 +5,13 @@ import {
   attachmentMaxCount,
   THREAD_MESSAGE_TEXT_MAX_LENGTH,
 } from "@rakazo/contracts";
-import { currentTeamStep, newClientId, teamGraph } from "@rakazo/core";
-import { formatRelativeTime, runStatusLabel, teamTaskLabel } from "@rakazo/i18n/activity";
+import { currentTeamStep, newClientId, teamBudgetCents, teamGraph } from "@rakazo/core";
+import {
+  formatRelativeTime,
+  runStatusLabel,
+  teamHoldLabel,
+  teamTaskLabel,
+} from "@rakazo/i18n/activity";
 import { router } from "expo-router";
 import { useState } from "react";
 import { Alert } from "react-native";
@@ -20,6 +25,7 @@ import { FormModalSheet } from "../native/form-modal-sheet";
 import { SettingsGroup, SettingsInputRow, SettingsRow } from "../settings/settings-group";
 import { LoadingIndicator } from "../ui/loading-indicator";
 import { TeamActions } from "./team-actions";
+import { TeamBudgetInput, UsageDetails } from "./team-usage";
 
 type Props = { team: BotTeam; bots: ListedBot[]; onEdit: () => void; onClose: () => void };
 export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
@@ -28,6 +34,9 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
   const [before, setBefore] = useState<string>();
   const [nonce, setNonce] = useState(newClientId);
   const [text, setText] = useState("");
+  const [budget, setBudget] = useState("");
+  const [limitOpen, setLimitOpen] = useState(false);
+  const budgetCents = teamBudgetCents(budget);
   const [files, setFiles] = useState<PickedAttachment[]>([]);
   const me = useScreenQuery(rpcQuery("me"));
   const connected = useSpaceConnected();
@@ -63,6 +72,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
       return send("botTeams/start", {
         id: team.id,
         version: team.version,
+        budgetCents,
         text,
         clientNonce: nonce,
         artifactIds: uploads.map((item) => item.id),
@@ -70,6 +80,8 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
     },
     onSaved: (result) => {
       setText("");
+      setBudget("");
+      setLimitOpen(false);
       setFiles([]);
       setNonce(newClientId());
       setBefore(undefined);
@@ -103,7 +115,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
       busy={start.pending}
       automaticallyAdjustKeyboardInsets
       confirmLabel={!id && !team.archived && lead ? t`Start` : undefined}
-      canConfirm={connected && !!text.trim() && !history.error}
+      canConfirm={connected && !!text.trim() && !history.error && budgetCents !== undefined}
       onConfirm={() => start.run()}
     >
       {!connected ? <SettingsRow title={t`Reconnecting…`} /> : null}
@@ -162,6 +174,22 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
                 disabled={start.pending}
                 onPress={() => void addFiles()}
               />
+              <SettingsRow
+                title={t`Model budget`}
+                chevron={limitOpen ? "down" : "right"}
+                value={budget || undefined}
+                onPress={() => setLimitOpen(!limitOpen)}
+              />
+              {limitOpen ? (
+                <TeamBudgetInput
+                  value={budget}
+                  disabled={start.pending}
+                  onChange={(value) => {
+                    setBudget(value);
+                    setNonce(newClientId());
+                  }}
+                />
+              ) : null}
             </SettingsGroup>
           ) : null}
           <SettingsGroup>
@@ -234,6 +262,13 @@ export function TeamExecutionView({
       {run.leadUnavailable && run.status !== "completed" && run.status !== "cancelled" ? (
         <SettingsRow title={t`Lead unavailable. New assignments are blocked.`} />
       ) : null}
+      {run.limitReason ? <SettingsRow title={teamHoldLabel(run.limitReason)} /> : null}
+      <UsageDetails
+        key={`usage.${run.revision}`}
+        usage={run.usage}
+        run={run}
+        connected={connected}
+      />
       <TeamActions key={run.revision} run={run} bots={bots} connected={connected} />
       {graph.map((node) => {
         const { step } = node;
@@ -287,15 +322,26 @@ export function TeamExecutionView({
                   .map((file) => (
                     <SettingsRow key={file.id} title={file.name} />
                   ))}
-                {node.messages.flatMap((message) => [
+                {node.messages.flatMap((message, i) => [
                   <SettingsRow
                     key={message.id}
-                    title={message.instruction || name(message)}
+                    title={
+                      (message.instruction !== node.messages[i - 1]?.result &&
+                        message.instruction) ||
+                      name(message)
+                    }
                     detail={message.result || undefined}
                     value={new Date(message.startedAt ?? message.createdAt).toLocaleString(
                       i18n.locale,
                     )}
                   />,
+                  message.usage?.calls ? (
+                    <UsageDetails
+                      key={`usage.${message.id}`}
+                      usage={message.usage}
+                      connected={connected}
+                    />
+                  ) : null,
                   ...(message.timeline ?? []).map((attempt, i) => (
                     <SettingsRow
                       key={`${message.id}.${i}`}

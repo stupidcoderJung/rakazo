@@ -30,7 +30,7 @@ export function TeamActions({ run, task, bots, offline }: Props) {
   const { t } = useLingui();
   const queries = useSpaceQueries();
   const client = useQueryClient();
-  const [choice, setChoice] = useState<TeamOperation["action"]>();
+  const [choice, setChoice] = useState<Exclude<TeamOperation["action"], "budget">>();
   const [purpose, setPurpose] = useState(task?.purpose ?? "");
   const [botId, setBotId] = useState(task?.botId ?? "");
   const [clientNonce] = useState(newClientId);
@@ -85,7 +85,7 @@ export function TeamActions({ run, task, bots, offline }: Props) {
           </DropdownMenuContent>
         </DropdownMenu>
       ) : null}
-      {!task && run.canStop ? (
+      {!task && run.canStop && run.limitReason !== "calls" && run.limitReason !== "time" ? (
         <Button
           variant="outline"
           onClick={() => save.run({ action: run.pausedAt ? "resume" : "pause" })}

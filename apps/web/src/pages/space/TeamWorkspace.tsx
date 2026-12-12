@@ -2,8 +2,19 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { BotTeam, ListedBot, TeamExecution, TeamStep } from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT, THREAD_MESSAGE_TEXT_MAX_LENGTH } from "@rakazo/contracts";
 import type { TeamNode } from "@rakazo/core";
-import { currentTeamStep, inferAttachmentMimeType, newClientId, teamGraph } from "@rakazo/core";
-import { formatRelativeTime, runStatusLabel, teamTaskLabel } from "@rakazo/i18n/activity";
+import {
+  currentTeamStep,
+  inferAttachmentMimeType,
+  newClientId,
+  teamBudgetCents,
+  teamGraph,
+} from "@rakazo/core";
+import {
+  formatRelativeTime,
+  runStatusLabel,
+  teamHoldLabel,
+  teamTaskLabel,
+} from "@rakazo/i18n/activity";
 import {
   BotAvatar,
   Button,
@@ -29,7 +40,7 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Notice } from "../../components/Notice";
@@ -39,6 +50,7 @@ import { useSave, useSpaceQueries } from "../../lib/query/query";
 import { selectedSpaceId } from "../../lib/query/rpc";
 import { errorText } from "../../lib/query/user-error";
 import { TeamActions } from "./TeamActions";
+import { BudgetInput, StepUsage, TeamUsageButton } from "./TeamUsage";
 
 type Props = {
   team: BotTeam;
@@ -76,6 +88,8 @@ function Requests({ team, bots, offline, select }: Props) {
   const [before, setBefore] = useState<string>();
   const [text, setText] = useState("");
   const [nonce, setNonce] = useState(newClientId);
+  const [budget, setBudget] = useState("");
+  const budgetCents = teamBudgetCents(budget);
   const [files, setFiles] = useState<{ file: File; id: string }[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const history = useQuery(
@@ -105,6 +119,7 @@ function Requests({ team, bots, offline, select }: Props) {
         clientNonce: nonce,
         text,
         artifactIds,
+        budgetCents,
       });
     },
     failed: t`Could not start request`,
@@ -120,7 +135,7 @@ function Requests({ team, bots, offline, select }: Props) {
             className="flex flex-col gap-2 rounded-xl border bg-card p-3 focus-within:border-ring"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!disabled && text.trim()) start.run();
+              if (!disabled && text.trim() && budgetCents !== undefined) start.run();
             }}
           >
             <Textarea
@@ -135,6 +150,19 @@ function Requests({ team, bots, offline, select }: Props) {
                 setNonce(newClientId());
               }}
             />
+            <Disclosure
+              summary={t`Model budget`}
+              summaryClassName="text-body-sm text-muted-foreground"
+            >
+              <BudgetInput
+                value={budget}
+                disabled={start.pending}
+                onChange={(v) => {
+                  setBudget(v);
+                  setNonce(newClientId());
+                }}
+              />
+            </Disclosure>
             {files.map(({ id, file }) => (
               <Button
                 key={id}
@@ -180,7 +208,12 @@ function Requests({ team, bots, offline, select }: Props) {
               </Button>
               <Button
                 type="submit"
-                disabled={disabled || !text.trim() || files.length > ATTACHMENT_MAX_COUNT}
+                disabled={
+                  disabled ||
+                  !text.trim() ||
+                  budgetCents === undefined ||
+                  files.length > ATTACHMENT_MAX_COUNT
+                }
               >
                 {start.pending ? <Spinner /> : <ArrowUp />}
                 <Trans>Start</Trans>
@@ -253,7 +286,7 @@ function Requests({ team, bots, offline, select }: Props) {
                 ) : null}
                 <div className="min-w-0">
                   <div className="truncate font-medium">{bot?.name ?? t`Unavailable`}</div>
-                  {role ? (
+                  {role && role !== bot?.name ? (
                     <div className="break-words text-body-sm text-muted-foreground">{role}</div>
                   ) : null}
                 </div>
@@ -294,7 +327,7 @@ export function TeamExecutionView({
   const disconnected = offline || !!query.error || query.fetchStatus === "paused";
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button variant="ghost" onClick={() => select(null)}>
           <ArrowLeft />
           {team ? t`Requests` : t`Back`}
@@ -310,6 +343,11 @@ export function TeamExecutionView({
                     : t`Paused`
                   : statusLabel(stop.pending ? "stopping" : run.status, t)}
             </span>
+            <TeamUsageButton
+              key={JSON.stringify([run.id, run.budgetCents])}
+              run={run}
+              offline={disconnected}
+            />
             <TeamActions key={run.revision} run={run} bots={bots} offline={disconnected} />
             {run.canStop ? (
               <Button
@@ -325,6 +363,7 @@ export function TeamExecutionView({
         ) : null}
       </div>
       {query.error ? <Notice tone="error">{errorText(query.error)}</Notice> : null}
+      {run?.limitReason ? <Notice tone="warning">{teamHoldLabel(run.limitReason)}</Notice> : null}
       {run?.leadUnavailable && run.status !== "completed" && run.status !== "cancelled" ? (
         <Notice tone="warning">{t`Lead unavailable. New assignments are blocked.`}</Notice>
       ) : null}
@@ -367,7 +406,8 @@ function TeamFlow({
     setEdge(from);
   }
   const [list, setList] = useState(false);
-  const [zoom, setZoom] = useState(1);
+  const [zoomOverride, setZoom] = useState<number>();
+  const [availableWidth, setAvailableWidth] = useState<number>();
   const area = useRef<HTMLElement>(null);
   const graph = teamGraph(run.steps, run.tasks);
   const node =
@@ -400,6 +440,18 @@ function TeamFlow({
   const port = (n: TeamNode, index: number) => (index - (n.inputs.length - 1) / 2) * 36;
   const width = Math.max(228, ...Array.from(levels.values(), rowWidth));
   const height = levels.size * 152 - 32;
+  useLayoutEffect(() => {
+    const view = area.current;
+    if (list || !view || typeof ResizeObserver === "undefined") return;
+    const measure = () => setAvailableWidth(view.clientWidth);
+    const observer = new ResizeObserver(measure);
+    observer.observe(view);
+    measure();
+    return () => observer.disconnect();
+  }, [list]);
+  const zoom =
+    zoomOverride ??
+    (availableWidth ? Math.max(0.72, Math.min(1, (availableWidth - 8) / width)) : 1);
   const cells = graph.map((n) => {
     const row = levels.get(n.level)!;
     return {
@@ -549,7 +601,7 @@ function TeamFlow({
             aria-label={t`Task graph`}
           >
             <div
-              className="relative mx-auto"
+              className="relative mx-auto overflow-clip"
               style={{ width: width * zoom, height: height * zoom }}
             >
               <div
@@ -660,7 +712,7 @@ function TeamFlow({
                   </Button>
                 ) : null,
               )}
-            {messages.map((step) => (
+            {messages.map((step, i) => (
               <div key={step.id} className="flex w-full flex-col gap-2">
                 {step !== node.step && step !== source?.step ? (
                   <span className="font-medium">{name(step)}</span>
@@ -683,6 +735,7 @@ function TeamFlow({
                   </Disclosure>
                 ) : null}
                 {step.instruction &&
+                (source || step.instruction !== messages[i - 1]?.result) &&
                 (!source || node.parentId === source.step.id) &&
                 (!node.task || step !== node.step || !!source) ? (
                   <p className="whitespace-pre-wrap break-words text-body-sm">{step.instruction}</p>
@@ -692,6 +745,7 @@ function TeamFlow({
                     {step.result}
                   </p>
                 ) : null}
+                {step.usage?.calls ? <StepUsage usage={step.usage} /> : null}
                 {step.timeline && step.timeline.length > 1 ? (
                   step.timeline.map((attempt, i) => (
                     <span key={attempt.start + i} className="text-body-sm text-muted-foreground">

@@ -496,6 +496,12 @@ describePostgres("row-level security (PostgreSQL)", () => {
         "botTeamStep",
         await o.botTeamStep.create({ data: { id: run.id, executionId: execution.id } }),
       );
+      keep(
+        "botTeamCall",
+        await o.botTeamCall.create({
+          data: { runId: run.id, executionId: execution.id, heldMicros: 25n },
+        }),
+      );
       const ticket = keep(
         "ticket",
         await o.ticket.create({
