@@ -27,6 +27,7 @@ import {
 } from "./owner-cli-profile.js";
 import { PERSONAL_CLI_BILLING_REFUSAL, personalCliAccessCheck } from "./personal-access.js";
 
+export { inboundModelRefusal } from "./agent-clis.js";
 export { removeLegacyCliAccounts, removeOwnerCliAccounts } from "./owner-cli-account-cleanup.js";
 export { hasOwnerCliProfiles };
 
