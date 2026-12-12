@@ -162,7 +162,10 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       ];
       const allowed: string[] = [];
       let waitOnCover = false;
+      let unavailableTool = false;
+      const unexpectedCalls: string[] = [];
       runtime.run = async function* (input, context) {
+        if (unavailableTool && input.botId !== lead!.botId) unexpectedCalls.push(input.runId);
         const tool = input.tools.find((t) => t.name === "message_bot");
         if (Object.hasOwn(tool?.inputSchema.properties ?? {}, "team_plan"))
           allowed.push(input.botId);
@@ -189,7 +192,7 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         );
         const team_plan = item
           ? { reviews: [{ key: item.key, attempt: item.attempts.length, decision: "accept" }] }
-          : { tasks };
+          : { tasks: unavailableTool ? [{ ...tasks[0], requiredTools: ["ticket_get"] }] : tasks };
         yield* scripted(
           {
             ...input,
@@ -383,11 +386,25 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       await decide(released, { action: "resume", key: "layout" });
       const skipped = await inspect(waiting.executionId);
       expect(skipped.tasks[0]).toEqual(withQuestion.tasks[0]);
+      expect(skipped.tasks[1]).toMatchObject({ required: false, skipped: true });
       expect(skipped.tasks[1].skipped).toBe(true);
       expect(skipped.tasks[2].attempts).toHaveLength(1);
       expect(skipped.tasks[2].acceptedRunId).toBeTruthy();
       expect(skipped.status).toBe("completed");
       // Exercise a real worker hold before dispatch, then resume the very same run.
+      unavailableTool = true;
+      const missing = await call("botTeams/start", {
+        id,
+        version: 2,
+        text: "Read a ticket",
+        clientNonce: randomUUID(),
+      });
+      const failed = await inspect(missing.executionId);
+      expect(failed.status).toBe("failed");
+      expect(failed.steps).toContainEqual(
+        expect.objectContaining({ id: failed.tasks[0].attempts[0].runId, status: "failed" }),
+      );
+      expect(unexpectedCalls).toEqual([]);
       runtime.run = async function* (input, context) {
         const guard = input.guardModelCall!();
         const hold = await guard.beforeCall({

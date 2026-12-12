@@ -159,6 +159,8 @@ export async function applyTeamPlan(
         return {
           key: t.key,
           botId: t.botId,
+          required: t.required ?? true,
+          requiredTools: t.requiredTools,
           deliverable: t.deliverable,
           dependsOn: t.dependsOn,
           attempt: t.attempts.length,

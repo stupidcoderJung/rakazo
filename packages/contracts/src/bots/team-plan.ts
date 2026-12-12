@@ -35,7 +35,11 @@ const review = z.strictObject({
 });
 
 export const TeamPlanChangeSchema = z.strictObject({
-  tasks: z.array(task).max(TEAM_ASSIGNMENT_LIMIT).default([]),
+  // A lead cannot grant itself permission to omit a result.
+  tasks: z
+    .array(task.extend({ required: z.literal(true).optional() }))
+    .max(TEAM_ASSIGNMENT_LIMIT)
+    .default([]),
   reviews: z.array(review).max(TEAM_ASSIGNMENT_LIMIT).default([]),
 });
 export type TeamPlanChange = z.infer<typeof TeamPlanChangeSchema>;
@@ -67,6 +71,7 @@ export const TeamPlanSchema = z.object({
   tasks: z
     .array(
       task.extend({
+        required: z.boolean().optional(),
         decisionReason: instruction.optional(),
         stopped: z.boolean().optional(),
         paused: z.boolean().optional(),

@@ -9,7 +9,7 @@ export function planningTool(tool: ConnectorTool): ConnectorTool {
   if (tool.name !== "message_bot") return tool;
   return {
     ...tool,
-    description: `${tool.description} For team work, send only team_plan to append tasks or review results. Use {} for the current plan. Each task needs a unique key, teammate botId, purpose, deliverable, dependsOn keys and requiredTools (built-in tool names). Reviews need key, attempt number and decision accept or revise. For revise, supply a reason. The server sends ready tasks. Never send them separately.`,
+    description: `${tool.description} For team work, send only team_plan to append tasks or review results. Use {} for the current plan. Each task needs a unique key, teammate botId, purpose, deliverable, dependsOn keys and requiredTools (built-in tool names). Every task is required until the requester explicitly permits omission for that key. If no member has a required capability, ask the requester for a suitable bot or the missing input. Reviews need key, attempt number and decision accept or revise. For revise, supply a reason. The server sends ready tasks. Never send them separately.`,
     inputSchema: {
       ...tool.inputSchema,
       properties: { ...(tool.inputSchema.properties as Record<string, unknown>), team_plan: plan },

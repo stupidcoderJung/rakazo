@@ -128,6 +128,22 @@ it.skipIf(!process.env.DATABASE_URL || process.env.VERIFY_DATABASE !== "1")(
       const first = await Promise.all([submit(request, "initial"), submit(request, "initial")]);
       expect(first[0]).toEqual(first[1]);
       expect(jobs).toHaveLength(2);
+      // The previous process committed, but died before acknowledging the call.
+      await prisma.run.update({
+        where: { id: run.id },
+        data: { leaseOwner: "replacement", leaseFence: 2 },
+      });
+      await expect(submit({ tasks: [item("late", writer.id)] })).rejects.toMatchObject({
+        kind: "CONFLICT",
+      });
+      deps.runLease.owner = "replacement";
+      deps.runLease.fence = 2;
+      expect(await submit(request, "initial")).toEqual(first[0]);
+      expect(jobs).toHaveLength(2);
+      expect((await read()).tasks.every((t) => t.required)).toBe(true);
+      expect(
+        TeamPlanChangeSchema.safeParse({ tasks: [{ ...article, required: false }] }).success,
+      ).toBe(false);
       const raw = await prisma.$queryRaw<
         { sealed: boolean }[]
       >`SELECT jsonb_exists(plan,'$sealed') AS sealed FROM bot_team_executions WHERE id=${execution.id}`;

@@ -1,7 +1,7 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import { isModelImageBlock, modelRoleConnectionId } from "@rakazo/contracts";
 import { BACKGROUND_HELPER_TRIGGER, isAppConnectionFollowUp, redactSecrets } from "@rakazo/core";
-import { isDatabaseUnavailable, recordUsage } from "@rakazo/db";
+import { isDatabaseUnavailable, readTeamPlan, recordUsage } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { buildAgentMemoryPrompt } from "../../memory/memory-context.prompt.js";
 import { isStrategicInitiativeRun } from "../../routines/strategic-initiative.js";
@@ -93,6 +93,15 @@ export async function runModelTurn(
   };
   try {
     if (checkpointLoadError) throw checkpointLoadError;
+    // Resolve capabilities again at execution, including workspace features, connection
+    // scope and the current turn's policy. Settings alone cannot prove a tool is usable.
+    if (team) {
+      const task = readTeamPlan(team).tasks.find((t) => t.attempts.at(-1)?.runId === runId);
+      const missing = task?.requiredTools.filter(
+        (name) => !turn.tools.strategicBuiltins.some((tool) => tool.name === name),
+      );
+      if (missing?.length) throw new Error(`Required tools unavailable: ${missing.join(", ")}.`);
+    }
     // Recorded only once setup is done, so a setup failure is not charged to the prompt.
     // A label for comparing releases: failing to record it never fails the run.
     await Promise.resolve()

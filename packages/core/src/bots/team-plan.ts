@@ -46,7 +46,7 @@ export function changeTeamPlan(
 ) {
   const tasks: TeamPlanTask[] = [
     ...current.tasks.map((t) => ({ ...t, attempts: [...t.attempts] })),
-    ...change.tasks.map((task) => ({ ...task, attempts: [] })),
+    ...change.tasks.map((task) => ({ ...task, required: true, attempts: [] })),
   ];
   const problem = planProblem(team, tasks);
   if (problem) return { error: problem } as const;

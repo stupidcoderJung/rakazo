@@ -236,6 +236,7 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
           if (task.acceptedRunId || (task.stopped && operation.action === "stop"))
             conflict("This task has already ended.");
           if (operation.action === "skip") {
+            task.required = false;
             task.skipped = true;
             delete task.stopped;
           } else task.stopped = true;
