@@ -23,7 +23,7 @@ import { bestEffort, getLogger } from "@rakazo/logging";
 import { createApprovedEffectReplayQueue } from "../../approvals/approval-effect.js";
 import { appendOutsideText, taskPromptIsOutside } from "../../approvals/review-target-sources.js";
 import { loadGroupContext } from "../../bots/group-handoff.js";
-import { agentCli } from "../../cli-models/agent-clis.js";
+
 import { USER_CLOUD_AGENT_KEY_PREFIX } from "../../cloud-agents/cloud-agent-factory.js";
 import { recordComputerDisk } from "../../computers/computer-disk.js";
 import { routineSleepNotAfter, scheduleComputerSleep } from "../../computers/computer-idle.js";
@@ -44,6 +44,7 @@ import { approvedModelCreditOffering } from "../../model-credits/offerings.js";
 import { resolveDeploymentModel } from "../../models/deployment-model.js";
 import {
   memberHoldsUnspentCreditGrant,
+  missingCliConnection,
   ORGANIZATION_MODEL_CONNECTION_PREFIX,
   selectConfiguredModel,
 } from "../../models/model-roles.js";
@@ -142,26 +143,6 @@ export async function startTurnModel(
     )
       ? pinnedModelCredentialError(modelChoice, overrideCredential)
       : undefined;
-  const selected = pinnedTurnModels
-    ? {
-        provider: pinnedTurnModels.main.provider,
-        id: pinnedTurnModels.main.id,
-        thinkingLevel: pinnedTurnModels.main.thinkingLevel,
-        credential: null,
-        connectionId: pinnedTurnModels.main.connectionId,
-        fixedPersonalConnection: pinnedTurnModels.main.fixedPersonalConnection,
-      }
-    : selectConfiguredModel({
-        override: modelChoice,
-        overrideCredential,
-        main,
-        hostedProvider: (await modelCreditBillingEnabled(deps))
-          ? resolveDeploymentModel().provider
-          : undefined,
-        defaults,
-      });
-  const selectedProvider = selected.provider ?? runtimeFallback?.provider;
-  const selectedModelId = selected.id ?? runtimeFallback?.id;
   // A missing or refused connection of the user's own fails every scheduled run alike.
   const failRunBeforeModel = async (message: string, accountFailure = false) => {
     const failed = await failRunBeforeTurn(
@@ -182,16 +163,6 @@ export async function startTurnModel(
       });
     }
   };
-  if (
-    !pinnedTurnModels &&
-    modelChoice.modelProvider &&
-    modelChoice.modelId &&
-    agentCli(modelChoice.modelProvider)?.forOwnerHome &&
-    !overrideCredential
-  ) {
-    await failRunBeforeModel("Connect your CLI account before running this bot.", true);
-    return;
-  }
   if (pinnedTurnFailure || lockedTurnError) {
     await failRunBeforeModel((pinnedTurnFailure ?? lockedTurnError)!, !lockedTurnError);
     return;
@@ -200,6 +171,31 @@ export async function startTurnModel(
     await failRunBeforeModel(pinError, pinError === PINNED_PROVIDER_NOT_CONNECTED);
     return;
   }
+  const refusal = !pinnedTurnModels && missingCliConnection(modelChoice, overrideCredential);
+  if (refusal) {
+    await failRunBeforeModel(refusal, true);
+    return;
+  }
+  const selected = pinnedTurnModels
+    ? {
+        provider: pinnedTurnModels.main.provider,
+        id: pinnedTurnModels.main.id,
+        thinkingLevel: pinnedTurnModels.main.thinkingLevel,
+        credential: null,
+        connectionId: pinnedTurnModels.main.connectionId,
+        fixedPersonalConnection: pinnedTurnModels.main.fixedPersonalConnection,
+      }
+    : selectConfiguredModel({
+        override: modelChoice,
+        overrideCredential,
+        main,
+        hostedProvider: (await modelCreditBillingEnabled(deps))
+          ? resolveDeploymentModel().provider
+          : undefined,
+        defaults,
+      });
+  const selectedProvider = selected.provider ?? runtimeFallback?.provider;
+  const selectedModelId = selected.id ?? runtimeFallback?.id;
   if (
     !pinnedTurnModels &&
     (run.modelPinned || modelLocked) &&

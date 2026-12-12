@@ -10,7 +10,7 @@ import {
   ownerDirectory,
 } from "./owner-cli-profile.js";
 
-export async function removeOwnerCliAccounts(
+export async function removeLegacyCliAccounts(
   ownerId: string,
   prisma: PrismaClient,
   secrets?: Partial<Pick<SecretStore, "load">>,
@@ -44,6 +44,13 @@ export async function removeOwnerCliAccounts(
           });
       }
     }
-    await rm(ownerDirectory(root, ownerId), { recursive: true, force: true });
   }
+}
+
+export async function removeOwnerCliAccounts(ownerId: string) {
+  const root = process.env.RAKAZO_CLI_PROFILE_ROOT;
+  if (!root || !ownerId)
+    throw new ConnectionSetupError("Mount the personal CLI volume to retire these profiles.");
+  await checkOwnerProfileRoot(root);
+  await rm(ownerDirectory(root, ownerId), { recursive: true, force: true });
 }

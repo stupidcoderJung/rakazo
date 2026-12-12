@@ -47,6 +47,7 @@ import {
   usableModelId,
 } from "@rakazo/contracts";
 import {
+  ClientError,
   catalogEntryFor,
   clampCatalogThinkingLevel,
   isAbortError,
@@ -363,7 +364,7 @@ async function writeModelCredential(
       ).primary?.thinkingLevel ?? null)
     : (thinkingLevel ?? null);
   // The connection's own model; a save for another purpose keeps the one running chat.
-  // For CLI refreshes that keep the active main model, still sync the preference so a retired
+  // For CLI reconnects that keep the active main model, still sync the preference so a retired
   // earlier model is never left stored on the connection.
   if (becomesMain || !runsMain) {
     await saveModelPreference(tx, actor, credential.id, defaultModel, ownThinking);
@@ -450,6 +451,8 @@ export async function saveConnectionModelSettings(
     actor,
     credential.secretId,
     (secret) => {
+      if (secret.kind === "cli" && secret.profileId && Object.keys(input.settings).length)
+        throw new ClientError("BAD_REQUEST", "This connection manages its own model settings.");
       // Clearing a model's settings always works, even after the model left the connection.
       if (
         Object.keys(input.settings).length > 0 &&

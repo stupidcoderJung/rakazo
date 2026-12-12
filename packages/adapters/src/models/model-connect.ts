@@ -448,7 +448,7 @@ export function modelCredentialDto(
       ...credential,
       authKind: modelCredentialAuthKind(parsed),
       ...(parsed.kind === "cli" && parsed.profileId
-        ? { canRefreshModels: true, modelLabels: parsed.modelLabels }
+        ? { canRefreshModels: true, modelSettingsReadOnly: true, modelLabels: parsed.modelLabels }
         : {}),
       ...(parsed.kind === "oauth" && parsed.reconnectRequired ? { reconnectRequired: true } : {}),
       ...(parsed.maxTokens !== undefined ? { maxTokens: parsed.maxTokens } : {}),
@@ -467,8 +467,8 @@ export function modelCredentialDto(
         ? {
             enabledModelIds: [
               ...new Set(
-                [row.defaultModel, ...parsed.enabledModelIds].filter((id): id is string =>
-                  Boolean(id?.trim()),
+                [parsed.profileId ? null : row.defaultModel, ...parsed.enabledModelIds].filter(
+                  (id): id is string => Boolean(id?.trim()),
                 ),
               ),
             ],

@@ -516,7 +516,8 @@ export function ModelSettingsOverlay({
     page?.kind === "model" &&
     pageCredential &&
     !loading &&
-    !connectionServesModel(pageCredential, catalog, page.modelId);
+    (pageCredential.modelSettingsReadOnly ||
+      !connectionServesModel(pageCredential, catalog, page.modelId));
   useEffect(() => {
     if (modelRemoved && page) setPage({ kind: "provider", credentialId: page.credentialId });
   }, [modelRemoved, page]);
