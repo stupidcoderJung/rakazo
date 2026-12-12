@@ -1,0 +1,41 @@
+import { expect, test } from "@playwright/test";
+import {
+  captureScreenshot,
+  completeOnboarding,
+  createNamedBot,
+  openUserSettings,
+  signup,
+} from "../helpers/helpers";
+
+test("turns on bot teams independently and saves a lead and teammate", async ({
+  page,
+}, testInfo) => {
+  await signup(page, `bot-team-${Date.now()}@rakazo.test`, "password12", "Team test");
+  await completeOnboarding(page);
+  await createNamedBot(page, "Writer");
+  await page.getByTestId("user-menu-trigger").click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = await openUserSettings(page, "labs");
+  const toggle = settings.getByTestId("lab-bot_teams-toggle");
+  await expect(toggle).not.toBeChecked();
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await expect(toggle).toBeEnabled();
+  await settings.getByRole("button", { name: "Close user settings" }).click();
+  await page.getByTestId("app-rail").getByRole("link", { name: "Bot teams" }).click();
+  await page.getByRole("button", { name: "New team" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Team name").fill("Editorial");
+  await dialog.getByRole("combobox", { name: "Lead bot" }).click();
+  await page.getByRole("option", { name: "Chief", exact: true }).click();
+  const create = dialog.getByRole("button", { name: "Create", exact: true });
+  await expect(create).toBeDisabled();
+  await dialog.getByRole("checkbox", { name: "Writer" }).click();
+  await dialog.getByLabel("Role for Writer").fill("Write the newsletter");
+  await captureScreenshot(page, testInfo, "bot-team-editor");
+  await create.click();
+  await expect(dialog).toBeHidden();
+  await page.reload();
+  await expect(page.getByRole("button", { name: /Editorial.*Chief/ })).toBeVisible();
+  await captureScreenshot(page, testInfo, "bot-teams");
+});

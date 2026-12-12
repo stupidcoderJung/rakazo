@@ -37,6 +37,7 @@ describe("labs helpers", () => {
       "calendar",
       "board",
       "collections",
+      "bot_teams",
     ]);
   });
 });

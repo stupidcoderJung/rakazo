@@ -180,6 +180,7 @@ export const ROW_SECURITY_MODELS: ReadonlySet<string> = new Set([
   "ComputerHomeVersion",
   "HomeDeletionNotice",
   "Board",
+  "BotTeam",
   "Ticket",
   "TicketComment",
   "MessagingIdentity",

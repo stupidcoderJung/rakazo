@@ -7,6 +7,7 @@ import { openFromSettingsSheet } from "./settings-sheet";
 const SETTINGS_RETURN_PATHS = [
   "/artifacts",
   "/board",
+  "/bot-teams",
   "/mail",
   "/calendar",
   "/collections",

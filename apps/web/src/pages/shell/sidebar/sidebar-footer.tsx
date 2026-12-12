@@ -28,6 +28,7 @@ import {
   Link2,
   LogOut,
   Mail,
+  Network,
   Plug,
   Plus,
   Power,
@@ -279,6 +280,8 @@ export function SidebarFooter({
                         <Calendar className="text-muted-foreground" strokeWidth={1.75} />
                       ) : id === "board" ? (
                         <SquareKanban className="text-muted-foreground" strokeWidth={1.75} />
+                      ) : id === "bot_teams" ? (
+                        <Network className="text-muted-foreground" strokeWidth={1.75} />
                       ) : (
                         <Table2 className="text-muted-foreground" strokeWidth={1.75} />
                       )}

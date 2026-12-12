@@ -712,6 +712,10 @@ function LayoutContent() {
                         options={glassHeaderOptions(t`Calendar`)}
                       />
                       <Stack.Screen name="board" options={glassHeaderOptions(t`Board`)} />
+                      <Stack.Screen
+                        name="bot-teams/index"
+                        options={glassHeaderOptions(t`Bot teams`)}
+                      />
                       <Stack.Screen name="collections/index" options={glassHeaderOptions(t`CRM`)} />
                       <Stack.Screen name="computer" options={{ title: t`Computer` }} />
                       <Stack.Screen

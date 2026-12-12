@@ -1,0 +1,258 @@
+import { useLingui } from "@lingui/react/macro";
+import type { BotTeam, BotTeamDefinition, ListedBot } from "@rakazo/contracts";
+import { BotTeamDefinitionSchema, TEAM_NAME_LIMIT, TEAM_ROLE_LIMIT } from "@rakazo/contracts";
+import {
+  hasPeerLink,
+  newClientId,
+  newTeamDefinition,
+  setPeerLink,
+  setTeamLead,
+  setTeammate,
+  setTeamRole,
+} from "@rakazo/core";
+import { useIsFocused } from "expo-router";
+import { useState } from "react";
+import { Alert } from "react-native";
+import { FormModalSheet } from "../../components/native/form-modal-sheet";
+import {
+  SettingsGroup,
+  SettingsInputRow,
+  SettingsRow,
+  SettingsSwitch,
+} from "../../components/settings/settings-group";
+import { SettingsScreen } from "../../components/settings/settings-screen";
+import { EmptyState } from "../../components/ui/empty-state";
+import { LoadFailure } from "../../components/ui/load-failure";
+import { LoadingIndicator } from "../../components/ui/loading-indicator";
+import { MenuPicker } from "../../components/ui/menu-picker";
+import { selectedSpaceId } from "../../lib/api/api";
+import { useSpaceChanges } from "../../lib/api/roster-signals";
+import { errorText } from "../../lib/api/user-error";
+import { refreshRpcQueries, rpcQuery, useSave } from "../../lib/query/query";
+import { useScreenQuery } from "../../lib/query/screen-query";
+import { useBackToSettings } from "../../lib/settings/back-to-settings";
+
+export default function BotTeamsScreen() {
+  useBackToSettings();
+  return <TeamList key={selectedSpaceId()} />;
+}
+
+function TeamList() {
+  const { t } = useLingui();
+  const active = useIsFocused();
+  const teams = useScreenQuery(rpcQuery("botTeams/list"));
+  const roster = useScreenQuery(rpcQuery("bots/list"));
+  const [editing, setEditing] = useState<BotTeam | "new" | null>(null);
+  const [archived, setArchived] = useState(false);
+  useSpaceChanges("botTeams", () => refreshRpcQueries("botTeams/list"), active);
+  const bots = roster.data ?? [];
+  const visible = (teams.data ?? []).filter((team) => team.archived === archived);
+  if (teams.error || roster.error)
+    return (
+      <LoadFailure
+        message={errorText(teams.error ?? roster.error, t`Could not load teams.`)}
+        onRetry={() => {
+          void teams.refetch();
+          void roster.refetch();
+        }}
+      />
+    );
+  if (!teams.data || !roster.data) return <LoadingIndicator />;
+  return (
+    <SettingsScreen>
+      <SettingsGroup>
+        {!archived && bots.length >= 2 ? (
+          <SettingsRow title={t`New team`} prominent onPress={() => setEditing("new")} />
+        ) : null}
+        {teams.data.some((team) => team.archived) || archived ? (
+          <MenuPicker
+            label={t`Show teams`}
+            value={archived ? "archived" : "active"}
+            choices={[
+              { key: "active", label: t`Active` },
+              { key: "archived", label: t`Archived` },
+            ]}
+            onChange={(key) => setArchived(key === "archived")}
+          />
+        ) : null}
+      </SettingsGroup>
+      {visible.length ? (
+        <SettingsGroup>
+          {visible.map((team) => {
+            const lead = bots.find((b) => b.id === team.definition.members[0]?.botId);
+            return (
+              <SettingsRow
+                key={team.id}
+                title={team.definition.name}
+                detail={lead ? t`${lead.name} leads` : t`Lead unavailable`}
+                chevron="right"
+                onPress={() => setEditing(team)}
+              />
+            );
+          })}
+        </SettingsGroup>
+      ) : (
+        <EmptyState
+          title={
+            archived
+              ? t`No archived teams`
+              : bots.length < 2
+                ? t`Create at least two bots in Chats`
+                : t`No bot teams yet`
+          }
+        />
+      )}
+      {editing ? (
+        <TeamSheet
+          team={editing === "new" ? undefined : editing}
+          bots={bots}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+    </SettingsScreen>
+  );
+}
+
+function TeamSheet({
+  team,
+  bots,
+  onClose,
+}: {
+  team?: BotTeam;
+  bots: ListedBot[];
+  onClose: () => void;
+}) {
+  const { t } = useLingui();
+  const [draft, setDraft] = useState<BotTeamDefinition>(
+    () => team?.definition ?? newTeamDefinition(),
+  );
+  const [nonce] = useState(newClientId);
+  const [showPeers, setShowPeers] = useState(false);
+  const save = useSave({
+    save: async (action: "archive" | "save", send) => {
+      if (!team) return send("botTeams/create", { definition: draft, clientNonce: nonce });
+      const revision = { id: team.id, version: team.version };
+      return action === "archive"
+        ? send("botTeams/archive", { ...revision, archived: !team.archived })
+        : send("botTeams/update", { ...revision, definition: draft });
+    },
+    stale: [rpcQuery("botTeams/list").queryKey],
+    onSaved: onClose,
+    onFailed: (error) => Alert.alert(t`Could not save team`, errorText(error, t`Try again.`)),
+  });
+  const readOnly = team?.canEdit === false;
+  const disabled = readOnly || save.pending;
+  const byId = new Map(bots.map((b) => [b.id, b]));
+  const missing = draft.members.filter((m) => !byId.has(m.botId));
+  const lead = draft.members[0];
+  const peers = draft.members.slice(1);
+  const valid = BotTeamDefinitionSchema.safeParse(draft).success && !missing.length;
+  const dirty = !team || JSON.stringify(team.definition) !== JSON.stringify(draft);
+  const roleInput = (member: BotTeamDefinition["members"][number]) => {
+    const name = byId.get(member.botId)?.name;
+    if (!name || (readOnly && !member.role)) return null;
+    return (
+      <SettingsInputRow
+        key={`${member.botId}-role`}
+        accessibilityLabel={t`Role for ${name}`}
+        placeholder={t`Role for ${name} (optional)`}
+        value={member.role}
+        maxLength={TEAM_ROLE_LIMIT}
+        editable={!disabled}
+        onChangeText={(value) => setDraft(setTeamRole(draft, member.botId, value))}
+      />
+    );
+  };
+  return (
+    <FormModalSheet
+      title={team?.definition.name ?? t`New team`}
+      onClose={onClose}
+      busy={save.pending}
+      canConfirm={!disabled && valid && dirty}
+      confirmLabel={team ? t`Save` : t`Create`}
+      onConfirm={readOnly ? undefined : () => save.run("save")}
+    >
+      <SettingsGroup>
+        {!readOnly ? (
+          <SettingsInputRow
+            accessibilityLabel={t`Team name`}
+            placeholder={t`Team name`}
+            value={draft.name}
+            maxLength={TEAM_NAME_LIMIT}
+            onChangeText={(name) => setDraft({ ...draft, name })}
+            editable={!disabled}
+          />
+        ) : null}
+        {missing.length ? (
+          <SettingsRow
+            title={readOnly ? t`Some bots are unavailable.` : t`Remove unavailable bots`}
+            disabled={disabled}
+            onPress={() =>
+              setDraft(missing.reduce((next, m) => setTeammate(next, m.botId, false), draft))
+            }
+          />
+        ) : null}
+        <MenuPicker
+          label={t`Lead bot`}
+          disabled={disabled}
+          choices={bots.map((b) => ({ key: b.id, label: b.name }))}
+          placeholder={t`Choose a bot`}
+          value={lead && byId.has(lead.botId) ? lead.botId : ""}
+          onChange={(id) => setDraft(setTeamLead(draft, id))}
+        />
+        {lead ? roleInput(lead) : null}
+      </SettingsGroup>
+      <SettingsGroup label={t`Teammates`}>
+        {bots
+          .filter((b) => b.id !== lead?.botId)
+          .flatMap((bot) => {
+            const member = peers.find((m) => m.botId === bot.id);
+            if (readOnly && !member) return [];
+            return [
+              <SettingsSwitch
+                key={bot.id}
+                disabled={disabled || !lead}
+                label={bot.name}
+                value={!!member}
+                onChange={(on) => setDraft(setTeammate(draft, bot.id, on))}
+              />,
+              member ? roleInput(member) : null,
+            ];
+          })}
+      </SettingsGroup>
+      {peers.length >= 2 && !missing.length ? (
+        <SettingsGroup>
+          <SettingsRow
+            title={t`Direct questions between teammates`}
+            chevron={showPeers ? "down" : "right"}
+            onPress={() => setShowPeers(!showPeers)}
+          />
+          {showPeers
+            ? peers.flatMap(({ botId: a }, i) =>
+                peers
+                  .slice(i + 1)
+                  .map(({ botId: b }) => (
+                    <SettingsSwitch
+                      key={JSON.stringify([a, b])}
+                      label={`${byId.get(a)?.name} ↔ ${byId.get(b)?.name}`}
+                      disabled={disabled}
+                      value={hasPeerLink(draft, a, b)}
+                      onChange={(on) => setDraft(setPeerLink(draft, a, b, on))}
+                    />
+                  )),
+              )
+            : null}
+        </SettingsGroup>
+      ) : null}
+      {team?.canEdit ? (
+        <SettingsGroup>
+          <SettingsRow
+            title={team.archived ? t`Restore` : t`Archive`}
+            disabled={disabled || dirty}
+            onPress={() => save.run("archive")}
+          />
+        </SettingsGroup>
+      ) : null}
+    </FormModalSheet>
+  );
+}

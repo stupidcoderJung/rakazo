@@ -474,6 +474,12 @@ describePostgres("row-level security (PostgreSQL)", () => {
         }),
       );
       const board = keep("board", await o.board.create({ data: { spaceId: t.spaceId } }));
+      keep(
+        "botTeam",
+        await o.botTeam.create({
+          data: { spaceId: t.spaceId, createdByUserId: t.userId, clientNonce: tag, definition: {} },
+        }),
+      );
       const ticket = keep(
         "ticket",
         await o.ticket.create({
