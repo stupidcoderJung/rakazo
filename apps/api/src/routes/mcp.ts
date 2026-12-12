@@ -63,6 +63,7 @@ import {
   mcpViewer,
 } from "../integrations/mcp-servers.js";
 import { serverAvailability } from "../spaces/name-claims.js";
+import { signalCapabilitiesChange } from "../spaces/organization-capabilities.js";
 import type { RouterContext } from "./context.js";
 import * as accounts from "./mcp-server-accounts.js";
 
@@ -208,6 +209,7 @@ export function mcpRoutes(ctx: RouterContext) {
       throw error;
     });
     if (row.organizationId) void deps.events.publishOrganizationChange?.(row.organizationId);
+    signalCapabilitiesChange(deps.prisma, deps.events, actor.spaceId, organizationId);
     return announceMcpServer(row, actor);
   }
 
@@ -944,6 +946,7 @@ export function mcpRoutes(ctx: RouterContext) {
             { status: "unknown", message: null },
             revision,
           );
+          signalCapabilitiesChange(deps.prisma, deps.events, context.actor.spaceId);
           // The account is connected now: check the server so it shows ok/error.
           void (async () => {
             const server = await deps.prisma.mcpServer.findFirst({
