@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, existsSync, lstatSync, watch } from "node:fs";
+import { constants, watch } from "node:fs";
 import { lstat, open, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { ConnectionSetupError } from "@rakazo/contracts";
@@ -36,6 +36,16 @@ export async function checkOwnerProfileRoot(root: string) {
   }
 }
 
+async function profileExists(path: string) {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return false;
+  }
+}
+
 /** An unmount may expose a private, empty directory at the configured path.
  * Keep the same volume open across the check and deletion. Only an existing
  * target can establish the marker that makes a later retry idempotent. */
@@ -49,12 +59,7 @@ export async function removeProfileDirectories(
     const volume = `/proc/self/fd/${handle.fd}`;
     const present: string[] = [];
     for (const target of directories(volume)) {
-      try {
-        await lstat(target);
-        present.push(target);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
+      if (await profileExists(target)) present.push(target);
     }
     if (!(await privateDirectory(join(volume, ".rakazo-cli-volume"), present.length > 0)))
       throw new ConnectionSetupError("Mount the private CLI volume to retire this profile.");
@@ -98,7 +103,7 @@ export class ProfileWatchError extends Error {
 
 /** The directory can survive revocation when storage is down. Recheck the exact login
  * while this turn is active, with at most one outstanding query per turn. */
-export function watchOwnerProfile(
+export async function watchOwnerProfile(
   home: string,
   controller: AbortController,
   current: () => Promise<boolean>,
@@ -106,9 +111,9 @@ export function watchOwnerProfile(
 ) {
   const revoke = () =>
     controller.abort(new ClientError("FORBIDDEN", "Your CLI connection was disconnected."));
-  const check = (failed: boolean) => {
+  const check = async (failed: boolean) => {
     try {
-      lstatSync(home);
+      await lstat(home);
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
         revoke();
@@ -120,14 +125,13 @@ export function watchOwnerProfile(
   };
   try {
     const listener = subscribe(dirname(home), { signal: controller.signal }, (event) => {
-      if (event === "rename") check(false);
+      if (event === "rename") void check(false);
     });
-    listener.on("error", () => check(true));
+    listener.on("error", () => void check(true));
   } catch {
-    check(true);
-    return;
+    return check(true);
   }
-  check(false);
+  await check(false);
   if (controller.signal.aborted) return;
   const recheck = async () => {
     try {
@@ -155,9 +159,9 @@ export async function ownerCliHome(
   await checkOwnerProfileRoot(root);
   const owner = ownerDirectory(root, ownerId);
   const home = ownerProfileDirectory(root, provider, ownerId, profileId);
-  if (!create && !existsSync(home)) {
+  if (!create && !(await profileExists(home))) {
     const legacy = legacyProfileDirectory(root, provider, ownerId, profileId);
-    if (existsSync(legacy)) {
+    if (await profileExists(legacy)) {
       if (!(await privateDirectory(owner, true)))
         throw new ConnectionSetupError("The CLI owner directory must be private.");
       try {
@@ -166,7 +170,8 @@ export async function ownerCliHome(
         await rename(legacy, home);
       } catch (error) {
         // Another worker may have just moved this same immutable generation.
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !existsSync(home)) throw error;
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !(await profileExists(home)))
+          throw error;
       }
     }
   }
