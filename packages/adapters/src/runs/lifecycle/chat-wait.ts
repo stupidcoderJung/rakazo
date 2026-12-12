@@ -91,7 +91,15 @@ function busyRunWhere(
           { createdAt: run.createdAt, id: { lt: run.id } },
           PERSON_TURN,
         ],
-        AND: [{ OR: [{ wakeAt: null }, { wakeAt: { lte: now } }] }],
+        AND: [
+          { OR: [{ wakeAt: null }, { wakeAt: { lte: now } }] },
+          {
+            OR: [
+              { teamStep: null },
+              { teamStep: { pausedAt: null, execution: { pausedAt: null } } },
+            ],
+          },
+        ],
       },
     ],
   };

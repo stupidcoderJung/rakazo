@@ -1,6 +1,6 @@
 import { TeamPlanChangeSchema, TeamPlanSchema } from "@rakazo/contracts";
 import { expect, it } from "vitest";
-import { changeTeamPlan } from "./team-plan.js";
+import { changeTeamPlan, dependentTasks, pastTeamSteps } from "./team-plan.js";
 
 const team = {
   name: "Newsletter",
@@ -53,4 +53,64 @@ it("refuses to overwrite an accepted attempt or review an old one", () => {
   expect(
     changeTeamPlan({ ...saved, tasks: accepted.tasks! }, team, review(2), results).error,
   ).toBeTruthy();
+});
+
+it("keeps accepted results on hold until the task resumes", () => {
+  const tasks = TeamPlanSchema.shape.tasks.parse([
+    { ...task("layout", "article"), attempts: [] },
+    { ...task("article"), attempts: [{ runId: "a" }], paused: true },
+    { ...task("cover"), attempts: [{ runId: "b" }] },
+  ]);
+  const change = TeamPlanChangeSchema.parse({
+    reviews: [{ key: "article", decision: "accept", attempt: 1 }],
+  });
+  const reviewed = changeTeamPlan({ ...plan, tasks }, team, change, new Map([["a", "Draft"]]));
+  expect(reviewed.ready).toEqual([]);
+  expect(reviewed.tasks?.[1]?.acceptedRunId).toBe("a");
+  const resumed = reviewed.tasks!.map((t) => ({ ...t, paused: false }));
+  expect(
+    changeTeamPlan(
+      { ...plan, tasks: resumed },
+      team,
+      { tasks: [], reviews: [] },
+      new Map(),
+    ).ready?.map((t) => t.key),
+  ).toEqual(["layout"]);
+});
+
+it("routes a third revision to the requester and does not assign again", () => {
+  const tasks = TeamPlanSchema.shape.tasks.parse([
+    { ...task("article"), attempts: ["a", "b", "c"].map((runId) => ({ runId })) },
+  ]);
+  const change = TeamPlanChangeSchema.parse({
+    reviews: [{ key: "article", decision: "revise", attempt: 3, reason: "Check the date" }],
+  });
+  const reviewed = changeTeamPlan({ ...plan, tasks }, team, change, new Map([["c", "Draft"]]));
+  expect(reviewed.ready).toEqual([]);
+  expect(reviewed.tasks?.[0]?.decisionReason).toBe("Check the date");
+  expect(
+    changeTeamPlan({ ...plan, tasks: reviewed.tasks! }, team, change, new Map([["c", "Draft"]]))
+      .error,
+  ).toBeTruthy();
+});
+
+it("retires replies recursively, preserving separate assignments and independent results", () => {
+  const tasks = TeamPlanSchema.shape.tasks.parse([
+    { ...task("publish", "layout"), attempts: [] },
+    { ...task("layout", "article", "cover"), attempts: [] },
+    { ...task("cover"), attempts: [{ runId: "cover" }] },
+    { ...task("article"), attempts: [{ runId: "a" }, { runId: "b" }] },
+  ]);
+  expect(dependentTasks(tasks, "article").map((t) => t.key)).toEqual(["publish", "layout"]);
+  expect(
+    pastTeamSteps(
+      [
+        { id: "cover", parentRunId: "answer" },
+        { id: "answer", parentRunId: "question" },
+        { id: "question", parentRunId: "a" },
+        { id: "b", parentRunId: "answer" },
+      ],
+      tasks,
+    ),
+  ).toEqual(new Set(["a", "question", "answer"]));
 });

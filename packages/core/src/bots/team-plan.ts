@@ -1,4 +1,11 @@
-import type { BotTeamDefinition, TeamPlan, TeamPlanChange, TeamPlanTask } from "@rakazo/contracts";
+import type {
+  BotTeamDefinition,
+  TeamExecution,
+  TeamOperation,
+  TeamPlan,
+  TeamPlanChange,
+  TeamPlanTask,
+} from "@rakazo/contracts";
 import { TEAM_ASSIGNMENT_LIMIT, TEAM_REVISION_LIMIT } from "@rakazo/contracts";
 
 function planProblem(team: BotTeamDefinition, tasks: TeamPlanTask[]) {
@@ -50,6 +57,9 @@ export function changeTeamPlan(
     if (
       !item ||
       item.skipped ||
+      item.stopped ||
+      item.replacementPending ||
+      item.decisionReason ||
       item.acceptedRunId ||
       revisions.has(item.key) ||
       item.attempts.length !== review.attempt ||
@@ -62,20 +72,100 @@ export function changeTeamPlan(
     if (review.decision === "accept") item.acceptedRunId = runId;
     else {
       if (!review.reason) return { error: `Give the revision reason for ${review.key}.` } as const;
-      if (review.attempt > TEAM_REVISION_LIMIT)
-        return { error: `Revision limit for ${review.key}. Ask the requester to decide.` } as const;
+      if (review.attempt > TEAM_REVISION_LIMIT) {
+        item.decisionReason = review.reason;
+        continue;
+      }
       revisions.set(item.key, review.reason);
     }
   }
   const ready = tasks.filter(
     (t) =>
       revisions.has(t.key) ||
-      (!t.attempts.length &&
+      ((!t.attempts.length || t.replacementPending) &&
+        !t.stopped &&
         !t.skipped &&
         t.dependsOn.every((key) => {
           const parent = tasks.find((task) => task.key === key);
-          return parent?.acceptedRunId || parent?.skipped;
+          return !parent?.paused && (parent?.acceptedRunId || parent?.skipped);
         })),
   );
   return { tasks, ready, revisions } as const;
+}
+
+export function teamRevision(plan: TeamPlan) {
+  return plan.applied.length + (plan.decisions?.length ?? 0);
+}
+
+/** Descendants may be listed before their parents. Preserve the saved display order. */
+export function dependentTasks(tasks: TeamPlanTask[], key: string) {
+  const seen = new Set([key]);
+  for (let i = 0; i < tasks.length; i++) {
+    const size = seen.size;
+    for (const task of tasks)
+      if (task.dependsOn.some((parent) => seen.has(parent))) seen.add(task.key);
+    if (seen.size === size) break;
+  }
+  return tasks.filter((task) => task.key !== key && seen.has(task.key));
+}
+
+/** Ignore replaced attempts and their replies, including late results. A new assignment starts its own branch. */
+export function pastTeamSteps(
+  steps: { id: string; parentRunId: string | null }[],
+  tasks: TeamPlanTask[],
+  includeStopped = false,
+) {
+  const ids = new Set(
+    tasks.flatMap((t) =>
+      t.attempts
+        .slice(
+          0,
+          t.replacementPending || (includeStopped && (t.skipped || t.stopped)) ? undefined : -1,
+        )
+        .map((a) => a.runId),
+    ),
+  );
+  return relatedTeamSteps(steps, tasks, ids);
+}
+
+/** Follow replies but stop at another assignment, even when it was released during review. */
+export function relatedTeamSteps(
+  steps: { id: string; parentRunId: string | null }[],
+  tasks: TeamPlanTask[],
+  ids: Set<string>,
+) {
+  const assignments = new Set(tasks.flatMap((t) => t.attempts.map((a) => a.runId)));
+  for (let i = 0; i < steps.length; i++) {
+    const size = ids.size;
+    for (const step of steps)
+      if (step.parentRunId && ids.has(step.parentRunId) && !assignments.has(step.id))
+        ids.add(step.id);
+    if (ids.size === size) break;
+  }
+  return ids;
+}
+
+export function taskOptions(run: TeamExecution, task: TeamPlanTask) {
+  const actions: TeamOperation["action"][] = [];
+  if (run.confirmedAt || task.skipped || run.status === "stopping" || run.status === "cancelled")
+    return actions;
+  const current = run.steps.find((s) => s.id === task.attempts.at(-1)?.runId);
+  if (run.pausedAt) return actions;
+  if (task.paused) {
+    actions.push("resume");
+    if (!task.acceptedRunId) actions.push("stop");
+    return actions;
+  }
+  if (!task.stopped && !task.acceptedRunId && !task.decisionReason && current?.status !== "failed")
+    actions.push("pause", "stop");
+  if (current?.outcomeUnknown) return actions;
+  if (task.decisionReason) actions.push("accept");
+  if (!task.acceptedRunId) actions.push("skip");
+  if (
+    (task.stopped || current?.status === "failed" || current?.status === "cancelled") &&
+    !current?.completedEffects
+  )
+    actions.push("retry");
+  if (!current?.completedEffects) actions.push("change");
+  return actions;
 }

@@ -1,15 +1,18 @@
 import type { Actor, BotTeam, TeamExecution } from "@rakazo/contracts";
-import { RunStatus } from "@rakazo/contracts";
+import { BotTeamDefinitionSchema, RunStatus } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
   ClientError,
+  pastTeamSteps,
   runFailureError,
   selectableMessageText,
+  teamRevision,
   WAITING_ON_USER_RUN_STATUSES,
   WORKING_RUN_STATUSES,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
+  readJsonColumn,
   readTeamPlan,
   storedMessageBlocks,
   THREAD_LOCK_TRANSACTION_OPTIONS,
@@ -30,6 +33,8 @@ const fields = {
   teamId: true,
   createdAt: true,
   stoppedAt: true,
+  pausedAt: true,
+  needsDecision: true,
   version: true,
   plan: true,
 };
@@ -47,24 +52,33 @@ function incoming(source: Source | null, threadId: string) {
   };
 }
 type ExecutionFields = Prisma.BotTeamExecutionGetPayload<{ select: typeof fields }>;
-function summary(row: ExecutionFields, goal: string, statuses: string[]) {
+function summary(
+  row: ExecutionFields,
+  goal: string,
+  steps: { id: string; parentRunId: string | null; status: string }[],
+) {
+  const plan = readTeamPlan(row);
+  const ignored = pastTeamSteps(steps, plan.tasks, true);
+  const statuses = steps.filter((s) => !ignored.has(s.id)).map((s) => s.status);
   const waiting = WAITING_ON_USER_RUN_STATUSES.some((s) => statuses.includes(s));
   const working = WORKING_RUN_STATUSES.some((s) => statuses.includes(s));
   const status: TeamExecution["status"] = row.stoppedAt
     ? working || waiting
       ? "stopping"
       : "cancelled"
-    : working
-      ? "working"
-      : waiting
-        ? "waiting"
-        : statuses.includes("failed") || !statuses.length
-          ? "failed"
-          : statuses.includes("cancelled")
-            ? "cancelled"
-            : readTeamPlan(row).tasks.some((t) => !t.acceptedRunId && !t.skipped)
-              ? "review"
-              : "completed";
+    : row.pausedAt || row.needsDecision || plan.tasks.some((t) => t.stopped || t.decisionReason)
+      ? "waiting"
+      : working
+        ? "working"
+        : waiting
+          ? "waiting"
+          : statuses.includes("failed") || !statuses.length
+            ? "failed"
+            : statuses.includes("cancelled")
+              ? "cancelled"
+              : plan.tasks.some((t) => !t.acceptedRunId && !t.skipped)
+                ? "review"
+                : "completed";
   return {
     id: row.id,
     teamId: row.teamId,
@@ -84,7 +98,11 @@ export async function leadRequests(db: PrismaClient, actor: Actor, botId: string
       execution: {
         ...owner(actor),
         stoppedAt: null,
-        steps: { some: { run: { ...visible(actor), status: active } } },
+        OR: [
+          { needsDecision: true },
+          { pausedAt: { not: null } },
+          { steps: { some: { run: { ...visible(actor), status: active } } } },
+        ],
       },
     },
     select: {
@@ -112,6 +130,15 @@ export async function teamActivity(db: PrismaClient, actor: Actor) {
     if (WAITING_ON_USER_RUN_STATUSES.some((s) => s === run.status)) result.set(teamId, "waiting");
     else if (!result.has(teamId)) result.set(teamId, "working");
   }
+  const holds = await db.botTeamExecution.findMany({
+    where: {
+      ...owner(actor),
+      stoppedAt: null,
+      OR: [{ needsDecision: true }, { pausedAt: { not: null } }],
+    },
+    select: { teamId: true },
+  });
+  for (const h of holds) result.set(h.teamId, "waiting");
   return result;
 }
 
@@ -159,7 +186,7 @@ export async function teamHistory(
     summary(
       row,
       goals.get(row.steps.find((step) => !step.parentRunId)?.id ?? "") ?? "",
-      row.steps.map((s) => s.run.status),
+      row.steps.map((s) => ({ id: s.id, parentRunId: s.parentRunId, status: s.run.status })),
     ),
   );
 }
@@ -173,17 +200,20 @@ export async function readTeamExecution(
     where: { ...owner(actor), id },
     select: {
       ...fields,
+      definition: true,
       steps: {
         where: { run: visible(actor) },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: {
           id: true,
           parentRunId: true,
+          pausedAt: true,
           run: {
             select: {
               threadId: true,
               botId: true,
               error: true,
+              effects: { where: { spaceId: actor.spaceId }, select: { status: true, kind: true } },
               bot: { select: { archivedAt: true } },
               status: true,
               startedAt: true,
@@ -201,6 +231,7 @@ export async function readTeamExecution(
     },
   });
   if (!row) throw missing();
+  const plan = readTeamPlan(row);
   // Read only messages produced in these exact runs. Never fall back to a bot's chat history.
   const threads = new Map(row.steps.map((s) => [s.id, s.run.threadId]));
   const messages = await db.message.findMany({
@@ -209,10 +240,19 @@ export async function readTeamExecution(
     orderBy: { seq: "asc" },
   });
   const results = new Map<string, string>();
+  const actions = new Map<string, { actionMessageId: string; needsApproval: boolean }>();
   const outputs = new Map<string, { id: string; name: string }[]>();
   for (const message of messages) {
     if (!message.runId || threads.get(message.runId) !== message.threadId) continue;
     const blocks = storedMessageBlocks(message);
+    const ask = blocks.find(
+      (b) => b.kind === "ask" && b.status !== "answered" && !b.dismissed && !b.expired,
+    );
+    if (ask?.kind === "ask")
+      actions.set(message.runId, {
+        actionMessageId: message.id,
+        needsApproval: !!ask.approvalEffectId,
+      });
     const files = blocks.flatMap((b) =>
       b.kind === "image" || b.kind === "file" ? [{ id: b.artifactId, name: b.name }] : [],
     );
@@ -220,7 +260,7 @@ export async function readTeamExecution(
     const result = blocks
       .flatMap((b) =>
         b.kind === "text" ||
-        b.kind === "ask" ||
+        (b.kind === "ask" && b.input !== "secret" && !b.approvalEffectId) ||
         (b.kind === "bot_message_sent" && b.intent === "result")
           ? [b.text]
           : [],
@@ -228,7 +268,7 @@ export async function readTeamExecution(
       .join("\n");
     if (result) results.set(message.runId, result);
   }
-  const steps = row.steps.map(({ id, parentRunId, run }) => {
+  const steps = row.steps.map(({ id, parentRunId, run, pausedAt }) => {
     const input = incoming(run.sourceMessage, run.threadId);
     return {
       id,
@@ -236,6 +276,16 @@ export async function readTeamExecution(
       botId: run.botId,
       status: RunStatus.parse(run.status),
       attempts: run.attempts.length,
+      paused: !!(pausedAt || row.pausedAt),
+      ...(run.status === "waiting_input" ? actions.get(id) : {}),
+      outcomeUnknown: run.effects.some(
+        (e) =>
+          e.status === "uncertain" ||
+          (e.status === "executing" && !WORKING_RUN_STATUSES.some((s) => s === run.status)),
+      ),
+      completedEffects: run.effects.filter(
+        (e) => e.status === "completed" && e.kind !== "message_bot",
+      ).length,
       error: runFailureError({ type: `run.${run.status}`, payload: { error: run.error } }),
       timeline: run.attempts.map((a) => ({
         status: RunStatus.safeParse(a.status).data ?? null,
@@ -255,13 +305,25 @@ export async function readTeamExecution(
     };
   });
   return {
-    ...summary(
-      row,
-      steps.find((s) => !s.parentRunId)?.instruction ?? "",
-      steps.map((s) => s.status),
-    ),
+    ...summary(row, steps.find((s) => !s.parentRunId)?.instruction ?? "", steps),
+    ...(!row.stoppedAt && steps.some((s) => s.outcomeUnknown) ? { status: "review" as const } : {}),
     steps,
-    tasks: readTeamPlan(row).tasks,
+    canStop:
+      !row.stoppedAt &&
+      (row.needsDecision ||
+        !!row.pausedAt ||
+        steps.some((s) => active.in.some((status) => status === s.status))),
+    tasks: plan.tasks,
+    decisions: plan.decisions,
+    confirmedAt: plan.confirmedAt,
+    pausedAt: row.pausedAt?.toISOString(),
+    revision: teamRevision(plan),
+    roster: readJsonColumn(
+      BotTeamDefinitionSchema,
+      row.definition,
+      { table: "bot_team_executions", column: "definition", id },
+      "reject",
+    ),
     leadUnavailable: !!row.steps.find((step) => !step.parentRunId)?.run.bot.archivedAt,
   };
 }
@@ -271,8 +333,16 @@ async function prepareStop(tx: Prisma.TransactionClient, actor: Actor, id: strin
   // Fence new deliveries before collecting work. A concurrent send either commits first and
   // is included here, or sees stoppedAt when it claims the next delivery.
   const changed = await tx.botTeamExecution.updateMany({
-    where: { ...where, stoppedAt: null, steps: { some: { run: { status: active } } } },
-    data: { stoppedAt: new Date() },
+    where: {
+      ...where,
+      stoppedAt: null,
+      OR: [
+        { needsDecision: true },
+        { pausedAt: { not: null } },
+        { steps: { some: { run: { status: active } } } },
+      ],
+    },
+    data: { stoppedAt: new Date(), pausedAt: null, needsDecision: false },
   });
   if (!changed.count) {
     const row = await tx.botTeamExecution.findFirst({ where, select: { stoppedAt: true } });
@@ -283,6 +353,15 @@ async function prepareStop(tx: Prisma.TransactionClient, actor: Actor, id: strin
     where: { ...owner(actor), teamStep: { executionId: id }, status: active },
     orderBy: { threadId: "asc" },
     select: { id: true, threadId: true, botId: true },
+  });
+  await tx.run.updateMany({
+    where: {
+      ...owner(actor),
+      teamStep: { executionId: id },
+      trigger: "bot_message",
+      botOutcomeReturnedAt: null,
+    },
+    data: { botOutcomeReturnedAt: new Date() },
   });
   const stops = [];
   for (const run of runs) {
@@ -307,7 +386,11 @@ export async function archiveTeamRequests(
       ...owner(actor),
       teamId,
       stoppedAt: null,
-      steps: { some: { run: { status: active } } },
+      OR: [
+        { needsDecision: true },
+        { pausedAt: { not: null } },
+        { steps: { some: { run: { status: active } } } },
+      ],
     },
     orderBy: { id: "asc" },
     select: { id: true },

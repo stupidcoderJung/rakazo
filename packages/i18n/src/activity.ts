@@ -1,6 +1,6 @@
 import { i18n } from "@lingui/core";
 import { ph, t } from "@lingui/core/macro";
-import type { RoutineRun, RunActivityRow } from "@rakazo/contracts";
+import type { RoutineRun, RunActivityRow, TeamOperation, TeamPlanTask } from "@rakazo/contracts";
 import { formatShortHistoryDate, routineRunLateness } from "@rakazo/core";
 import { activityBrowserRouteMessage, activityPreviewText } from "./activity-preview.js";
 import { runStatusMessages } from "./run-status.js";
@@ -47,4 +47,37 @@ export function activityPreview(run: RunActivityRow): string {
     run,
     i18n.locale ? (message, values) => i18n._({ ...message, values }) : undefined,
   );
+}
+
+export function teamActionLabel(action: TeamOperation["action"]) {
+  switch (action) {
+    case "retry":
+      return t`Retry task`;
+    case "stop":
+      return t`Stop task`;
+    case "skip":
+      return t`Skip task`;
+    case "accept":
+      return t`Accept result`;
+    case "change":
+      return t`Edit task`;
+    case "pause":
+      return t`Pause`;
+    case "resume":
+      return t`Resume`;
+    case "confirm":
+      return t`Confirm result`;
+  }
+}
+export function teamTaskLabel(
+  task: TeamPlanTask | undefined,
+  planned: boolean | undefined,
+  status: RunActivityRow["status"],
+) {
+  if (task?.paused) return status === "running" || status === "leased" ? t`Pausing…` : t`Paused`;
+  if (task?.skipped) return t`Skipped`;
+  if (task?.stopped) return t`Stopped`;
+  if (task?.decisionReason) return t`Needs input`;
+  if (planned) return t`Waiting on tasks`;
+  return runStatusLabel(status);
 }

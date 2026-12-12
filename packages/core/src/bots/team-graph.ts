@@ -1,5 +1,6 @@
 import type { TeamPlanTask, TeamStep } from "@rakazo/contracts";
 import { WAITING_ON_USER_RUN_STATUSES, WORKING_RUN_STATUSES } from "../runs/run-state.js";
+import { pastTeamSteps } from "./team-plan.js";
 
 export type TeamNode = {
   step: TeamStep;
@@ -14,6 +15,8 @@ export type TeamNode = {
 /** A question, its answer and interim updates stay on the task that asked.
  * A result handed back to the lead starts a distinct review turn. */
 export function teamGraph(steps: TeamStep[], tasks: TeamPlanTask[] = []): TeamNode[] {
+  const old = pastTeamSteps(steps, tasks);
+  steps = steps.filter((s) => !old.has(s.id));
   const nodes: TeamNode[] = [];
   const assigned = new Map<string, TeamNode>();
   const byId = new Map(steps.map((step) => [step.id, step]));
@@ -69,7 +72,7 @@ export function teamGraph(steps: TeamStep[], tasks: TeamPlanTask[] = []): TeamNo
         latest.set(task.key, assignedNode);
       }
     }
-    if (task.attempts.length) continue;
+    if (task.attempts.length && !task.replacementPending) continue;
     const pending: TeamNode = {
       step: {
         id: `pending.${task.key}`,

@@ -3,7 +3,7 @@ import type { BotTeam, ListedBot, TeamExecution, TeamStep } from "@rakazo/contra
 import { ATTACHMENT_MAX_COUNT, THREAD_MESSAGE_TEXT_MAX_LENGTH } from "@rakazo/contracts";
 import type { TeamNode } from "@rakazo/core";
 import { currentTeamStep, inferAttachmentMimeType, newClientId, teamGraph } from "@rakazo/core";
-import { formatRelativeTime, runStatusLabel } from "@rakazo/i18n/activity";
+import { formatRelativeTime, runStatusLabel, teamTaskLabel } from "@rakazo/i18n/activity";
 import {
   BotAvatar,
   Button,
@@ -38,6 +38,7 @@ import { uploadArtifactFile } from "../../lib/pages/artifact-open";
 import { useSave, useSpaceQueries } from "../../lib/query/query";
 import { selectedSpaceId } from "../../lib/query/rpc";
 import { errorText } from "../../lib/query/user-error";
+import { TeamActions } from "./TeamActions";
 
 type Props = {
   team: BotTeam;
@@ -301,9 +302,16 @@ export function TeamExecutionView({
         {run ? (
           <>
             <span aria-live="polite" className="ms-auto text-body-sm text-muted-foreground">
-              {statusLabel(stop.pending ? "stopping" : run.status, t)}
+              {run.confirmedAt
+                ? t`Confirmed`
+                : run.pausedAt
+                  ? run.steps.some((s) => s.status === "running" || s.status === "leased")
+                    ? t`Pausing…`
+                    : t`Paused`
+                  : statusLabel(stop.pending ? "stopping" : run.status, t)}
             </span>
-            {run.status === "working" || run.status === "waiting" ? (
+            <TeamActions key={run.revision} run={run} bots={bots} offline={disconnected} />
+            {run.canStop ? (
               <Button
                 variant="outline"
                 onClick={() => setConfirm(true)}
@@ -320,7 +328,11 @@ export function TeamExecutionView({
       {run?.leadUnavailable && run.status !== "completed" && run.status !== "cancelled" ? (
         <Notice tone="warning">{t`Lead unavailable. New assignments are blocked.`}</Notice>
       ) : null}
-      {query.isPending ? <Spinner /> : run ? <TeamFlow run={run} bots={bots} /> : null}
+      {query.isPending ? (
+        <Spinner />
+      ) : run ? (
+        <TeamFlow run={run} bots={bots} offline={disconnected} />
+      ) : null}
       {confirm ? (
         <ConfirmDialog
           title={t`Stop this request?`}
@@ -335,7 +347,15 @@ export function TeamExecutionView({
     </div>
   );
 }
-function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
+function TeamFlow({
+  run,
+  bots,
+  offline,
+}: {
+  run: TeamExecution;
+  bots: ListedBot[];
+  offline: boolean;
+}) {
   const { t, i18n } = useLingui();
   const [selected, selectNode] = useState<string>();
   const [edge, setEdge] = useState<string>();
@@ -386,6 +406,7 @@ function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
   });
   const positions = new Map(cells.map((c) => [c.node.step.id, c]));
   const active = node ? currentTeamStep(node) : undefined;
+  const messageId = active?.actionMessageId ?? active?.sourceMessageId;
   const source = edge && node?.inputs.includes(edge) ? positions.get(edge)?.node : undefined;
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const messages =
@@ -412,7 +433,7 @@ function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
         <span className="truncate">{n.task?.purpose ?? title(n.step)}</span>
         <span className="flex items-center gap-1 text-body-sm text-muted-foreground">
           {state === "completed" ? <Check /> : state === "running" ? <Spinner /> : null}
-          {n.planned ? t`Waiting on tasks` : runStatusLabel(state)}
+          {teamTaskLabel(n.task, n.planned, state)}
         </span>
       </Button>
     );
@@ -591,10 +612,22 @@ function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
                 {source ? t`${name(source.step)} → ${name(node.step)}` : name(node.step)}
               </SectionHeading>
               <span className="text-body-sm text-muted-foreground">
-                {node.planned ? t`Waiting on tasks` : runStatusLabel(active.status)}
+                {teamTaskLabel(node.task, node.planned, active.status)}
               </span>
             </div>
+            {node.messages.some((s) => s.outcomeUnknown) ? (
+              <Notice tone="warning">{t`Check the external action before retrying.`}</Notice>
+            ) : null}
             {active.error ? <Notice tone="error">{active.error}</Notice> : null}
+            {!source && node.task ? (
+              <TeamActions
+                key={JSON.stringify([node.task.key, run.revision])}
+                run={run}
+                bots={bots}
+                task={node.task}
+                offline={offline}
+              />
+            ) : null}
             {source ? (
               <Button
                 variant="link"
@@ -696,9 +729,13 @@ function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
             {byBot.has(active.botId) ? (
               <Link
                 className={buttonVariants({ variant: "outline" })}
-                to={`/app/${encodeURIComponent(active.botId)}`}
+                to={`/app/${encodeURIComponent(active.botId)}${messageId ? `?m=${encodeURIComponent(messageId)}` : ""}`}
               >
-                {active.status.startsWith("waiting") ? t`Respond in chat` : t`Open chat`}
+                {active.needsApproval
+                  ? t`Review approval`
+                  : active.status.startsWith("waiting")
+                    ? t`Respond in chat`
+                    : t`Open chat`}
                 <ChevronRight />
               </Link>
             ) : null}

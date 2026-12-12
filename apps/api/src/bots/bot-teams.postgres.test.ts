@@ -138,6 +138,38 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
         ).rejects.toMatchObject({ code: "NOT_FOUND" });
       });
       await runAsTenant(actor, async () => {
+        const card = await db.message.create({
+          data: {
+            role: "bot",
+            threadId: thread.id,
+            runId: root.id,
+            botId: lead.id,
+            seq: 1,
+            blocks: [
+              {
+                kind: "ask",
+                text: "Review the action",
+                detail: "Private detail",
+                status: "pending",
+                approvalEffectId: randomUUID(),
+              },
+            ],
+          },
+        });
+        await db.run.update({ where: { id: root.id }, data: { status: "waiting_input" } });
+        const waiting = await api.execution(selection);
+        expect(waiting.steps[0]).toMatchObject({
+          actionMessageId: card.id,
+          needsApproval: true,
+          result: "",
+        });
+        expect(JSON.stringify(waiting)).not.toContain("Private detail");
+        await db.message.update({
+          where: { id: card.id },
+          data: { blocks: [{ kind: "ask", text: "Review", expired: true, status: "answered" }] },
+        });
+        expect((await api.execution(selection)).steps[0]?.actionMessageId).toBeUndefined();
+        await db.run.update({ where: { id: root.id }, data: { status: "queued" } });
         const changes = await Promise.allSettled(
           ["Alpha", "Beta"].map((name) =>
             api.update({ id, version, definition: { ...team, name } }),

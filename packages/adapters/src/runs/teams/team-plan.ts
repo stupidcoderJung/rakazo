@@ -1,4 +1,4 @@
-import type { TeamPlanChange, TeamPlanTask } from "@rakazo/contracts";
+import type { TeamPlan, TeamPlanChange, TeamPlanTask } from "@rakazo/contracts";
 import {
   disabledBuiltinToolSet,
   isBuiltinToolName,
@@ -21,7 +21,7 @@ import { assignmentText } from "./team-plan.prompt.js";
 type Run = Parameters<typeof messageBot>[1];
 type Dependencies = Parameters<typeof messageBot>[0];
 
-async function completedResults(
+export async function completedResults(
   tx: Prisma.TransactionClient,
   id: string,
   lead: Run,
@@ -34,6 +34,7 @@ async function completedResults(
     where: {
       id: { in: latest },
       status: "completed",
+      effects: { none: { status: { in: ["uncertain", "executing"] } } },
       spaceId: lead.spaceId,
       userId: lead.userId,
       teamStep: { executionId: id },
@@ -119,49 +120,34 @@ export async function applyTeamPlan(
       if (team.members[0]?.botId !== run.botId)
         throw new ClientError("FORBIDDEN", "Only the lead can change the plan.");
       const plan = readTeamPlan(execution);
+      if (plan.confirmedAt)
+        throw new ClientError("CONFLICT", "The requester already confirmed the result.");
       const after: (() => Promise<void>)[] = [];
       const results = await completedResults(tx, id, run, plan.tasks);
       if (!plan.applied.includes(effect) && (change.tasks.length || change.reviews.length)) {
         const next = changeTeamPlan(plan, team, change, results);
         if (!next.tasks) throw new ClientError("BAD_REQUEST", next.error);
-        if (execution.deliveries + next.ready.length > TEAM_ASSIGNMENT_LIMIT)
-          throw new ClientError("CONFLICT", "The team reached its assignment limit.");
-        const additions = new Set(change.tasks.map((t) => t.key));
-        await validateAssignees(
+        await releaseTeamTasks(
+          deps,
           tx,
-          run.spaceId,
-          next.tasks.filter((t) => additions.has(t.key) || next.ready.includes(t)),
+          { ...run, teamStep: { execution } },
+          sender,
+          plan,
+          next,
+          results,
+          new Set(change.tasks.map((t) => t.key)),
+          execution.deliveries,
+          after,
         );
-        for (const task of next.ready) {
-          const reason = next.revisions.get(task.key);
-          const inputs = task.dependsOn.flatMap((key) => {
-            const prerequisite = next.tasks.find((t) => t.key === key)!;
-            if (prerequisite.skipped) return [];
-            const text = results.get(prerequisite.acceptedRunId ?? "");
-            if (!text)
-              throw new ClientError("CONFLICT", `The accepted result for ${key} is unavailable.`);
-            return [{ key, text }];
-          });
-          const sent = await messageBot(
-            deps,
-            run,
-            sender,
-            {
-              intent: "request",
-              bot_id: task.botId,
-              message: assignmentText(task, reason, inputs),
-              deliveryKey: `team-work:${id}:${task.key}:${task.attempts.length + 1}`,
-            },
-            { batch: { tx, after } },
-          );
-          if (!sent.ok) throw new ClientError("CONFLICT", sent.error);
-          if (!("runId" in sent) || !sent.runId)
-            throw new ClientError("CONFLICT", "Could not link the assignment.");
-          task.attempts.push({ runId: sent.runId, ...(reason ? { reason } : {}) });
-        }
-        plan.tasks = next.tasks;
         plan.applied.push(effect);
-        await tx.botTeamExecution.update({ where: { id }, data: { plan }, select: { id: true } });
+        await tx.botTeamExecution.update({
+          where: { id },
+          data: {
+            plan,
+            needsDecision: plan.tasks.some((t) => !!t.decisionReason || !!t.stopped || !!t.paused),
+          },
+          select: { id: true },
+        });
       }
       const view = plan.tasks.map((t) => {
         const latest = t.attempts.at(-1);
@@ -171,15 +157,21 @@ export async function applyTeamPlan(
           deliverable: t.deliverable,
           dependsOn: t.dependsOn,
           attempt: t.attempts.length,
-          status: t.skipped
-            ? "skipped"
-            : t.acceptedRunId
-              ? "accepted"
-              : !latest
+          status: t.stopped
+            ? "stopped"
+            : t.decisionReason
+              ? "awaiting_requester"
+              : t.replacementPending
                 ? "pending"
-                : results.has(latest.runId)
-                  ? "review"
-                  : "assigned",
+                : t.skipped
+                  ? "skipped"
+                  : t.acceptedRunId
+                    ? "accepted"
+                    : !latest
+                      ? "pending"
+                      : results.has(latest.runId)
+                        ? "review"
+                        : "assigned",
         };
       });
       return { after, view };
@@ -189,4 +181,67 @@ export async function applyTeamPlan(
   if (!after.length && change.reviews.length)
     await deps.events.publishSpaceChange?.(run.spaceId, "runs");
   return view;
+}
+
+export async function releaseTeamTasks(
+  deps: Dependencies,
+  tx: Prisma.TransactionClient,
+  run: Run,
+  sender: { id: string; name: string },
+  plan: TeamPlan,
+  next: Extract<ReturnType<typeof changeTeamPlan>, { tasks: TeamPlanTask[] }>,
+  results: Map<string, string>,
+  additions: Set<string>,
+  deliveries: number,
+  after: (() => Promise<void>)[],
+  fromRequester = false,
+) {
+  const id = run.teamStep!.execution.id;
+  const paused = run.teamStep!.execution.pausedAt;
+  const ready = next.ready.filter((task) => !task.paused && !paused);
+  if (deliveries + ready.length > TEAM_ASSIGNMENT_LIMIT)
+    throw new ClientError("CONFLICT", "The team reached its assignment limit.");
+
+  await validateAssignees(
+    tx,
+    run.spaceId,
+    next.tasks.filter((t) => additions.has(t.key) || next.ready.includes(t)),
+  );
+  for (const task of next.ready) {
+    const reason = next.revisions.get(task.key) ?? task.pendingReason;
+    if (task.paused || paused) {
+      if (reason) {
+        task.pendingReason = reason;
+        task.replacementPending = true;
+      }
+      continue;
+    }
+    delete task.pendingReason;
+    const inputs = task.dependsOn.flatMap((key) => {
+      const prerequisite = next.tasks.find((t) => t.key === key)!;
+      if (prerequisite.skipped) return [];
+      const text = results.get(prerequisite.acceptedRunId ?? "");
+      if (!text)
+        throw new ClientError("CONFLICT", `The accepted result for ${key} is unavailable.`);
+      return [{ key, text }];
+    });
+    const sent = await messageBot(
+      deps,
+      run,
+      sender,
+      {
+        intent: "request",
+        bot_id: task.botId,
+        message: assignmentText(task, reason, inputs),
+        deliveryKey: `team-work:${id}:${task.key}:${task.attempts.length + 1}`,
+      },
+      { batch: { tx, after }, ...(fromRequester ? { returnFrom: "ended" as const } : {}) },
+    );
+    if (!sent.ok) throw new ClientError("CONFLICT", sent.error);
+    if (!("runId" in sent) || !sent.runId)
+      throw new ClientError("CONFLICT", "Could not link the assignment.");
+    delete task.replacementPending;
+    task.attempts.push({ runId: sent.runId, ...(reason ? { reason } : {}) });
+  }
+  plan.tasks = next.tasks;
 }

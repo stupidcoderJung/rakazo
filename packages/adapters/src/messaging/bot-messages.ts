@@ -331,7 +331,10 @@ export async function messageBot(
                 ? "waiting_input"
                 : "running",
         },
-        select: { id: true, teamStep: { select: { execution: true, parentRunId: true } } },
+        select: {
+          id: true,
+          teamStep: { select: { execution: true, parentRunId: true, pausedAt: true } },
+        },
       });
       if (!senderStillRunning)
         return { ok: false as const, error: "source run is no longer active" };
@@ -509,7 +512,12 @@ export async function messageBot(
         nextRunId = nextRun.id;
         if (execution)
           await tx.botTeamStep.create({
-            data: { id: nextRun.id, executionId: execution.id, parentRunId: run.id },
+            data: {
+              id: nextRun.id,
+              executionId: execution.id,
+              parentRunId: run.id,
+              pausedAt: senderStillRunning.teamStep?.pausedAt,
+            },
           });
         await tx.message.update({ where: { id: inbound.id }, data: { runId: nextRunId } });
       }

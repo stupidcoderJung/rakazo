@@ -154,10 +154,18 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         },
       ];
       const allowed: string[] = [];
+      let waitOnCover = false;
       runtime.run = async function* (input, context) {
         const tool = input.tools.find((t) => t.name === "message_bot");
         if (Object.hasOwn(tool?.inputSchema.properties ?? {}, "team_plan"))
           allowed.push(input.botId);
+        if (waitOnCover && input.botId === designer!.botId) {
+          yield* scripted(
+            { ...input, script: [{ ask: { text: "Which photo should I use?" } }] },
+            context,
+          );
+          return;
+        }
         if (input.botId !== lead!.botId) {
           yield* scripted(
             { ...input, script: [{ assistant: "Completed draft", complete: true }] },
@@ -173,7 +181,7 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
           (t) => t.attempts.at(-1)?.runId === receipt.parentRunId,
         );
         const team_plan = item
-          ? { reviews: [{ key: item.key, attempt: 1, decision: "accept" }] }
+          ? { reviews: [{ key: item.key, attempt: item.attempts.length, decision: "accept" }] }
           : { tasks };
         yield* scripted(
           {
@@ -210,6 +218,79 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       expect(flow.status).toBe("completed");
       expect(allowed).toHaveLength(4);
       expect(new Set(allowed)).toEqual(new Set([lead!.botId]));
+      const decide = (
+        view: { id: string; revision: number },
+        operation: unknown,
+        clientNonce = randomUUID(),
+      ) =>
+        call("botTeams/decide", { id: view.id, revision: view.revision, operation, clientNonce });
+      const inspect = async (executionId: string) => {
+        await handles.awaitIdle?.();
+        return call("botTeams/execution", { id: executionId });
+      };
+      const change = {
+        action: "change",
+        key: "article",
+        purpose: "Include sources",
+        botId: designer!.botId,
+      };
+      const nonce = randomUUID();
+      const replies = await Promise.all([decide(flow, change, nonce), decide(flow, change, nonce)]);
+      expect(replies[0]).toEqual(replies[1]);
+      const updated = await inspect(flow.id);
+      expect(updated.tasks[0]).toMatchObject({ botId: designer!.botId, purpose: change.purpose });
+      expect(updated.tasks[0].attempts).toHaveLength(2);
+      expect(updated.tasks[1]).toEqual(flow.tasks[1]);
+      expect(updated.tasks[2].attempts).toHaveLength(2);
+      expect(updated.decisions).toHaveLength(1);
+      await decide(updated, { action: "confirm" });
+      expect((await inspect(flow.id)).confirmedAt).toBeTruthy();
+      waitOnCover = true;
+      const waiting = await call("botTeams/start", {
+        id,
+        version: 2,
+        text: "Another issue",
+        clientNonce: randomUUID(),
+      });
+      const withQuestion = await inspect(waiting.executionId);
+      expect(withQuestion.tasks[0].acceptedRunId).toBeTruthy();
+      expect(withQuestion.tasks[2].attempts).toHaveLength(0);
+      await decide(withQuestion, { action: "pause" });
+      const paused = await inspect(waiting.executionId);
+      expect(paused.pausedAt).toBeTruthy();
+      await decide(paused, { action: "resume" });
+      const resumed = await inspect(waiting.executionId);
+      expect(resumed.pausedAt).toBeUndefined();
+      await decide(resumed, { action: "pause", key: "layout" });
+      const pausedLayout = await inspect(waiting.executionId);
+      expect(pausedLayout.tasks[2].paused).toBe(true);
+      await decide(pausedLayout, { action: "stop", key: "cover" });
+      const stopped = await inspect(waiting.executionId);
+      expect(stopped.tasks[1].stopped).toBe(true);
+      expect(stopped.tasks[1].skipped).toBeUndefined();
+      expect(stopped.tasks[2].attempts).toHaveLength(0);
+      const retry = { action: "retry", key: "cover" };
+      const retryNonce = randomUUID();
+      const retryResponses = await Promise.all([
+        decide(stopped, retry, retryNonce),
+        decide(stopped, retry, retryNonce),
+      ]);
+      expect(retryResponses[0]).toEqual(retryResponses[1]);
+      const retried = await inspect(waiting.executionId);
+      expect(retried.tasks[1].attempts).toHaveLength(2);
+      expect(retried.tasks[0]).toEqual(withQuestion.tasks[0]);
+      expect(retried.tasks[2].attempts).toHaveLength(0);
+      await decide(retried, { action: "skip", key: "cover" });
+      const released = await inspect(waiting.executionId);
+      expect(released.tasks[1].skipped).toBe(true);
+      expect(released.tasks[2].attempts).toHaveLength(0);
+      await decide(released, { action: "resume", key: "layout" });
+      const skipped = await inspect(waiting.executionId);
+      expect(skipped.tasks[0]).toEqual(withQuestion.tasks[0]);
+      expect(skipped.tasks[1].skipped).toBe(true);
+      expect(skipped.tasks[2].attempts).toHaveLength(1);
+      expect(skipped.tasks[2].acceptedRunId).toBeTruthy();
+      expect(skipped.status).toBe("completed");
     } finally {
       await handles.stop();
       await rm(dataDir, { recursive: true, force: true });

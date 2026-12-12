@@ -237,7 +237,15 @@ export function createJobReconciler(
           AND: [
             {
               OR: [
-                { status: "queued" },
+                {
+                  status: "queued",
+                  OR: [
+                    { teamStep: null },
+                    {
+                      teamStep: { pausedAt: null, execution: { pausedAt: null, stoppedAt: null } },
+                    },
+                  ],
+                },
                 {
                   status: { in: ["leased", "running"] },
                   leaseExpiresAt: { lte: now },

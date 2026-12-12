@@ -429,6 +429,7 @@ export async function claimRun(
     clientNonce: string | null;
     status: string;
     checkpoint: string | null;
+    teamStep?: { execution: { id: string } } | null;
     leaseFence: number;
     startedAt: Date | null;
     createdAt: Date;
@@ -443,6 +444,16 @@ export async function claimRun(
     deps.prisma.$transaction(
       async (tx) => {
         if (!(await spaceTakesWork(tx, run.spaceId))) return { count: 0 };
+        if (run.teamStep) {
+          // A pause taking the execution lock first wins. Otherwise the already claimed
+          // turn drains normally and its result waits at the next task boundary.
+          const allowed = await tx.$queryRaw<
+            { id: string }[]
+          >`SELECT e.id FROM bot_team_executions e JOIN bot_team_steps s ON s."executionId"=e.id
+            WHERE e.id=${run.teamStep.execution.id} AND e."spaceId"=${run.spaceId} AND s.id=${run.id}
+            AND e."stoppedAt" IS NULL AND e."pausedAt" IS NULL AND s."pausedAt" IS NULL FOR SHARE OF e`;
+          if (!allowed.length) return { count: 0 };
+        }
         // A human follow-up is created under the thread lock. Take it before checking the queue
         // so the run sees the committed follow-up, or its own claim is seen by follow-up creation.
         if (waitsForChat) {

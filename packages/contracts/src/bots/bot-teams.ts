@@ -5,7 +5,7 @@ import { ATTACHMENT_COUNT_CEILING } from "../threads/attachments.js";
 import { BotMessageIntent } from "../threads/message-blocks.js";
 import { THREAD_MESSAGE_TEXT_MAX_LENGTH } from "../threads/thread.js";
 import { threadSendOutput } from "../threads/thread-send.js";
-import { TeamPlanSchema } from "./team-plan.js";
+import { TeamDecisionSchema, TeamPlanSchema } from "./team-plan.js";
 
 export const TEAM_NAME_LIMIT = 100;
 export const TEAM_ROLE_LIMIT = 300;
@@ -70,6 +70,11 @@ const teamStep = z.object({
   intent: BotMessageIntent.optional(),
   instruction: z.string(),
   result: z.string(),
+  actionMessageId: Id.optional(),
+  paused: z.boolean().optional(),
+  needsApproval: z.boolean().optional(),
+  outcomeUnknown: z.boolean().optional(),
+  completedEffects: z.number().int().optional(),
   error: z.string().nullable().optional(),
   timeline: z
     .array(z.object({ status: RunStatus.nullable(), start: IsoDate, end: IsoDate.nullable() }))
@@ -93,7 +98,13 @@ const summary = z.object({
 const execution = summary.extend({
   steps: z.array(teamStep),
   tasks: TeamPlanSchema.shape.tasks,
+  canStop: z.boolean(),
   leadUnavailable: z.boolean().optional(),
+  revision: z.number().int(),
+  roster: BotTeamDefinitionSchema,
+  decisions: TeamPlanSchema.shape.decisions,
+  confirmedAt: IsoDate.optional(),
+  pausedAt: IsoDate.optional(),
 });
 export type TeamExecution = z.infer<typeof execution>;
 export type TeamStep = z.infer<typeof teamStep>;
@@ -103,6 +114,7 @@ const leadMenu = z.object({
 });
 export type TeamLeadMenu = z.infer<typeof leadMenu>;
 export const botTeamsRpc = {
+  decide: oc.input(TeamDecisionSchema).output(z.object({ revision: z.number().int() })),
   lead: oc.input(z.object({ botId: Id })).output(leadMenu),
   history: oc.input(z.object({ teamId: Id, before: Id.optional() })).output(z.array(summary)),
   execution: oc.input(z.object({ id: Id })).output(execution),

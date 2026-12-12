@@ -6,7 +6,7 @@ import {
   THREAD_MESSAGE_TEXT_MAX_LENGTH,
 } from "@rakazo/contracts";
 import { currentTeamStep, newClientId, teamGraph } from "@rakazo/core";
-import { formatRelativeTime, runStatusLabel } from "@rakazo/i18n/activity";
+import { formatRelativeTime, runStatusLabel, teamTaskLabel } from "@rakazo/i18n/activity";
 import { router } from "expo-router";
 import { useState } from "react";
 import { Alert } from "react-native";
@@ -19,6 +19,7 @@ import { useScreenQuery } from "../../lib/query/screen-query";
 import { FormModalSheet } from "../native/form-modal-sheet";
 import { SettingsGroup, SettingsInputRow, SettingsRow } from "../settings/settings-group";
 import { LoadingIndicator } from "../ui/loading-indicator";
+import { TeamActions } from "./team-actions";
 
 type Props = { team: BotTeam; bots: ListedBot[]; onEdit: () => void; onClose: () => void };
 export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
@@ -231,6 +232,7 @@ export function TeamExecutionView({
       {run.leadUnavailable && run.status !== "completed" && run.status !== "cancelled" ? (
         <SettingsRow title={t`Lead unavailable. New assignments are blocked.`} />
       ) : null}
+      <TeamActions key={run.revision} run={run} bots={bots} connected={connected} />
       {graph.map((node) => {
         const { step } = node;
         const active = currentTeamStep(node);
@@ -249,14 +251,26 @@ export function TeamExecutionView({
                 node.task?.purpose ??
                 (step.intent === "result" ? t`Review` : step.instruction.slice(0, 100))
               }
-              value={node.planned ? t`Waiting on tasks` : runStatusLabel(active.status)}
+              value={teamTaskLabel(node.task, node.planned, active.status)}
               chevron={expanded ? "down" : "right"}
               accessibilityState={{ expanded }}
               onPress={() => setSelected(expanded ? undefined : step.id)}
             />
             {expanded ? (
               <>
+                {node.messages.some((s) => s.outcomeUnknown) ? (
+                  <SettingsRow title={t`Check the external action before retrying.`} />
+                ) : null}
                 {active.error ? <SettingsRow title={active.error} /> : null}
+                {node.task ? (
+                  <TeamActions
+                    key={run.revision}
+                    run={run}
+                    task={node.task}
+                    bots={bots}
+                    connected={connected}
+                  />
+                ) : null}
                 {node.task ? <SettingsRow title={node.task.deliverable} /> : null}
                 {parents.map((parent) => (
                   <SettingsRow
@@ -298,12 +312,22 @@ export function TeamExecutionView({
                   />
                 ))}
                 <SettingsRow
-                  title={active.status.startsWith("waiting") ? t`Respond in chat` : t`Open chat`}
+                  title={
+                    active.needsApproval
+                      ? t`Review approval`
+                      : active.status.startsWith("waiting")
+                        ? t`Respond in chat`
+                        : t`Open chat`
+                  }
                   onPress={() => {
                     onClose();
                     router.push({
                       pathname: "/thread",
-                      params: { botId: active.botId, name: name(active) },
+                      params: {
+                        botId: active.botId,
+                        name: name(active),
+                        messageId: active.actionMessageId ?? active.sourceMessageId ?? undefined,
+                      },
                     });
                   }}
                 />
@@ -312,7 +336,7 @@ export function TeamExecutionView({
           </SettingsGroup>
         );
       })}
-      {run.status === "working" || run.status === "waiting" ? (
+      {run.canStop ? (
         <SettingsGroup>
           <SettingsRow
             destructive

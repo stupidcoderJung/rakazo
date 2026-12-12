@@ -1,5 +1,5 @@
 import * as z from "zod";
-import { hasNoNulByte, Id } from "../ids.js";
+import { hasNoNulByte, Id, IsoDate } from "../ids.js";
 
 export const TEAM_ASSIGNMENT_LIMIT = 20;
 export const TEAM_REVISION_LIMIT = 2;
@@ -15,11 +15,7 @@ const task = z.strictObject({
 });
 const review = z.strictObject({
   key,
-  attempt: z
-    .number()
-    .int()
-    .min(1)
-    .max(TEAM_REVISION_LIMIT + 1),
+  attempt: z.number().int().min(1).max(TEAM_ASSIGNMENT_LIMIT),
   decision: z.enum(["accept", "revise"]),
   reason: instruction.optional(),
 });
@@ -29,13 +25,38 @@ export const TeamPlanChangeSchema = z.strictObject({
   reviews: z.array(review).max(TEAM_ASSIGNMENT_LIMIT).default([]),
 });
 export type TeamPlanChange = z.infer<typeof TeamPlanChangeSchema>;
+const operation = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("stop"), key }),
+  z.strictObject({ action: z.literal("skip"), key }),
+  z.strictObject({ action: z.literal("accept"), key }),
+  z.strictObject({ action: z.literal("retry"), key }),
+  z.strictObject({ action: z.literal("change"), key, botId: Id, purpose: instruction }),
+  z.strictObject({ action: z.literal("confirm") }),
+  z.strictObject({ action: z.literal("pause"), key: key.optional() }),
+  z.strictObject({ action: z.literal("resume"), key: key.optional() }),
+]);
+export const TeamDecisionSchema = z.strictObject({
+  id: Id,
+  revision: z.number().int().nonnegative(),
+  clientNonce: Id.max(200),
+  operation,
+});
+export type TeamDecision = z.infer<typeof TeamDecisionSchema>;
+export type TeamOperation = TeamDecision["operation"];
 export const TeamPlanSchema = z.object({
+  decisions: z.array(z.object({ clientNonce: Id, at: IsoDate, operation })).optional(),
+  confirmedAt: IsoDate.optional(),
   tasks: z
     .array(
       task.extend({
+        decisionReason: instruction.optional(),
+        stopped: z.boolean().optional(),
+        paused: z.boolean().optional(),
+        pendingReason: instruction.optional(),
+        replacementPending: z.boolean().optional(),
         attempts: z
           .array(z.object({ runId: Id, reason: instruction.optional() }))
-          .max(TEAM_REVISION_LIMIT + 1),
+          .max(TEAM_ASSIGNMENT_LIMIT),
         acceptedRunId: Id.optional(),
         skipped: z.boolean().optional(),
       }),

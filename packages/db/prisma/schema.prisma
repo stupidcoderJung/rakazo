@@ -3540,6 +3540,8 @@ model BotTeamExecution {
   definition      Json
   plan            Json?
   deliveries      Int        @default(0)
+  pausedAt        DateTime?
+  needsDecision   Boolean    @default(false)
   stoppedAt       DateTime?
   createdAt       DateTime   @default(now())
   steps           BotTeamStep[]
@@ -3555,6 +3557,7 @@ model BotTeamStep {
   executionId     String
   execution       BotTeamExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
   parentRunId     String?
+  pausedAt        DateTime?
   createdAt       DateTime @default(now())
 
   @@index([executionId, createdAt])

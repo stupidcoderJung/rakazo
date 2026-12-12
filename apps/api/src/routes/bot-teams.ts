@@ -14,6 +14,7 @@ import {
   THREAD_LOCK_TRANSACTION_OPTIONS,
   withTransactionRetry,
 } from "@rakazo/db";
+import { decideTeamTask } from "../bots/team-decisions.js";
 import {
   archiveTeamRequests,
   leadRequests,
@@ -102,6 +103,9 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
   }
   return {
     botTeams: {
+      decide: authed.botTeams.decide.handler(({ context, input }) =>
+        decideTeamTask(deps, context.actor, input),
+      ),
       lead: authed.botTeams.lead.handler(async ({ context, input }) => {
         const { actor } = context;
         const enabled = await canUseWorkspace("bot_teams", actor, context.userLabs);

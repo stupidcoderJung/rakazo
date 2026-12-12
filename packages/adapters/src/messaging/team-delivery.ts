@@ -1,7 +1,7 @@
 import type { BotMessageIntent } from "@rakazo/contracts";
 import { BotTeamDefinitionSchema, TEAM_ASSIGNMENT_LIMIT } from "@rakazo/contracts";
 import { teamRecipients } from "@rakazo/core";
-import { Prisma, readJsonColumn } from "@rakazo/db";
+import { Prisma, readJsonColumn, readTeamPlan } from "@rakazo/db";
 
 type Execution = Prisma.BotTeamExecutionGetPayload<object>;
 export type RunTeamStep = { execution: Execution } | null;
@@ -32,7 +32,7 @@ export function recipientScope(
 export async function claimTeamDelivery(
   tx: Prisma.TransactionClient,
   execution: Execution,
-  run: { spaceId: string; userId: string; botId: string },
+  run: { id: string; spaceId: string; userId: string; botId: string },
   target: string,
   intent: BotMessageIntent,
 ) {
@@ -50,7 +50,24 @@ export async function claimTeamDelivery(
     { id: string }[]
   >`SELECT id FROM bots WHERE "spaceId"=${run.spaceId} AND "archivedAt" IS NULL AND id IN (${Prisma.join(ids)}) ORDER BY id FOR SHARE`;
   if (active.length !== ids.length) return "A participant or team lead is no longer available.";
+  await tx.$queryRaw`SELECT id FROM bot_team_executions WHERE id=${execution.id} AND "spaceId"=${run.spaceId} AND "userId"=${run.userId} FOR UPDATE`;
+  const current = await tx.botTeamExecution.findUniqueOrThrow({
+    where: { id: execution.id },
+    select: { id: true, plan: true, pausedAt: true },
+  });
+  const plan = readTeamPlan(current);
+  const task = plan.tasks.find((t) => t.attempts.some((a) => a.runId === run.id));
+  if (
+    plan.confirmedAt ||
+    (task &&
+      (task.stopped ||
+        task.skipped ||
+        task.replacementPending ||
+        task.attempts.at(-1)?.runId !== run.id))
+  )
+    return "The task ended or was replaced.";
   const charge = intent === "request";
+  if (charge && current.pausedAt) return "The team request is paused.";
   const claimed = await tx.botTeamExecution.updateMany({
     where: {
       id: execution.id,
