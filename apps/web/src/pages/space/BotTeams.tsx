@@ -91,7 +91,7 @@ function TeamList() {
         {desktopBridge() ? <WindowChrome /> : null}
         {offline ? <Notice tone="warning">{t`Reconnecting…`}</Notice> : null}
         <TeamExecutionView
-          key={requestId}
+          key={JSON.stringify([requestId, params.get("step")])}
           id={requestId}
           offline={offline}
           bots={activeBots}

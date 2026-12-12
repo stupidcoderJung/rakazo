@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ScriptedAgentRuntime } from "@rakazo/adapters";
 import { asSystem, loadRunHistoryMessages, readTeamPlan } from "@rakazo/db";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createApp } from "../app.js";
 
 it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
@@ -25,6 +25,7 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       authUrl: origin,
     });
     const db = asSystem(handles.prisma);
+    const notices = vi.spyOn(handles.notifications, "send").mockResolvedValue(undefined);
     try {
       const signup = await handles.app.request("/api/auth/sign-up/email", {
         method: "POST",
@@ -216,6 +217,16 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         ),
       );
       expect(flow.status).toBe("completed");
+      const delivered = notices.mock.calls.filter(
+        ([message]) => message.teamExecutionId === flow.id,
+      );
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]?.[0]).toMatchObject({
+        kind: "completion",
+        teamStepId: expect.any(String),
+        botId: lead!.botId,
+      });
+      expect(delivered[0]?.[0].body).not.toContain("Reviewed");
       expect(allowed).toHaveLength(4);
       expect(new Set(allowed)).toEqual(new Set([lead!.botId]));
       const decide = (
@@ -254,6 +265,15 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       });
       const withQuestion = await inspect(waiting.executionId);
       expect(withQuestion.tasks[0].acceptedRunId).toBeTruthy();
+      const questions = notices.mock.calls.filter(
+        ([message]) => message.teamExecutionId === waiting.executionId,
+      );
+      expect(questions).toHaveLength(1);
+      expect(questions[0]?.[0]).toMatchObject({
+        kind: "help",
+        teamStepId: withQuestion.tasks[1].attempts[0].runId,
+      });
+      expect(questions[0]?.[0].body).not.toContain("Which photo");
       expect(withQuestion.tasks[2].attempts).toHaveLength(0);
       await decide(withQuestion, { action: "pause" });
       const paused = await inspect(waiting.executionId);

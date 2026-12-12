@@ -83,8 +83,14 @@ export function useShellNavigation() {
 /** Where an alert opens: a team-chat conversation's own page, a group, or the bot's chat. */
 export function chatAlertRoute(
   alert: Pick<ChatAlert, "botId" | "groupId"> &
-    Partial<Pick<ChatAlert, "spaceId" | "externalConversationId">>,
+    Partial<
+      Pick<ChatAlert, "spaceId" | "externalConversationId" | "teamExecutionId" | "teamStepId">
+    >,
 ): string {
+  if (alert.teamExecutionId) {
+    const step = alert.teamStepId ? `?step=${encodeURIComponent(alert.teamStepId)}` : "";
+    return `/app/bot-teams/request/${encodeURIComponent(alert.teamExecutionId)}${step}`;
+  }
   if (alert.externalConversationId && alert.spaceId)
     return externalConversationAsksPath(alert.externalConversationId, alert.spaceId);
   return alert.groupId ? `/app/g/${alert.groupId}` : `/app/${alert.botId}`;

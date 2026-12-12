@@ -15,6 +15,7 @@ import {
   redactSecrets,
   withoutLastToolStepNotes,
 } from "@rakazo/core";
+import { readTeamPlan } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
 import { resolveBotWorkspacePath } from "../../computers/screens/computer-support.js";
 import {
@@ -27,6 +28,7 @@ import {
   returnDelegatedReplyQuietly,
 } from "../../messaging/bot-messages.js";
 import { BROADCAST_TEAM_CHAT_REPLY } from "../../messaging/team-chat/team-chat-tools.tool-definition.js";
+import { executionRoster } from "../../messaging/team-delivery.js";
 import { clearRoutineBackoff } from "../../routines/routine-backoff.js";
 import { deleteSpentRoutine } from "../../routines/routine-end.js";
 import { isStrategicInitiativeRun } from "../../routines/strategic-initiative.js";
@@ -162,10 +164,13 @@ export async function completeRun(ctx: RunContext) {
         return "undelivered" as const;
       })
     : "skipped";
+  const teamNotice = await teamTurnNotice(ctx);
   const blocks =
-    quietBlocks && quietReturn === "sent"
-      ? quietBlocks
-      : await quietPeerUpdateBlocks(ctx, replyBlocks);
+    teamNotice === "completion" || teamNotice === "help"
+      ? replyBlocks
+      : quietBlocks && quietReturn === "sent"
+        ? quietBlocks
+        : await quietPeerUpdateBlocks(ctx, replyBlocks);
   const visibleBlocks =
     quietReturn === "undelivered"
       ? blocks.map((block) =>
@@ -174,12 +179,16 @@ export async function completeRun(ctx: RunContext) {
       : blocks;
   // An answer that could not reach its requester is the only copy, so the user hears of it.
   const marksUnread =
-    (!ctx.allowSilentEmptyRun || blocks.length > 0 || reply.publishedMidTurnUserMessage) &&
-    completionMarksUnread(
-      run.trigger,
-      text,
-      ctx.source.peerMessage?.repliesToRequest === true || quietReturn === "undelivered",
-    );
+    teamNotice === "quiet"
+      ? false
+      : teamNotice
+        ? true
+        : (!ctx.allowSilentEmptyRun || blocks.length > 0 || reply.publishedMidTurnUserMessage) &&
+          completionMarksUnread(
+            run.trigger,
+            text,
+            ctx.source.peerMessage?.repliesToRequest === true || quietReturn === "undelivered",
+          );
   await ctx.settleRunningHelpers();
   const answeredMessageIds = await conversationRetentionMessages(ctx);
   const completed = await deps.events.finalizeRun({
@@ -239,12 +248,15 @@ export async function completeRun(ctx: RunContext) {
   if (
     runSendsFinishNotification(run.trigger) &&
     marksUnread &&
-    notifyBody &&
+    (notifyBody || teamNotice === "help" || teamNotice === "completion") &&
     !completed.continuationRunId
   ) {
     await notifyRun(deps, run, {
-      kind: "completion",
-      title: `${displayName(bot.name, "Bot")} finished`,
+      kind: teamNotice === "help" ? "help" : "completion",
+      title:
+        teamNotice === "help"
+          ? `${displayName(bot.name, "Bot")} needs an answer`
+          : `${displayName(bot.name, "Bot")} finished`,
       body: notifyBody,
       ...(text && completed.messageId ? { messageId: completed.messageId } : {}),
       botId: bot.id,
@@ -254,6 +266,22 @@ export async function completeRun(ctx: RunContext) {
   }
   await enqueueConversationRetention(ctx, answeredMessageIds);
   await enqueueHistoryCompaction(ctx);
+}
+
+/** Consult the committed plan, since this turn may have accepted the last result. */
+async function teamTurnNotice({ run, deps, source }: RunContext) {
+  const execution = run.teamStep?.execution;
+  if (!execution) return;
+  if (executionRoster(execution).members[0]?.botId !== run.botId) return "quiet";
+  const row = await deps.prisma.botTeamExecution.findFirst({
+    where: { id: execution.id, spaceId: run.spaceId, userId: run.userId, stoppedAt: null },
+    select: { id: true, plan: true, deliveries: true },
+  });
+  if (!row) return "quiet";
+  const plan = readTeamPlan(row);
+  if (plan.decisionRunId === run.id && plan.tasks.some((t) => t.decisionReason)) return "help";
+  if (plan.tasks.length) return plan.closingRunId === run.id ? "completion" : "quiet";
+  return !row.deliveries || source.peerMessage?.repliesToRequest ? "completion" : "quiet";
 }
 
 /**

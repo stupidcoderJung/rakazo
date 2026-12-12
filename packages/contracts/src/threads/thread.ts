@@ -16,6 +16,8 @@ export const ChatAlertSchema = z.object({
   groupId: Id.optional(),
   /** Set when the thread is a team-chat conversation's, which opens on its own page. */
   externalConversationId: Id.optional(),
+  teamExecutionId: Id.optional(),
+  teamStepId: Id.optional(),
 });
 export type ChatAlert = z.infer<typeof ChatAlertSchema>;
 

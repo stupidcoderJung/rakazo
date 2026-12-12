@@ -46,6 +46,8 @@ export type TeamOperation = TeamDecision["operation"];
 export const TeamPlanSchema = z.object({
   decisions: z.array(z.object({ clientNonce: Id, at: IsoDate, operation })).optional(),
   confirmedAt: IsoDate.optional(),
+  closingRunId: Id.optional(),
+  decisionRunId: Id.optional(),
   tasks: z
     .array(
       task.extend({

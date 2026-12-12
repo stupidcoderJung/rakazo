@@ -1,11 +1,11 @@
 import { t } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import { isRetryableError } from "@rakazo/core";
-import { useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
+import { useRouter } from "expo-router";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Alert, Pressable, Text, View } from "react-native";
 import { Thread } from "../components/thread/thread-screen";
-import { currentApiBase, selectedSpaceId } from "../lib/api/api";
+import { currentApiBase } from "../lib/api/api";
 import {
   currentReadySessionGeneration,
   currentSessionGeneration,
@@ -15,12 +15,7 @@ import {
 import { errorText } from "../lib/api/user-error";
 import { verifiedScope } from "../lib/api/verified-scope";
 import { useMobileTokens } from "../lib/native/native";
-import {
-  threadRouteSpaceOnFocus,
-  threadSpaceRequest,
-  threadSpaceSwitchResult,
-} from "../lib/notifications/notification-open";
-import { selectSpaceAcrossOrganizations } from "../lib/spaces/organizations";
+import { useNotificationSpace } from "../lib/notifications/use-notification-space";
 
 type ThreadOwner = { key: string; generation: number; userId: string; apiBase: string };
 
@@ -80,54 +75,9 @@ export default function ThreadRoute() {
   const tokens = useMobileTokens();
   const { t } = useLingui();
   const router = useRouter();
-  const focused = useIsFocused();
-  const { spaceId } = useLocalSearchParams<{ spaceId?: string | string[] }>();
-  const [activeSpaceId, setActiveSpaceId] = useState<string | null>(() => selectedSpaceId());
-  const [switchFailed, setSwitchFailed] = useState(false);
-  const [appliedFocus, setAppliedFocus] = useState(focused);
-  // Before paint, so a stacked route cannot render its thread against a space
-  // a newer notification selected.
-  const focusSync = threadRouteSpaceOnFocus({
-    focused,
-    appliedFocus,
-    activeSpaceId,
-    liveSpaceId: selectedSpaceId(),
-    switchFailed,
-  });
-  if (focusSync.appliedFocus !== appliedFocus) setAppliedFocus(focusSync.appliedFocus);
-  if (focusSync.activeSpaceId !== activeSpaceId) setActiveSpaceId(focusSync.activeSpaceId);
-  if (focusSync.switchFailed !== switchFailed) setSwitchFailed(focusSync.switchFailed);
-  const request = threadSpaceRequest(spaceId, focusSync.activeSpaceId);
+  const { request, switchFailed } = useNotificationSpace();
 
-  useEffect(() => {
-    if (!focused) return;
-    const next = threadSpaceRequest(spaceId, activeSpaceId);
-    if (next.action === "show") {
-      setSwitchFailed(false);
-      return;
-    }
-    if (next.action === "unavailable") {
-      setSwitchFailed(true);
-      return;
-    }
-    let cancelled = false;
-    setSwitchFailed(false);
-    const requestedSpaceId = next.spaceId;
-    void selectSpaceAcrossOrganizations(requestedSpaceId).then((switched) => {
-      if (cancelled) return;
-      // selectSpace commits the id before it resolves; a failed write rolls it back.
-      if (threadSpaceSwitchResult(requestedSpaceId, switched, selectedSpaceId()) === "ready") {
-        setActiveSpaceId(requestedSpaceId);
-        return;
-      }
-      setSwitchFailed(true);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeSpaceId, focused, spaceId]);
-
-  if (request.action === "show" && !focusSync.switchFailed)
+  if (request.action === "show" && !switchFailed)
     return (
       <>
         {owner?.generation !== generation ? <ActivityIndicator color={tokens.foreground} /> : null}
@@ -145,7 +95,7 @@ export default function ThreadRoute() {
         backgroundColor: tokens.background,
       }}
     >
-      {request.action === "switch" && !focusSync.switchFailed ? (
+      {request.action === "switch" && !switchFailed ? (
         <ActivityIndicator color={tokens.foreground} />
       ) : (
         <View style={{ alignItems: "center", gap: 12 }}>

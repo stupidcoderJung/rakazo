@@ -59,6 +59,9 @@ export function expoPushData(
     threadId: message.threadId,
     ...(message.messageId ? { messageId: message.messageId } : {}),
     ...(message.runId ? { runId: message.runId } : {}),
+    ...(message.teamExecutionId
+      ? { teamExecutionId: message.teamExecutionId, teamStepId: message.teamStepId }
+      : {}),
     deliveryId,
     ...(spaceId ? { spaceId } : {}),
     ...(message.groupId ? { groupId: message.groupId } : {}),
@@ -369,9 +372,12 @@ export class ExpoPushProvider implements NotificationProvider {
     // pixel cap, so they carry the larger render when one fit.
     const largeAvatar = registration.presentation !== "android_sender";
     const data = expoPushData(message, context.spaceId, randomUUID(), largeAvatar);
+    const tag = message.teamExecutionId
+      ? `team:${message.teamExecutionId}:${message.kind}`
+      : message.threadId;
     const shared = {
       to: token,
-      collapseId: message.threadId,
+      collapseId: tag,
       ...(message.badge === undefined ? {} : { badge: message.badge }),
     };
     const build = () =>
@@ -391,7 +397,7 @@ export class ExpoPushProvider implements NotificationProvider {
           }
         : {
             ...shared,
-            tag: message.threadId,
+            tag,
             title,
             body: text,
             data,

@@ -140,6 +140,11 @@ export async function applyTeamPlan(
           after,
         );
         plan.applied.push(effect);
+        // Only the lead turn that accepted the last result announces completion.
+        if (plan.tasks.every((t) => t.acceptedRunId || t.skipped)) plan.closingRunId = run.id;
+        else delete plan.closingRunId;
+        if (change.reviews.some((r) => plan.tasks.some((t) => t.key === r.key && t.decisionReason)))
+          plan.decisionRunId = run.id;
         await tx.botTeamExecution.update({
           where: { id },
           data: {

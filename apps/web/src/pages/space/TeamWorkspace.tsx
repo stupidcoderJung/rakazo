@@ -30,7 +30,7 @@ import {
   X,
 } from "lucide-react";
 import { useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Notice } from "../../components/Notice";
 import { prepareImage } from "../../lib/composer/prepare-image";
@@ -357,7 +357,10 @@ function TeamFlow({
   offline: boolean;
 }) {
   const { t, i18n } = useLingui();
-  const [selected, selectNode] = useState<string>();
+  const [params] = useSearchParams();
+  const [selected, selectNode] = useState<string | undefined>(
+    () => params.get("step") ?? undefined,
+  );
   const [edge, setEdge] = useState<string>();
   function setSelected(id: string, from?: string) {
     selectNode(id);
@@ -371,6 +374,7 @@ function TeamFlow({
     graph.find(
       (n) =>
         n.step.id === selected ||
+        n.messages.some((m) => m.id === selected) ||
         (!!n.task &&
           selected === `pending.${n.task.key}` &&
           n.task.attempts[0]?.runId === n.step.id),

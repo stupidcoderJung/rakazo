@@ -209,14 +209,16 @@ export function TeamExecutionView({
   bots,
   onClose,
   connected,
+  stepId,
 }: {
+  stepId?: string;
   run: TeamExecution;
   bots: ListedBot[];
   onClose: () => void;
   connected: boolean;
 }) {
   const { t, i18n } = useLingui();
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState<string | undefined>(stepId);
   const stop = useSave({
     save: (_, send) => send("botTeams/stop", { id: run.id }),
     stale: [
@@ -238,6 +240,7 @@ export function TeamExecutionView({
         const active = currentTeamStep(node);
         const expanded =
           step.id === selected ||
+          node.messages.some((m) => m.id === selected) ||
           (!!node.task &&
             selected === `pending.${node.task.key}` &&
             node.task.attempts[0]?.runId === step.id);

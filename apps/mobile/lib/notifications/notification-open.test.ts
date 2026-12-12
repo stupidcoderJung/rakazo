@@ -245,3 +245,23 @@ describe("message notification routes", () => {
     });
   });
 });
+
+it("opens a team task with the same target on push and Android deep links", () => {
+  const target = {
+    pathname: "/bot-teams/request",
+    params: { id: "team-request", step: "attempt", spaceId: "space" },
+  };
+  expect(
+    notificationOpenTarget({
+      botId: "bot",
+      spaceId: "space",
+      teamExecutionId: "team-request",
+      teamStepId: "attempt",
+    }),
+  ).toEqual(target);
+  expect(
+    notificationOpenTargetFromLink(
+      "rakazo://thread?botId=bot&teamExecutionId=team-request&teamStepId=attempt&spaceId=space",
+    ),
+  ).toEqual(target);
+});
