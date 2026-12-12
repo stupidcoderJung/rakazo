@@ -18,7 +18,12 @@ const repository = z.object({
   has_wiki: z.boolean(),
 });
 const issue = z.object({ number: id, title: z.string(), state: z.string() });
-const page = z.object({ title: z.string(), sub_url: z.string() });
+// The server returns a query-escaped wiki path, including its dash marker. Hand
+// the caller a decoded name so the next read encodes the segment exactly once.
+const page = z.object({
+  title: z.string(),
+  sub_url: z.string().transform((value) => decodeURIComponent(value.replaceAll("+", " "))),
+});
 const note = z.object({ id, body: z.string(), user: z.object({ login }).nullish() });
 const unavailable = () =>
   new ClientError("BAD_REQUEST", "Check the server, repository and bot access.");

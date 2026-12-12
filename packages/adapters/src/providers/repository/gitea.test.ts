@@ -42,6 +42,31 @@ function responses(...responses: unknown[]) {
   return { adapter, paths, posted };
 }
 describe("repository contract", () => {
+  it("reads a listed Korean page by its returned name without double encoding it", async () => {
+    const title = "편집-팀 가이드";
+    const name = `${title}.-`;
+    const article = { ...page, title, sub_url: encodeURIComponent(name).replaceAll("%20", "+") };
+    const { adapter, paths } = responses(account, repo, [article], account, repo, article);
+    const binding = { ...access, subject: "10", project: "9", login: "editor" };
+    const check = async () => {};
+    const pages = await adapter.execute(
+      binding,
+      { action: "pages", accountVersion: 1 },
+      signal,
+      check,
+    );
+    expect(pages).toEqual([{ name, title }]);
+    const read = RepositoryRead.parse({ action: "page", name, accountVersion: 1 });
+    await expect(adapter.execute(binding, read, signal, check)).resolves.toEqual({
+      name,
+      title,
+      text: "준비",
+    });
+    expect(paths.at(-1)).toBe(
+      `/teams/api/v1/repos/library/handbook/wiki/page/${encodeURIComponent(name)}`,
+    );
+  });
+
   it("validates the account and permission for each pinned repository and rechecks access before sending", async () => {
     const note = { id: 5, body: "Reviewed" };
     const issue = { title: "Draft", number: 4, state: "open", body: "Text" };
