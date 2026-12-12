@@ -8,6 +8,7 @@ import { connectableAgentClis } from "./agent-clis.js";
 import {
   checkOwnerProfileRoot,
   legacyProfileDirectory,
+  ownerCliProfileRoot,
   ownerDirectory,
 } from "./owner-cli-profile.js";
 
@@ -17,7 +18,7 @@ export async function removeLegacyCliAccounts(
   secrets: Partial<Pick<SecretStore, "load">> | undefined,
   retryRemoval: (provider: string, profileId: string) => Promise<void>,
 ) {
-  const root = process.env.RAKAZO_CLI_PROFILE_ROOT;
+  const root = ownerCliProfileRoot();
   if (!root || !ownerId) return;
   const providers = connectableAgentClis()
     .filter((cli) => cli.forOwnerHome)
@@ -53,7 +54,7 @@ export async function removeLegacyCliAccounts(
 }
 
 export async function removeOwnerCliAccounts(ownerId: string) {
-  const root = process.env.RAKAZO_CLI_PROFILE_ROOT;
+  const root = ownerCliProfileRoot();
   if (!root || !ownerId)
     throw new ConnectionSetupError("Mount the personal CLI volume to retire these profiles.");
   await checkOwnerProfileRoot(root);

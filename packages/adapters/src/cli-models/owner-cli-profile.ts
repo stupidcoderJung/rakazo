@@ -6,6 +6,11 @@ import { ConnectionSetupError } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import { privateDirectory } from "./cli-process.js";
 
+/** The operator's private volume is shared by the API and worker. */
+export function ownerCliProfileRoot() {
+  return process.env.RAKAZO_CLI_PROFILE_ROOT;
+}
+
 export const ownerDirectory = (root: string, ownerId: string) =>
   join(root, createHash("sha256").update(ownerId).digest("hex").slice(0, 32));
 
