@@ -39,6 +39,15 @@ export function accountDeletionHooks(
   const seatsAfterDeletion = new Map<string, string[]>();
   return {
     beforeDeleteUser: async (userId) => {
+      // Both deletion entry points run this hook before they may delete the user.
+      // A crash after commit must leave a cleanup job even if afterDeleteUser never runs.
+      if (process.env.RAKAZO_CLI_PROFILE_ROOT)
+        await spaceDeletion.jobs.enqueue({
+          name: "cli.profile.cleanup",
+          payload: { deletedUserId: userId },
+          replaceKey: cleanupKey(userId),
+          availableAt: new Date(Date.now() + 60_000),
+        });
       // Calendar cleanup and billing run under the Space claims, before content teardown.
       await deleteAccountContent({ ...spaceDeletion, events: deps.events, billing }, userId);
       // Legacy profile names need the credential records before the account is removed.
@@ -51,15 +60,6 @@ export function accountDeletionHooks(
       await logged("live status card removal failed", workActivities?.endUser(userId));
       if (billing)
         seatsAfterDeletion.set(userId, await fullMembershipOrganizationIds(prisma, userId));
-      // Both deletion entry points run this hook before they may delete the user.
-      // A crash after commit must leave a cleanup job even if afterDeleteUser never runs.
-      if (process.env.RAKAZO_CLI_PROFILE_ROOT)
-        await spaceDeletion.jobs.enqueue({
-          name: "cli.profile.cleanup",
-          payload: { deletedUserId: userId },
-          replaceKey: cleanupKey(userId),
-          availableAt: new Date(Date.now() + 60_000),
-        });
     },
     // Its memberships went with it, including its seat in an organization it co-owned.
     afterDeleteUser: async (userId) => {
