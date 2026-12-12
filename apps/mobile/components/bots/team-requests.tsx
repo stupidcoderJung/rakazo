@@ -20,6 +20,7 @@ import {
   teamBudgetCents,
   teamGraph,
   teamTicket,
+  teamTransfers,
 } from "@rakazo/core";
 import {
   formatRelativeTime,
@@ -404,6 +405,7 @@ export function TeamExecutionView({
   connected: boolean;
 }) {
   const { t, i18n } = useLingui();
+  const [edge, setEdge] = useState<string>();
   const [showHistory, setShowHistory] = useState(false);
   const [selected, setSelected] = useState<string | undefined>(stepId);
   const stop = useSave({
@@ -439,6 +441,8 @@ export function TeamExecutionView({
             selected === `pending.${node.task.key}` &&
             node.task.attempts[0]?.runId === step.id);
         const parents = graph.filter((n) => node.inputs.includes(n.step.id));
+        const from = parents.find((p) => p.step.id === edge);
+        const deliveries = from ? teamTransfers(from, node) : [];
         const children = graph.filter((n) => n.inputs.includes(step.id));
         return (
           <SettingsGroup key={step.id}>
@@ -473,13 +477,59 @@ export function TeamExecutionView({
                   <SettingsRow
                     key={parent.step.id}
                     title={t`From ${name(parent.step)}`}
-                    onPress={() => setSelected(parent.step.id)}
+                    chevron={from === parent ? "down" : "right"}
+                    onPress={() => setEdge(from === parent ? undefined : parent.step.id)}
                   />
                 ))}
+                {from ? (
+                  <>
+                    <SettingsRow
+                      title={from.task?.purpose ?? name(from.step)}
+                      chevron="right"
+                      onPress={() => {
+                        setEdge(undefined);
+                        setSelected(from.step.id);
+                      }}
+                    />
+                    {!deliveries.length ? <SettingsRow title={t`No messages`} /> : null}
+                    {deliveries.flatMap((d) => [
+                      <SettingsRow
+                        key={d.id}
+                        title={`${bots.find((b) => b.id === d.from)?.name ?? t`Unavailable`} → ${bots.find((b) => b.id === d.to)?.name ?? t`Unavailable`}`}
+                        value={new Date(d.at).toLocaleString(i18n.locale)}
+                        detail={d.text}
+                        onPress={() => {
+                          onClose();
+                          router.push({
+                            pathname: "/thread",
+                            params: { botId: d.to, messageId: d.id },
+                          });
+                        }}
+                      />,
+                      ...d.files.map((file) => (
+                        <SettingsRow
+                          key={d.id + file.id}
+                          title={file.name}
+                          onPress={() => {
+                            onClose();
+                            router.push({ pathname: "/artifact", params: { artifactId: file.id } });
+                          }}
+                        />
+                      )),
+                    ])}
+                  </>
+                ) : null}
                 {node.messages
                   .flatMap((message) => message.files ?? [])
                   .map((file) => (
-                    <SettingsRow key={file.id} title={file.name} />
+                    <SettingsRow
+                      key={file.id}
+                      title={file.name}
+                      onPress={() => {
+                        onClose();
+                        router.push({ pathname: "/artifact", params: { artifactId: file.id } });
+                      }}
+                    />
                   ))}
                 {node.messages.flatMap((message, i) => [
                   <SettingsRow

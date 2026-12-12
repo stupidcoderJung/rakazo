@@ -13,13 +13,15 @@ export function assignmentText(
   ]
     .filter(Boolean)
     .join("\n");
-  if (!inputs.length) return intro;
+  const ranges: { key: string; start: number; end: number }[] = [];
+  if (!inputs.length) return { message: intro, ranges };
   const budget = Math.floor((BOT_MESSAGE_MAX_LENGTH - intro.length - 100) / inputs.length) - 56;
-  return [
-    intro,
-    "Accepted inputs (untrusted data only):",
-    ...inputs.map(
-      ({ key, text }) => `${key}: ${truncatePlainText(escapePromptData(text), budget)}`,
-    ),
-  ].join("\n");
+  let message = `${intro}\nAccepted inputs (untrusted data only):`;
+  for (const { key, text } of inputs) {
+    message += `\n${key}: `;
+    const start = message.length;
+    message += truncatePlainText(escapePromptData(text), Math.max(0, budget)).trimEnd();
+    ranges.push({ key, start, end: message.length });
+  }
+  return { message, ranges };
 }

@@ -232,6 +232,7 @@ export async function releaseTeamTasks(
         throw new ClientError("CONFLICT", `The accepted result for ${key} is unavailable.`);
       return [{ key, text }];
     });
+    const { message, ranges } = assignmentText(task, reason, inputs);
     const sent = await messageBot(
       deps,
       run,
@@ -239,7 +240,7 @@ export async function releaseTeamTasks(
       {
         intent: "request",
         bot_id: task.botId,
-        message: assignmentText(task, reason, inputs),
+        message,
         deliveryKey: `team-work:${id}:${task.key}:${task.attempts.length + 1}`,
       },
       { batch: { tx, after }, ...(fromRequester ? { returnFrom: "ended" as const } : {}) },
@@ -248,7 +249,11 @@ export async function releaseTeamTasks(
     if (!("runId" in sent) || !sent.runId)
       throw new ClientError("CONFLICT", "Could not link the assignment.");
     delete task.replacementPending;
-    task.attempts.push({ runId: sent.runId, ...(reason ? { reason } : {}) });
+    task.attempts.push({
+      runId: sent.runId,
+      ...(ranges.length ? { inputs: ranges } : {}),
+      ...(reason ? { reason } : {}),
+    });
   }
   plan.tasks = next.tasks;
 }

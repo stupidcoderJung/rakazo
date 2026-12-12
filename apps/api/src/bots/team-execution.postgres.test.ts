@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ScriptedAgentRuntime } from "@rakazo/adapters";
+import { teamGraph, teamTransfers } from "@rakazo/core";
 import {
   asSystem,
   loadRunHistoryMessages,
@@ -257,12 +258,21 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       await call("tickets/update", { id: linked, assigneeBotId: designer!.botId }, 400);
       await call("tickets/move", { id: linked, status: "done" }, 400);
       expect(flow.tasks).toHaveLength(3);
+      const graph = teamGraph(flow.steps, flow.tasks);
+      const article = graph.find((n) => n.task?.key === "article")!;
+      const layout = graph.find((n) => n.task?.key === "layout")!;
+      const [transfer] = teamTransfers(article, layout);
+      expect(transfer?.text).toBeTruthy();
+      expect(layout.step.instruction).toContain(transfer!.text);
+      expect(
+        teamTransfers(article, { ...layout, step: { ...layout.step, sourceMessageId: null } }),
+      ).toEqual([]);
       expect(flow.tasks).toEqual(
         tasks.map((t) =>
           expect.objectContaining({
             key: t.key,
             acceptedRunId: expect.any(String),
-            attempts: [{ runId: expect.any(String) }],
+            attempts: [expect.objectContaining({ runId: expect.any(String) })],
           }),
         ),
       );

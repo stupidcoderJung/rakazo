@@ -21,6 +21,7 @@ import {
   teamBudgetCents,
   teamGraph,
   teamTicket,
+  teamTransfers,
 } from "@rakazo/core";
 import {
   formatRelativeTime,
@@ -469,7 +470,7 @@ export function TeamExecutionView({
     ],
   });
   const run = !team || query.data?.teamId === team.id ? query.data : undefined;
-  const disconnected = offline || !!query.error || query.fetchStatus === "paused";
+  const disconnected = offline || !!query.error || query.fetchStatus !== "idle";
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -611,10 +612,8 @@ function TeamFlow({
   const messageId = active?.actionMessageId ?? active?.sourceMessageId;
   const source = edge && node?.inputs.includes(edge) ? positions.get(edge)?.node : undefined;
   const drag = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
-  const messages =
-    source && node && node.parentId !== source.step.id
-      ? source.messages.filter((s) => s.id === source.task?.acceptedRunId)
-      : (node?.messages ?? []);
+  const messages = source ? [] : (node?.messages ?? []);
+  const deliveries = node && source ? teamTransfers(source, node) : [];
   function card(n: TeamNode) {
     const bot = byBot.get(n.step.botId);
     const state = currentTeamStep(n).status;
@@ -858,11 +857,40 @@ function TeamFlow({
                   </Button>
                 ) : null,
               )}
+            {source && deliveries.length === 0 ? (
+              <span className="text-body-sm text-muted-foreground">{t`No messages`}</span>
+            ) : null}
+            {deliveries.map((d) => (
+              <div className="grid w-full gap-1 text-body-sm" key={d.id}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {deliveries.length > 1 ? (
+                    <span>{byBot.get(d.from)?.name ?? t`Unavailable`}</span>
+                  ) : null}
+                  <time className="text-muted-foreground" dateTime={d.at}>
+                    {new Date(d.at).toLocaleString(i18n.locale)}
+                  </time>
+                </div>
+                <p className="whitespace-pre-wrap break-words">{d.text}</p>
+                {d.files.map((file) => (
+                  <Link
+                    key={file.id}
+                    className="truncate underline"
+                    to={`/app/artifacts/${encodeURIComponent(file.id)}`}
+                  >
+                    {file.name}
+                  </Link>
+                ))}
+                {byBot.has(d.to) ? (
+                  <Link
+                    className="w-fit underline"
+                    to={`/app/${encodeURIComponent(d.to)}?m=${encodeURIComponent(d.id)}`}
+                  >{t`Open chat`}</Link>
+                ) : null}
+              </div>
+            ))}
             {messages.map((step, i) => (
               <div key={step.id} className="flex w-full flex-col gap-2">
-                {step !== node.step && step !== source?.step ? (
-                  <span className="font-medium">{name(step)}</span>
-                ) : null}
+                {step !== node.step ? <span className="font-medium">{name(step)}</span> : null}
                 {step.files?.map((file) => (
                   <Link
                     key={file.id}
@@ -872,7 +900,7 @@ function TeamFlow({
                     {file.name}
                   </Link>
                 ))}
-                {step.instruction && node.task && step === node.step && !source ? (
+                {step.instruction && node.task && step === node.step ? (
                   <Disclosure
                     summary={t`Instructions`}
                     summaryClassName="text-body-sm text-muted-foreground"
@@ -881,9 +909,8 @@ function TeamFlow({
                   </Disclosure>
                 ) : null}
                 {step.instruction &&
-                (source || step.instruction !== messages[i - 1]?.result) &&
-                (!source || node.parentId === source.step.id) &&
-                (!node.task || step !== node.step || !!source) ? (
+                step.instruction !== messages[i - 1]?.result &&
+                (!node.task || step !== node.step) ? (
                   <p className="whitespace-pre-wrap break-words text-body-sm">{step.instruction}</p>
                 ) : null}
                 {step.result ? (
@@ -930,7 +957,7 @@ function TeamFlow({
                     <span className="truncate">{n.task?.purpose ?? title(n.step)}</span>
                   </Button>
                 ))}
-            {byBot.has(active.botId) ? (
+            {!source && byBot.has(active.botId) ? (
               <Link
                 className={buttonVariants({ variant: "outline" })}
                 to={`/app/${encodeURIComponent(active.botId)}${messageId ? `?m=${encodeURIComponent(messageId)}` : ""}`}

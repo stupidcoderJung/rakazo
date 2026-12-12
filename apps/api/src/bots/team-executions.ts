@@ -52,6 +52,8 @@ function incoming(source: Source | null, threadId: string) {
   const blocks = source?.threadId === threadId ? storedMessageBlocks(source) : [];
   const fromBot = blocks.find((block) => block.kind === "bot_message_received");
   return {
+    senderId: fromBot?.fromBotId,
+    receivedAt: fromBot ? source?.createdAt.toISOString() : undefined,
     intent: fromBot?.intent,
     instruction: fromBot?.text ?? selectableMessageText({ blocks }),
     files: blocks.flatMap((b) =>
@@ -309,6 +311,7 @@ export async function readTeamExecution(
       startedAt: run.startedAt?.toISOString() ?? null,
       completedAt: run.completedAt?.toISOString() ?? null,
       ...input,
+      receivedFiles: input.files,
       files: [
         ...new Map([...input.files, ...(outputs.get(id) ?? [])].map((f) => [f.id, f])).values(),
       ],

@@ -130,3 +130,51 @@ export function currentTeamStep(node: TeamNode) {
     node.step
   );
 }
+
+/** A dependency carries exactly the excerpt embedded in the new assignment. A direct
+ * exchange carries only deliveries between its two endpoints, never the bot's other output. */
+export function teamTransfers(source: TeamNode, target: TeamNode) {
+  const from = source.step.botId;
+  const to = target.step.botId;
+  if (!target.inputs.includes(source.step.id)) return [];
+  const key = source.task?.key;
+  const step = target.step;
+  if (key && target.task?.dependsOn.includes(key)) {
+    if (!step.sourceMessageId || !source.task?.acceptedRunId) return [];
+    const slice = target.task.attempts
+      .find((a) => a.runId === step.id)
+      ?.inputs?.find((i) => i.key === key);
+    if (!slice || slice.end <= slice.start || slice.end > step.instruction.length) return [];
+    return [
+      {
+        from,
+        to,
+        id: step.sourceMessageId,
+        at: step.receivedAt ?? step.createdAt,
+        text: step.instruction.slice(slice.start, slice.end),
+        files: [] as NonNullable<TeamStep["files"]>,
+      },
+    ];
+  }
+  if (target.parentId !== source.step.id) return [];
+  return target.messages
+    .flatMap((s) => {
+      if (
+        !s.sourceMessageId ||
+        !s.senderId ||
+        !((s.senderId === from && s.botId === to) || (s.senderId === to && s.botId === from))
+      )
+        return [];
+      return [
+        {
+          id: s.sourceMessageId,
+          from: s.senderId,
+          to: s.botId,
+          at: s.receivedAt ?? s.createdAt,
+          text: s.instruction,
+          files: s.receivedFiles ?? [],
+        },
+      ];
+    })
+    .sort((a, b) => a.at.localeCompare(b.at));
+}

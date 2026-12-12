@@ -78,7 +78,23 @@ export const TeamPlanSchema = z.object({
         pendingReason: instruction.optional(),
         replacementPending: z.boolean().optional(),
         attempts: z
-          .array(z.object({ runId: Id, reason: instruction.optional() }))
+          .array(
+            z.object({
+              runId: Id,
+              reason: instruction.optional(),
+              // Offsets into the delivered instruction, not copies of prior results.
+              inputs: z
+                .array(
+                  z.object({
+                    key,
+                    start: z.number().int().nonnegative(),
+                    end: z.number().int().nonnegative(),
+                  }),
+                )
+                .max(TEAM_ASSIGNMENT_LIMIT)
+                .optional(),
+            }),
+          )
           .max(TEAM_ASSIGNMENT_LIMIT),
         acceptedRunId: Id.optional(),
         skipped: z.boolean().optional(),
