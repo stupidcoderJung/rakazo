@@ -413,6 +413,12 @@ export function workspaceBotOptions(bots: ListedBot[], accounts: WorkspaceAccoun
     }),
   ];
 }
+export function workspaceServiceChoices() {
+  return [
+    { value: "wiki", label: t`Wiki` },
+    { value: "repository", label: t`Repository` },
+  ];
+}
 export function accessChoices() {
   return [
     { value: "read", label: t`Read only` },
@@ -430,10 +436,33 @@ export function workspaceEventLabel(entry: WorkspaceEvent) {
     edit: t`Edited page`,
     comment: t`Commented`,
     restore: t`Restored page`,
+    issues: t`Listed issues`,
+    issue: t`Read issue`,
+    comments: t`Read comments`,
+    pages: t`Listed remote pages`,
+    page: t`Read remote page`,
+    open: t`Opened issue`,
+    reply: t`Replied`,
+    publish: t`Published remote page`,
   };
-  const access = accessChoices().find((o) => o.value === entry.target);
+  const accountAction = ["connect", "rotate", "disconnect"].includes(entry.action);
+  const resource = [
+    "issue",
+    "comments",
+    "page",
+    "open",
+    "reply",
+    "publish",
+    "issues",
+    "pages",
+  ].includes(entry.action);
+  const access = accountAction ? accessChoices().find((o) => o.value === entry.target) : undefined;
+  const status =
+    entry.outcome === "done" ? "" : entry.outcome === "failed" ? t`Failed` : t`Unconfirmed`;
   return {
-    title: [actions[entry.action], access?.label].filter(Boolean).join(" · "),
+    title: [actions[entry.action], access?.label, resource ? entry.target : "", status]
+      .filter(Boolean)
+      .join(" · "),
     detail: [`v${entry.version}`, new Date(entry.at).toLocaleString()].join(" · "),
   };
 }

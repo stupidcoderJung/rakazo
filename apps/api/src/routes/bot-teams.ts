@@ -122,7 +122,9 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
   }
   return {
     botTeams: {
-      accounts: api.accounts.handler(({ context }) => workspaceAccounts(db, context.actor)),
+      accounts: api.accounts.handler(({ context }) =>
+        workspaceAccounts(db, context.actor, deps.secrets),
+      ),
       accountHistory: api.accountHistory.handler(({ context, input }) =>
         workspaceHistory(db, context.actor, input),
       ),
@@ -133,6 +135,7 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
           context.actor,
           input,
           signal ?? new AbortController().signal,
+          deps.env.mcpAllowPrivateEndpoint === true,
         ),
       ),
       wikiSearch: api.wikiSearch.handler(({ context, input }) =>

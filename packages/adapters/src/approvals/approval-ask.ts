@@ -5,6 +5,7 @@ import {
   BOT_INSTRUCTIONS_MAX_LENGTH,
   draftBatchEntry,
   OutgoingDraft,
+  REPOSITORY_TEXT_LIMIT,
   TEAM_CHAT_RULES_MAX_LENGTH,
 } from "@rakazo/contracts";
 import {
@@ -48,6 +49,8 @@ export type FleetCardSummary = {
  * team chat rules beside its other lines.
  */
 export function approvalDetailLength(toolName: string): number {
+  // Keep the full destination, account, title and outgoing text on the card.
+  if (toolName === "repository_write") return REPOSITORY_TEXT_LIMIT + MAX_APPROVAL_DETAIL_LENGTH;
   if (toolName === "set_child_instructions")
     return BOT_INSTRUCTIONS_MAX_LENGTH + MAX_APPROVAL_SUMMARY_LENGTH;
   if (toolName === "update_bot") return TEAM_CHAT_RULES_MAX_LENGTH + MAX_APPROVAL_DETAIL_LENGTH;

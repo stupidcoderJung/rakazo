@@ -41,4 +41,5 @@ export function useListSearch<T>(items: readonly T[], options: ListSearchOptions
   return { query, setQuery, ...listSearch(items, query, options) };
 }
 
+export { useRepositoryInput } from "./use-repository-input.js";
 export { useTeamWiki } from "./use-team-wiki.js";

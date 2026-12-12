@@ -1,6 +1,17 @@
 import { useLingui } from "@lingui/react/macro";
-import type { ListedBot, WorkspaceAccount, WorkspaceChange } from "@rakazo/contracts";
-import { accessChoices, workspaceBotOptions, workspaceEventLabel } from "@rakazo/i18n/activity";
+import { useRepositoryInput } from "@rakazo/chat-ui/hooks";
+import type {
+  ListedBot,
+  WorkspaceAccount,
+  WorkspaceChange,
+  WorkspaceService,
+} from "@rakazo/contracts";
+import {
+  accessChoices,
+  workspaceBotOptions,
+  workspaceEventLabel,
+  workspaceServiceChoices,
+} from "@rakazo/i18n/activity";
 import {
   Button,
   Dialog,
@@ -8,6 +19,7 @@ import {
   DialogHeader,
   DialogTitle,
   Disclosure,
+  Input,
   OptionSelect,
 } from "@rakazo/ui-web";
 import { useQuery } from "@tanstack/react-query";
@@ -30,12 +42,13 @@ export function TeamAccounts({
   const { t } = useLingui();
   const api = useSpaceQueries().botTeams;
   const info = useQuery(api.accounts.queryOptions());
+  const [service, pickService] = useState<WorkspaceService>("wiki");
   const [id, select] = useState("");
   const accounts = info.data?.accounts ?? [];
   const options = workspaceBotOptions(bots, accounts);
   if (!info.data?.canManage || !options.length) return null;
   const active = options.find((o) => o.value === id);
-  const account = accounts.find((a) => a.botId === id && a.service === "wiki");
+  const account = accounts.find((a) => a.botId === id && a.service === service);
   return (
     <>
       <Button
@@ -65,8 +78,15 @@ export function TeamAccounts({
                 value={id}
                 onValueChange={select}
               />
+              <OptionSelect
+                aria-label={t`Service`}
+                options={workspaceServiceChoices()}
+                value={service}
+                onValueChange={(v) => pickService(v === "repository" ? "repository" : "wiki")}
+              />
               <AccountForm
-                key={JSON.stringify([id, account?.version])}
+                key={JSON.stringify([id, service, account?.version])}
+                service={service}
                 botId={id}
                 account={account}
                 active={active.active}
@@ -84,12 +104,14 @@ export function TeamAccounts({
   );
 }
 function AccountForm({
+  service,
   botId,
   account,
   active,
   offline,
   openPage,
 }: {
+  service: WorkspaceService;
   botId: string;
   account?: WorkspaceAccount;
   active: boolean;
@@ -98,7 +120,8 @@ function AccountForm({
 }) {
   const { t } = useLingui();
   const api = useSpaceQueries().botTeams;
-  const service = "wiki";
+  const credentials = useRepositoryInput(service, account);
+  const remote = service === "repository";
   const version = account?.version ?? 0;
   const [access, choose] = useState(account?.access ?? "read");
   const [confirm, setConfirm] = useState<"rotate" | "disconnect">();
@@ -108,9 +131,10 @@ function AccountForm({
     api.accountHistory.queryOptions({ input: { botId, service, cursor }, enabled: history }),
   );
   const save = useSave<WorkspaceChange>({
-    save: (input, rpc) => rpc.botTeams.changeAccount(input),
+    save: (input, rpc) => rpc.botTeams.changeAccount(credentials.withConnection(input)),
     stale: [api.accounts.key(), api.accountHistory.key()],
     failed: t`Could not update access`,
+    onFailed: () => setConfirm(undefined),
     onSaved: () => setConfirm(undefined),
   });
   const change = (disconnect = false) =>
@@ -121,7 +145,7 @@ function AccountForm({
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm font-medium">
-          {t`Wiki`}
+          {account?.destination?.login ?? t`Access`}
           {version ? ` · v${version}` : ""}
         </span>
         <OptionSelect
@@ -133,6 +157,36 @@ function AccountForm({
           onValueChange={(value) => choose(value === "edit" ? "edit" : "read")}
         />
       </div>
+      {remote && active ? (
+        <div className="grid gap-2">
+          <Input
+            aria-label={t`Server URL`}
+            placeholder="https://…"
+            inputMode="url"
+            value={credentials.server}
+            autoComplete="off"
+            disabled={busy || !!confirm}
+            onChange={(e) => credentials.setServer(e.target.value)}
+          />
+          <Input
+            aria-label={t`Repository`}
+            placeholder={t`Owner/repository`}
+            value={credentials.project}
+            autoComplete="off"
+            disabled={busy || !!confirm}
+            onChange={(e) => credentials.setProject(e.target.value)}
+          />
+          <Input
+            aria-label={t`Access token`}
+            placeholder={t`Access token`}
+            value={credentials.token}
+            type="password"
+            autoComplete="new-password"
+            disabled={busy || !!confirm}
+            onChange={(e) => credentials.setToken(e.target.value)}
+          />
+        </div>
+      ) : null}
       {confirm ? (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="me-auto">
@@ -160,7 +214,7 @@ function AccountForm({
           ) : null}
           {active ? (
             <Button
-              disabled={busy}
+              disabled={busy || !credentials.valid}
               onClick={() => (account?.access ? setConfirm("rotate") : change())}
             >
               {account?.access ? t`Replace token` : t`Connect`}

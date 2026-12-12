@@ -448,8 +448,11 @@ export async function gateToolCall(
     ? await userComputerGate(ctx, approvalResolved.decision === "deny", name, args, mode)
     : planActionGate({
         resolved: approvalResolved,
-        // A suggested rule changes what the owner approves, so it waits for them even in Never ask.
-        mode: name === SUGGEST_APPROVAL_RULE && mode === "never" ? "ask" : mode,
+        // Changing approval rules or publishing under a bot's own account always needs a person.
+        mode:
+          (name === SUGGEST_APPROVAL_RULE || name === "repository_write") && mode === "never"
+            ? "ask"
+            : mode,
         mandatory: mandatoryInAnyRun,
         steerable:
           mode === "never" &&

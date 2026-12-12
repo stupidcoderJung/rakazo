@@ -33,7 +33,10 @@ import {
   shellDescription,
 } from "../../tools/builtin-computer.tool-definition.js";
 import { searchHistoryThisChat } from "../../tools/builtin-memory.tool-definition.js";
-import { scheduleCreateWithTeammates } from "../../tools/builtin-work.tool-definition.js";
+import {
+  bindWorkspaceTool,
+  scheduleCreateWithTeammates,
+} from "../../tools/builtin-work.tool-definition.js";
 import { uniquifyInstalledToolName } from "../../tools/lazy-tool-catalog.js";
 import {
   filterBuiltinToolsForRun,
@@ -76,6 +79,7 @@ export const READ_ONLY_AGENT_TOOLS = new Set([
   "schedule_list",
   "schedule_events",
   "scratchpad_list",
+  "repository_read",
   "wiki_read",
   "board_tickets",
   "ticket_get",
@@ -190,6 +194,7 @@ export const PRIVATE_CHAT_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
   "post_to_group",
   "handoff_to_bot",
   "spawn_bot",
+  "repository_write",
   "wiki_write",
   "ticket_create",
   "ticket_update",
@@ -198,7 +203,7 @@ export const PRIVATE_CHAT_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
 ]);
 
 export function selectBuiltinToolsForRun(options: {
-  workspaceTools?: ReadonlySet<string>;
+  workspaceTools?: ReadonlyMap<string, number>;
   ticketBoardEnabled?: boolean;
   calendarEnabled?: boolean;
   collectionsEnabled?: boolean;
@@ -345,8 +350,8 @@ export function selectBuiltinToolsForRun(options: {
       (options.hasGroups === true || tool.name !== "post_to_group") &&
       (!options.privateChat || !PRIVATE_CHAT_HIDDEN_TOOLS.has(tool.name)) &&
       (options.privateChat || tool.name !== "suggest_team_learning") &&
-      (!["wiki_read", "wiki_write"].includes(tool.name) ||
-        !!options.workspaceTools?.has(tool.name)) &&
+      (!["wiki_read", "wiki_write", "repository_read", "repository_write"].includes(tool.name) ||
+        (!options.messagingChannelRun && !!options.workspaceTools?.has(tool.name))) &&
       (options.ticketBoardEnabled ||
         (tool.name !== "board_tickets" && !tool.name.startsWith("ticket_"))) &&
       (options.calendarEnabled || tool.name !== "workspace_calendar") &&
@@ -405,7 +410,11 @@ export function selectBuiltinToolsForRun(options: {
           tool.name === "schedule_create" ? scheduleCreateWithTeammates : tool,
         )
       : offered;
-  return withShellScreenTool(routed);
+  return withShellScreenTool(
+    options.workspaceTools
+      ? routed.map((t) => bindWorkspaceTool(t, options.workspaceTools?.get(t.name)))
+      : routed,
+  );
 }
 
 /** Tools that open this bot's own screen, in the order the shell names them. */

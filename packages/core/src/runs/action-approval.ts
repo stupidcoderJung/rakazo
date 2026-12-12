@@ -109,6 +109,7 @@ const APPROVAL_REQUIRED_BUILTIN_TOOLS = new Set([
   "set_child_bot_model",
 ]);
 const EXPLICIT_APPROVAL_BUILTIN_TOOLS = new Set([
+  "repository_write",
   // Permanent: the owner sees the exact address before it is theirs for good.
   "claim_email_address",
   // Calls a stranger in the user's name: the owner sees who, why and what it may say, every time.
