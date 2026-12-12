@@ -13,6 +13,7 @@ import {
   OPENAI_COMPATIBLE_PROVIDER_ID,
   usableModelId,
 } from "@rakazo/contracts";
+import { ClientError } from "@rakazo/core";
 import { modelCredentialProviderFilter, modelRoleTarget, runAsSystem } from "@rakazo/db";
 import type { RouterDeps } from "../router.js";
 
@@ -237,6 +238,30 @@ export async function modelDisconnectPreview(
 }
 
 /** A routine may only name a model the space has connected. */
+export function assertRoutineTriggers(
+  modelProvider: string | null | undefined,
+  triggers: {
+    messageProvider?: string | null;
+    webhookEnabled?: boolean;
+    githubEnabled?: boolean;
+    emailSenders?: string | null;
+  },
+) {
+  if (
+    modelProvider &&
+    (triggers.messageProvider ||
+      triggers.webhookEnabled ||
+      triggers.githubEnabled ||
+      triggers.emailSenders) &&
+    connectablePersonalCli(modelProvider)
+  ) {
+    throw new ClientError(
+      "BAD_REQUEST",
+      "Choose a different model for webhook, GitHub, chat or email triggers.",
+    );
+  }
+}
+
 export async function assertRoutineModel(
   deps: RouterDeps,
   actor: Actor,
