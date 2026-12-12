@@ -138,3 +138,89 @@ export function teamUsageRows(usage: TeamUsage, locale: string, run?: TeamExecut
     rows.push({ label: t`Cost unavailable`, value: `${usage.missing} / ${usage.calls}` });
   return rows;
 }
+
+export function teamStatusLabel(status: TeamExecution["status"]) {
+  switch (status) {
+    case "working":
+      return t`Running`;
+    case "waiting":
+      return t`Needs input`;
+    case "review":
+      return t`Awaiting review`;
+    case "stopping":
+      return t`Stopping…`;
+    default:
+      return runStatusLabel(status);
+  }
+}
+
+export function teamHistoryChoices() {
+  return {
+    periods: [
+      { value: "all", label: t`All time` },
+      { value: "7", label: t`Last 7 days` },
+      { value: "30", label: t`Last 30 days` },
+      { value: "90", label: t`Last 90 days` },
+    ],
+    statuses: [
+      { value: "all", label: t`All statuses` },
+      ...(
+        ["working", "waiting", "review", "completed", "failed", "stopping", "cancelled"] as const
+      ).map((value) => ({ value, label: teamStatusLabel(value) })),
+    ],
+  };
+}
+export function teamRoleLabel(role: string | undefined, lead: boolean) {
+  if (role === undefined) return "—";
+  return lead ? (role ? t`Lead (${role})` : t`Lead`) : role || t`Member`;
+}
+
+export function teamChangeLog(run: TeamExecution, botName: (id: string) => string) {
+  const rows: {
+    at: string;
+    title: string;
+    detail?: string;
+    target?: { botId: string; messageId: string };
+  }[] = [];
+  for (const step of run.steps) {
+    const task = run.tasks.find((task) => task.attempts.some((a) => a.runId === step.id));
+    const index = task?.attempts.findIndex((a) => a.runId === step.id);
+    const bot = botName(step.botId);
+    const title = task && index !== undefined ? `${bot} (${task.key} #${index + 1})` : bot;
+    rows.push({ at: step.startedAt ?? step.createdAt, title, detail: step.instruction });
+    if (step.completedAt)
+      rows.push({
+        at: step.completedAt,
+        title: `${title} — ${runStatusLabel(step.status)}`,
+        detail: step.error ?? step.result,
+      });
+  }
+  for (const { operation, at } of run.decisions ?? []) {
+    const action = teamActionLabel(operation.action);
+    const title = "key" in operation && operation.key ? `${action} (${operation.key})` : action;
+    const detail =
+      operation.action === "change"
+        ? `${botName(operation.botId)}\n${operation.purpose}`
+        : operation.action === "budget"
+          ? operation.budgetCents === null
+            ? t`No limit`
+            : `USD ${(operation.budgetCents / 100).toFixed(2)}`
+          : undefined;
+    rows.push({ at, title, detail });
+  }
+  for (const approval of run.approvals) {
+    const label =
+      approval.state === "answered"
+        ? t`Approval answered`
+        : approval.state === "expired"
+          ? t`Approval expired`
+          : t`Approval requested`;
+    rows.push({
+      at: approval.at,
+      title: `${label} (${botName(approval.botId)})`,
+      target: { botId: approval.botId, messageId: approval.messageId },
+    });
+  }
+  if (run.stoppedAt) rows.push({ at: run.stoppedAt, title: t`Request stopped` });
+  return rows.sort((a, b) => a.at.localeCompare(b.at));
+}

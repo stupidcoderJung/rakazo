@@ -1,15 +1,32 @@
 import { useLingui } from "@lingui/react/macro";
-import type { BotTeam, ListedBot, TeamExecution, TeamStep } from "@rakazo/contracts";
+import type {
+  BotTeam,
+  ListedBot,
+  TeamExecution,
+  TeamHistoryInput,
+  TeamStep,
+} from "@rakazo/contracts";
 import {
   attachmentMaxBytes,
   attachmentMaxCount,
   THREAD_MESSAGE_TEXT_MAX_LENGTH,
 } from "@rakazo/contracts";
-import { currentTeamStep, newClientId, teamBudgetCents, teamGraph } from "@rakazo/core";
+import {
+  currentTeamStep,
+  draftMaterials,
+  newClientId,
+  selectedDraftFiles,
+  teamBudgetCents,
+  teamGraph,
+} from "@rakazo/core";
 import {
   formatRelativeTime,
   runStatusLabel,
+  teamChangeLog,
+  teamHistoryChoices,
   teamHoldLabel,
+  teamRoleLabel,
+  teamStatusLabel,
   teamTaskLabel,
 } from "@rakazo/i18n/activity";
 import { router } from "expo-router";
@@ -22,8 +39,14 @@ import { pickDocuments } from "../../lib/composer/pick-attachments";
 import { refreshRpcQueriesAfterInFlight, rpcQuery, useSave } from "../../lib/query/query";
 import { useScreenQuery } from "../../lib/query/screen-query";
 import { FormModalSheet } from "../native/form-modal-sheet";
-import { SettingsGroup, SettingsInputRow, SettingsRow } from "../settings/settings-group";
+import {
+  SettingsGroup,
+  SettingsInputRow,
+  SettingsRow,
+  SettingsSwitch,
+} from "../settings/settings-group";
 import { LoadingIndicator } from "../ui/loading-indicator";
+import { MenuPicker } from "../ui/menu-picker";
 import { TeamActions } from "./team-actions";
 import { TeamBudgetInput, UsageDetails } from "./team-usage";
 
@@ -37,10 +60,28 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
   const [budget, setBudget] = useState("");
   const [limitOpen, setLimitOpen] = useState(false);
   const budgetCents = teamBudgetCents(budget);
+  const [draft, setDraft] = useState<TeamExecution>();
+  const [filter, setFilter] = useState<Pick<TeamHistoryInput, "status" | "days">>({});
+  const choices = teamHistoryChoices();
+  const source = draft ? draftMaterials(draft, team.definition) : null;
+  const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
+  const reusable = selectedFiles.filter((id) =>
+    source?.files.some((f) => f.id === id && f.available),
+  );
   const [files, setFiles] = useState<PickedAttachment[]>([]);
+  function loadDraft(request?: TeamExecution) {
+    setDraft(request);
+    setSelectedFiles([]);
+    setText(request?.goal ?? "");
+    setFiles([]);
+    setBudget("");
+    setLimitOpen(false);
+    setNonce(newClientId());
+    setId(undefined);
+  }
   const me = useScreenQuery(rpcQuery("me"));
   const connected = useSpaceConnected();
-  const read = rpcQuery("botTeams/history", { teamId: team.id, before });
+  const read = rpcQuery("botTeams/history", { teamId: team.id, before, ...filter });
   const history = useScreenQuery(read);
   const current = useScreenQuery(rpcQuery("botTeams/execution", { id: id ?? "" }), {
     enabled: !!id,
@@ -75,10 +116,13 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
         budgetCents,
         text,
         clientNonce: nonce,
-        artifactIds: uploads.map((item) => item.id),
+        artifactIds: [...reusable, ...uploads.map((item) => item.id)],
+        sourceExecutionId: draft?.id,
       });
     },
     onSaved: (result) => {
+      setDraft(undefined);
+      setSelectedFiles([]);
       setText("");
       setBudget("");
       setLimitOpen(false);
@@ -93,7 +137,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
   const addFiles = async () => {
     try {
       const picked = await pickDocuments(
-        files.length,
+        files.length + reusable.length,
         attachmentMaxBytes(me.data),
         attachmentMaxCount(me.data),
       );
@@ -115,7 +159,13 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
       busy={start.pending}
       automaticallyAdjustKeyboardInsets
       confirmLabel={!id && !team.archived && lead ? t`Start` : undefined}
-      canConfirm={connected && !!text.trim() && !history.error && budgetCents !== undefined}
+      canConfirm={
+        connected &&
+        !!text.trim() &&
+        !history.error &&
+        budgetCents !== undefined &&
+        files.length + reusable.length <= attachmentMaxCount(me.data)
+      }
       onConfirm={() => start.run()}
     >
       {!connected ? <SettingsRow title={t`Reconnecting…`} /> : null}
@@ -135,6 +185,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
               run={current.data}
               bots={bots}
               onClose={onClose}
+              onDraft={team.archived ? undefined : loadDraft}
               connected={connected && !current.isFetching}
             />
           ) : (
@@ -145,6 +196,39 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
         <>
           {!team.archived && lead ? (
             <SettingsGroup label={lead.name}>
+              {source ? (
+                <>
+                  <SettingsRow
+                    title={t`From a previous request`}
+                    value={t`Discard draft`}
+                    disabled={start.pending}
+                    onPress={() => loadDraft()}
+                  />
+                  {source.changes.map((c) => (
+                    <SettingsRow
+                      key={c.botId}
+                      title={bots.find((b) => b.id === c.botId)?.name ?? t`Unavailable`}
+                      detail={`${teamRoleLabel(c.from, c.wasLead)} → ${teamRoleLabel(c.to, c.lead)}`}
+                    />
+                  ))}
+                  {source.files.map((file) =>
+                    file.available ? (
+                      <SettingsSwitch
+                        key={file.id}
+                        label={file.name}
+                        disabled={start.pending}
+                        value={reusable.includes(file.id)}
+                        onChange={(on) => {
+                          setSelectedFiles(selectedDraftFiles(reusable, file.id, on));
+                          setNonce(newClientId());
+                        }}
+                      />
+                    ) : (
+                      <SettingsRow key={file.id} title={file.name} value={t`Unavailable`} />
+                    ),
+                  )}
+                </>
+              ) : null}
               <SettingsInputRow
                 multiline
                 accessibilityLabel={t`Team request`}
@@ -206,13 +290,40 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
               onPress={() => void history.refetch()}
             />
           ) : null}
-          {history.data?.length || before ? (
-            <SettingsGroup label={t`Requests`}>
+          {history.data?.length || before || filter.days || filter.status ? (
+            <SettingsGroup label={t`My requests`}>
+              <MenuPicker
+                label={t`Period`}
+                value={filter.days?.toString() ?? "all"}
+                choices={choices.periods.map((c) => ({ key: c.value, label: c.label }))}
+                onChange={(period) => {
+                  setFilter({
+                    ...filter,
+                    days:
+                      period === "all" ? undefined : (Number(period) as TeamHistoryInput["days"]),
+                  });
+                  setBefore(undefined);
+                }}
+              />
+              <MenuPicker
+                label={t`Status`}
+                value={filter.status ?? "all"}
+                choices={choices.statuses.map((c) => ({ key: c.value, label: c.label }))}
+                onChange={(status) => {
+                  setFilter({
+                    ...filter,
+                    status: status === "all" ? undefined : (status as TeamExecution["status"]),
+                  });
+                  setBefore(undefined);
+                }}
+              />
+              {history.data?.length === 0 ? <SettingsRow title={t`No matching requests`} /> : null}
               {history.data?.map((item) => (
                 <SettingsRow
                   key={item.id}
                   title={item.goal || t`Request unavailable`}
                   detail={formatRelativeTime(item.createdAt, i18n.locale)}
+                  value={teamStatusLabel(item.status)}
                   chevron="right"
                   disabled={start.pending}
                   onPress={() => setId(item.id)}
@@ -238,7 +349,9 @@ export function TeamExecutionView({
   onClose,
   connected,
   stepId,
+  onDraft,
 }: {
+  onDraft?: (run: TeamExecution) => void;
   stepId?: string;
   run: TeamExecution;
   bots: ListedBot[];
@@ -246,6 +359,7 @@ export function TeamExecutionView({
   connected: boolean;
 }) {
   const { t, i18n } = useLingui();
+  const [showHistory, setShowHistory] = useState(false);
   const [selected, setSelected] = useState<string | undefined>(stepId);
   const stop = useSave({
     save: (_, send) => send("botTeams/stop", { id: run.id }),
@@ -385,6 +499,62 @@ export function TeamExecutionView({
           </SettingsGroup>
         );
       })}
+      <SettingsGroup>
+        <SettingsRow
+          title={t`Request history`}
+          chevron={showHistory ? "down" : "right"}
+          onPress={() => setShowHistory(!showHistory)}
+        />
+        {showHistory ? (
+          <>
+            {run.sourceExecutionId ? (
+              <SettingsRow
+                title={t`Original request`}
+                onPress={() => {
+                  onClose();
+                  router.push({
+                    pathname: "/bot-teams/request",
+                    params: { id: run.sourceExecutionId! },
+                  });
+                }}
+              />
+            ) : null}
+            {onDraft && run.goal ? (
+              <SettingsRow
+                title={t`Use as draft`}
+                disabled={!connected}
+                onPress={() => onDraft(run)}
+              />
+            ) : null}
+            <SettingsRow title={run.roster.name} value={`v${run.version}`} />
+            {run.roster.members.map((m, i) => (
+              <SettingsRow
+                key={m.botId}
+                title={bots.find((b) => b.id === m.botId)?.name ?? t`Unavailable`}
+                detail={teamRoleLabel(m.role, i === 0)}
+              />
+            ))}
+            {teamChangeLog(run, (id) => bots.find((b) => b.id === id)?.name ?? t`Unavailable`).map(
+              ({ at, title, detail, target }, i) => (
+                <SettingsRow
+                  key={at + i}
+                  title={title}
+                  detail={detail}
+                  value={new Date(at).toLocaleString(i18n.locale)}
+                  onPress={
+                    target
+                      ? () => {
+                          onClose();
+                          router.push({ pathname: "/thread", params: target });
+                        }
+                      : undefined
+                  }
+                />
+              ),
+            )}
+          </>
+        ) : null}
+      </SettingsGroup>
       {run.canStop ? (
         <SettingsGroup>
           <SettingsRow

@@ -102,7 +102,25 @@ const summary = z.object({
   goal: z.string(),
   status: z.enum(["working", "waiting", "review", "failed", "stopping", "cancelled", "completed"]),
 });
+export const TeamHistoryInput = z.object({
+  teamId: Id,
+  before: Id.optional(),
+  days: z.union([z.literal(7), z.literal(30), z.literal(90)]).optional(),
+  status: summary.shape.status.optional(),
+});
+export type TeamHistoryInput = z.infer<typeof TeamHistoryInput>;
 const execution = summary.extend({
+  sourceExecutionId: Id.optional(),
+  stoppedAt: IsoDate.optional(),
+  attachments: z.array(z.object({ id: Id, name: z.string(), available: z.boolean() })),
+  approvals: z.array(
+    z.object({
+      messageId: Id,
+      botId: Id,
+      at: IsoDate,
+      state: z.enum(["pending", "answered", "expired"]),
+    }),
+  ),
   steps: z.array(teamStep),
   budgetCents: TeamBudget,
   limitReason: TeamLimitReason.optional(),
@@ -128,7 +146,7 @@ export type TeamLeadMenu = z.infer<typeof leadMenu>;
 export const botTeamsRpc = {
   decide: oc.input(TeamDecisionSchema).output(z.object({ revision: z.number().int() })),
   lead: oc.input(z.object({ botId: Id })).output(leadMenu),
-  history: oc.input(z.object({ teamId: Id, before: Id.optional() })).output(z.array(summary)),
+  history: oc.input(TeamHistoryInput).output(z.array(summary)),
   execution: oc.input(z.object({ id: Id })).output(execution),
   stop: oc.input(z.object({ id: Id })).output(z.object({ stopped: z.boolean() })),
   start: oc
@@ -143,6 +161,7 @@ export const botTeamsRpc = {
         clientNonce: CreateBotTeamInput.shape.clientNonce,
         artifactIds: z.array(Id).max(ATTACHMENT_COUNT_CEILING).optional(),
         budgetCents: TeamBudget.optional(),
+        sourceExecutionId: Id.optional(),
       }),
     )
     .output(threadSendOutput.extend({ executionId: Id })),

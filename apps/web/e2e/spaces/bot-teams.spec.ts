@@ -59,6 +59,11 @@ test("turns on bot teams independently and saves a lead and teammate", async ({
     .getByRole("button", { name: /Chief.*Review/ })
     .first()
     .click();
+  await page.getByRole("button", { name: "Request history", exact: true }).click();
+  await dialog.getByText("Editorial v1").click();
+  await expect(dialog.getByText("Write the newsletter", { exact: true })).toBeVisible();
+  await captureScreenshot(page, testInfo, "bot-team-history");
+  await page.keyboard.press("Escape");
   await page.getByRole("link", { name: "Open chat" }).click();
   await page.getByRole("button", { name: "Team requests", exact: true }).click();
   await expect(page.getByRole("menuitem", { name: "Ask Editorial" })).toBeVisible();

@@ -1,4 +1,4 @@
-import type { Actor, BotTeam, TeamExecution } from "@rakazo/contracts";
+import type { Actor, BotTeam, TeamExecution, TeamHistoryInput } from "@rakazo/contracts";
 import { BotTeamDefinitionSchema, RunStatus, TeamLimitReason } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
@@ -40,7 +40,13 @@ const fields = {
   version: true,
   plan: true,
 };
-const messageFields = { id: true, blocks: true, threadId: true, replyToMessageId: true };
+const messageFields = {
+  createdAt: true,
+  id: true,
+  blocks: true,
+  threadId: true,
+  replyToMessageId: true,
+};
 type Source = Prisma.MessageGetPayload<{ select: typeof messageFields }>;
 function incoming(source: Source | null, threadId: string) {
   const blocks = source?.threadId === threadId ? storedMessageBlocks(source) : [];
@@ -144,12 +150,13 @@ export async function teamActivity(db: PrismaClient, actor: Actor) {
   return result;
 }
 
-export async function teamHistory(
-  db: PrismaClient,
-  actor: Actor,
-  input: { teamId: string; before?: string },
-) {
-  const where = { ...owner(actor), teamId: input.teamId };
+export async function teamHistory(db: PrismaClient, actor: Actor, input: TeamHistoryInput) {
+  // Only the requester's own history is visible, even in a shared space.
+  const where = {
+    ...owner(actor),
+    teamId: input.teamId,
+    ...(input.days ? { createdAt: { gte: new Date(Date.now() - input.days * 86_400_000) } } : {}),
+  };
   if (
     input.before &&
     !(await db.botTeamExecution.findFirst({
@@ -158,22 +165,36 @@ export async function teamHistory(
     }))
   )
     throw missing();
-  const rows = await db.botTeamExecution.findMany({
-    where,
-    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
-    take: 30,
-    ...(input.before ? { cursor: { id: input.before }, skip: 1 } : {}),
-    select: {
-      ...fields,
-      steps: {
-        where: { run: visible(actor) },
-        select: { id: true, parentRunId: true, run: { select: { status: true } } },
+  // Status depends on the encrypted plan. Inspect pages of metadata before opening message bodies.
+  const matches: { item: ReturnType<typeof summary>; root: string | undefined }[] = [];
+  let cursor = input.before;
+  do {
+    const rows = await db.botTeamExecution.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 30,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      select: {
+        ...fields,
+        steps: {
+          where: { run: visible(actor) },
+          select: { id: true, parentRunId: true, run: { select: { status: true } } },
+        },
       },
-    },
-  });
-  const roots = rows.flatMap((row) =>
-    row.steps.filter((step) => !step.parentRunId).map((step) => step.id),
-  );
+    });
+    for (const row of rows) {
+      const item = summary(
+        row,
+        "",
+        row.steps.map((s) => ({ id: s.id, parentRunId: s.parentRunId, status: s.run.status })),
+      );
+      if (!input.status || item.status === input.status)
+        matches.push({ item, root: row.steps.find((s) => !s.parentRunId)?.id });
+      if (matches.length === 30) break;
+    }
+    cursor = rows.length === 30 ? rows.at(-1)?.id : undefined;
+  } while (cursor && matches.length < 30);
+  const roots = matches.flatMap(({ root }) => (root ? [root] : []));
   const inputs = await db.run.findMany({
     where: { ...visible(actor), id: { in: roots } },
     select: { id: true, threadId: true, sourceMessage: { select: messageFields } },
@@ -184,13 +205,7 @@ export async function teamHistory(
       incoming(run.sourceMessage, run.threadId).instruction.slice(0, 200),
     ]),
   );
-  return rows.map((row) =>
-    summary(
-      row,
-      goals.get(row.steps.find((step) => !step.parentRunId)?.id ?? "") ?? "",
-      row.steps.map((s) => ({ id: s.id, parentRunId: s.parentRunId, status: s.run.status })),
-    ),
-  );
+  return matches.map(({ item, root }) => ({ ...item, goal: goals.get(root ?? "") ?? "" }));
 }
 
 export async function readTeamExecution(
@@ -249,10 +264,20 @@ export async function readTeamExecution(
   });
   const results = new Map<string, string>();
   const actions = new Map<string, { actionMessageId: string; needsApproval: boolean }>();
+  const approvals: TeamExecution["approvals"] = [];
+  const bots = new Map(row.steps.map((s) => [s.id, s.run.botId]));
   const outputs = new Map<string, { id: string; name: string }[]>();
   for (const message of messages) {
     if (!message.runId || threads.get(message.runId) !== message.threadId) continue;
     const blocks = storedMessageBlocks(message);
+    for (const b of blocks)
+      if (b.kind === "ask" && b.approvalEffectId)
+        approvals.push({
+          messageId: message.id,
+          botId: bots.get(message.runId)!,
+          at: message.createdAt.toISOString(),
+          state: b.expired ? "expired" : b.status === "answered" ? "answered" : "pending",
+        });
     const ask = blocks.find(
       (b) => b.kind === "ask" && b.status !== "answered" && !b.dismissed && !b.expired,
     );
@@ -313,8 +338,26 @@ export async function readTeamExecution(
       result: results.get(id) ?? "",
     };
   });
+  const root = row.steps.find((s) => !s.parentRunId)?.run;
+  const files = root ? incoming(root.sourceMessage, root.threadId).files : [];
+  const reusable = files.length
+    ? await db.artifact.findMany({
+        where: {
+          spaceId: actor.spaceId,
+          id: { in: files.map((f) => f.id) },
+          botId: root?.botId,
+          groupId: null,
+          OR: [{ memberUserId: null }, { memberUserId: actor.userId }],
+        },
+        select: { id: true },
+      })
+    : [];
   return {
     ...summary(row, steps.find((s) => !s.parentRunId)?.instruction ?? "", steps),
+    sourceExecutionId: plan.sourceExecutionId,
+    stoppedAt: row.stoppedAt?.toISOString(),
+    attachments: files.map((f) => ({ ...f, available: reusable.some((a) => a.id === f.id) })),
+    approvals,
     ...(!row.stoppedAt && steps.some((s) => s.outcomeUnknown) ? { status: "review" as const } : {}),
     steps,
     budgetCents: row.budgetCents,

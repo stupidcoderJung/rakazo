@@ -1,18 +1,28 @@
 import { Trans, useLingui } from "@lingui/react/macro";
-import type { BotTeam, ListedBot, TeamExecution, TeamStep } from "@rakazo/contracts";
+import type {
+  BotTeam,
+  ListedBot,
+  TeamExecution,
+  TeamHistoryInput,
+  TeamStep,
+} from "@rakazo/contracts";
 import { ATTACHMENT_MAX_COUNT, THREAD_MESSAGE_TEXT_MAX_LENGTH } from "@rakazo/contracts";
 import type { TeamNode } from "@rakazo/core";
 import {
   currentTeamStep,
+  draftMaterials,
   inferAttachmentMimeType,
   newClientId,
+  selectedDraftFiles,
   teamBudgetCents,
   teamGraph,
 } from "@rakazo/core";
 import {
   formatRelativeTime,
   runStatusLabel,
+  teamHistoryChoices,
   teamHoldLabel,
+  teamStatusLabel,
   teamTaskLabel,
 } from "@rakazo/i18n/activity";
 import {
@@ -20,6 +30,7 @@ import {
   Button,
   buttonVariants,
   Disclosure,
+  OptionSelect,
   SectionHeading,
   Spinner,
   Textarea,
@@ -50,6 +61,7 @@ import { useSave, useSpaceQueries } from "../../lib/query/query";
 import { selectedSpaceId } from "../../lib/query/rpc";
 import { errorText } from "../../lib/query/user-error";
 import { TeamActions } from "./TeamActions";
+import { DraftSource, RequestHistory } from "./TeamHistory";
 import { BudgetInput, StepUsage, TeamUsageButton } from "./TeamUsage";
 
 type Props = {
@@ -59,41 +71,62 @@ type Props = {
   executionId: string | null;
   select: (id: string | null) => void;
 };
-function statusLabel(status: TeamExecution["status"], t: ReturnType<typeof useLingui>["t"]) {
-  switch (status) {
-    case "working":
-      return t`Running`;
-    case "waiting":
-      return t`Needs input`;
-    case "review":
-      return t`Awaiting review`;
-    case "stopping":
-      return t`Stopping…`;
-    default:
-      return runStatusLabel(status);
-  }
-}
-
 export function TeamWorkspace(props: Props) {
+  const [draft, setDraft] = useState<TeamExecution>();
+  const select = (id: string | null) => {
+    setDraft(undefined);
+    props.select(id);
+  };
   return props.executionId ? (
-    <TeamExecutionView key={props.executionId} {...props} id={props.executionId} />
+    <TeamExecutionView
+      key={props.executionId}
+      {...props}
+      select={select}
+      id={props.executionId}
+      onDraft={
+        props.team.archived
+          ? undefined
+          : (request) => {
+              setDraft(request);
+              props.select(null);
+            }
+      }
+    />
   ) : (
-    <Requests {...props} />
+    <Requests
+      {...props}
+      select={select}
+      draft={draft?.teamId === props.team.id ? draft : undefined}
+      clear={() => setDraft(undefined)}
+      key={draft?.id ?? props.team.id}
+    />
   );
 }
 
-function Requests({ team, bots, offline, select }: Props) {
+function Requests({
+  team,
+  bots,
+  offline,
+  select,
+  draft,
+  clear,
+}: Props & { draft?: TeamExecution; clear: () => void }) {
   const { t, i18n } = useLingui();
   const queries = useSpaceQueries();
   const [before, setBefore] = useState<string>();
-  const [text, setText] = useState("");
+  const [text, setText] = useState(draft?.goal ?? "");
+  const [filter, setFilter] = useState<Pick<TeamHistoryInput, "status" | "days">>({});
+  const choices = teamHistoryChoices();
+  const source = draft ? draftMaterials(draft, team.definition) : null;
+  const [picked, setPicked] = useState<string[]>([]);
+  const reusable = picked.filter((id) => source?.files.some((f) => f.id === id && f.available));
   const [nonce, setNonce] = useState(newClientId);
   const [budget, setBudget] = useState("");
   const budgetCents = teamBudgetCents(budget);
   const [files, setFiles] = useState<{ file: File; id: string }[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const history = useQuery(
-    queries.botTeams.history.queryOptions({ input: { teamId: team.id, before } }),
+    queries.botTeams.history.queryOptions({ input: { teamId: team.id, before, ...filter } }),
   );
   const lead = bots.find((b) => b.id === team.definition.members[0]?.botId);
   const spaceId = selectedSpaceId();
@@ -118,7 +151,8 @@ function Requests({ team, bots, offline, select }: Props) {
         version: team.version,
         clientNonce: nonce,
         text,
-        artifactIds,
+        artifactIds: [...reusable, ...artifactIds],
+        sourceExecutionId: draft?.id,
         budgetCents,
       });
     },
@@ -138,6 +172,19 @@ function Requests({ team, bots, offline, select }: Props) {
               if (!disabled && text.trim() && budgetCents !== undefined) start.run();
             }}
           >
+            {draft && source ? (
+              <DraftSource
+                source={source}
+                bots={bots}
+                picked={reusable}
+                clear={clear}
+                disabled={start.pending}
+                toggle={(id, on) => {
+                  setPicked(selectedDraftFiles(reusable, id, on));
+                  setNonce(newClientId());
+                }}
+              />
+            ) : null}
             <Textarea
               className="min-h-20 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
               aria-label={t`Team request`}
@@ -202,7 +249,7 @@ function Requests({ team, bots, offline, select }: Props) {
                 size="icon"
                 aria-label={t`Attach files`}
                 onClick={() => picker.current?.click()}
-                disabled={disabled || files.length >= ATTACHMENT_MAX_COUNT}
+                disabled={disabled || files.length + reusable.length >= ATTACHMENT_MAX_COUNT}
               >
                 <Paperclip />
               </Button>
@@ -212,14 +259,14 @@ function Requests({ team, bots, offline, select }: Props) {
                   disabled ||
                   !text.trim() ||
                   budgetCents === undefined ||
-                  files.length > ATTACHMENT_MAX_COUNT
+                  files.length + reusable.length > ATTACHMENT_MAX_COUNT
                 }
               >
                 {start.pending ? <Spinner /> : <ArrowUp />}
                 <Trans>Start</Trans>
               </Button>
             </div>
-            {files.length > ATTACHMENT_MAX_COUNT ? (
+            {files.length + reusable.length > ATTACHMENT_MAX_COUNT ? (
               <Notice tone="warning">{t`Choose up to ${ATTACHMENT_MAX_COUNT} files.`}</Notice>
             ) : null}
           </form>
@@ -232,11 +279,42 @@ function Requests({ team, bots, offline, select }: Props) {
       ) : history.isPending ? (
         <Spinner />
       ) : null}
-      {history.data?.length || before ? (
+      {history.data?.length || before || filter.days || filter.status ? (
         <section className="flex flex-col gap-2">
-          <SectionHeading as="h2">
-            <Trans>Requests</Trans>
-          </SectionHeading>
+          <div className="flex flex-wrap items-center gap-2">
+            <SectionHeading as="h2" className="me-auto">
+              <Trans>My requests</Trans>
+            </SectionHeading>
+            <OptionSelect
+              className="w-auto"
+              aria-label={t`Period`}
+              options={choices.periods}
+              value={filter.days?.toString() ?? "all"}
+              onValueChange={(period) => {
+                setFilter({
+                  ...filter,
+                  days: period === "all" ? undefined : (Number(period) as TeamHistoryInput["days"]),
+                });
+                setBefore(undefined);
+              }}
+            />
+            <OptionSelect
+              className="w-auto"
+              aria-label={t`Status`}
+              options={choices.statuses}
+              value={filter.status ?? "all"}
+              onValueChange={(status) => {
+                setFilter({
+                  ...filter,
+                  status: status === "all" ? undefined : (status as TeamExecution["status"]),
+                });
+                setBefore(undefined);
+              }}
+            />
+          </div>
+          {!history.isPending && !history.data?.length ? (
+            <span className="text-body-sm text-muted-foreground">{t`No matching requests`}</span>
+          ) : null}
           <ul className="divide-y">
             {history.data?.map((item) => (
               <li key={item.id}>
@@ -251,7 +329,7 @@ function Requests({ team, bots, offline, select }: Props) {
                       {formatRelativeTime(item.createdAt, i18n.locale)}
                     </span>
                   </span>
-                  {statusLabel(item.status, t)}
+                  {teamStatusLabel(item.status)}
                   <ChevronRight />
                 </Button>
               </li>
@@ -305,10 +383,15 @@ function Requests({ team, bots, offline, select }: Props) {
 export function TeamExecutionView({
   id,
   team,
+  onDraft,
   select,
   bots,
   offline,
-}: Pick<Props, "select" | "bots" | "offline"> & { id: string; team?: BotTeam }) {
+}: Pick<Props, "select" | "bots" | "offline"> & {
+  id: string;
+  team?: BotTeam;
+  onDraft?: (request: TeamExecution) => void;
+}) {
   const { t } = useLingui();
   const queries = useSpaceQueries();
   const query = useQuery(queries.botTeams.execution.queryOptions({ input: { id } }));
@@ -341,8 +424,9 @@ export function TeamExecutionView({
                   ? run.steps.some((s) => s.status === "running" || s.status === "leased")
                     ? t`Pausing…`
                     : t`Paused`
-                  : statusLabel(stop.pending ? "stopping" : run.status, t)}
+                  : teamStatusLabel(stop.pending ? "stopping" : run.status)}
             </span>
+            <RequestHistory run={run} bots={bots} onDraft={disconnected ? undefined : onDraft} />
             <TeamUsageButton
               key={JSON.stringify([run.id, run.budgetCents])}
               run={run}

@@ -1,4 +1,4 @@
-import type { BotMessageIntent, BotTeamDefinition } from "@rakazo/contracts";
+import type { BotMessageIntent, BotTeamDefinition, TeamExecution } from "@rakazo/contracts";
 
 export function newTeamDefinition(): BotTeamDefinition {
   return { name: "", members: [], peerLinks: [] };
@@ -64,4 +64,28 @@ export function setPeerLink(
   const links = draft.peerLinks.filter((pair) => !pair.includes(a) || !pair.includes(b));
   if (enabled) links.push([a, b]);
   return { ...draft, peerLinks: links };
+}
+
+/** Only the original, explicitly selected user files can come along. Bot outputs stay in history. */
+export function draftMaterials(run: TeamExecution, current: BotTeamDefinition) {
+  const previous = run.roster.members;
+  const sameLead = previous[0]?.botId === current.members[0]?.botId;
+  const changes = Array.from(
+    new Set([...previous, ...current.members].map((m) => m.botId)),
+  ).flatMap((botId) => {
+    const from = previous.find((m) => m.botId === botId);
+    const to = current.members.find((m) => m.botId === botId);
+    const wasLead = previous[0]?.botId === botId;
+    const lead = current.members[0]?.botId === botId;
+    if (from && to && from.role === to.role && wasLead === lead) return [];
+    return [{ botId, from: from?.role, to: to?.role, wasLead, lead }];
+  });
+  return {
+    changes,
+    files: run.attachments.map((file) => ({ ...file, available: file.available && sameLead })),
+  };
+}
+
+export function selectedDraftFiles(ids: string[], id: string, selected: boolean) {
+  return selected ? [...new Set([...ids, id])] : ids.filter((x) => x !== id);
 }

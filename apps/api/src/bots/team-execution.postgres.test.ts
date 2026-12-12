@@ -217,6 +217,10 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         ),
       );
       expect(flow.status).toBe("completed");
+      expect(await call("botTeams/history", { teamId: id, status: "failed", days: 7 })).toEqual([]);
+      expect(
+        await call("botTeams/history", { teamId: id, status: "completed", days: 30 }),
+      ).toHaveLength(2);
       expect(flow.usage).toMatchObject({ calls: 7, tokens: 364, confirmedUsd: 0, missing: 0 });
       expect(flow.processingMs).toBeGreaterThan(0);
       expect(flow.deliveries).toBe(3);
@@ -265,9 +269,13 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         id,
         version: 2,
         text: "Another issue",
+        sourceExecutionId: flow.id,
         clientNonce: randomUUID(),
       });
       const withQuestion = await inspect(waiting.executionId);
+      expect(withQuestion.sourceExecutionId).toBe(flow.id);
+      expect(withQuestion.confirmedAt).toBeUndefined();
+      expect(withQuestion.decisions).toBeUndefined();
       expect(withQuestion.tasks[0].acceptedRunId).toBeTruthy();
       const questions = notices.mock.calls.filter(
         ([message]) => message.teamExecutionId === waiting.executionId,
