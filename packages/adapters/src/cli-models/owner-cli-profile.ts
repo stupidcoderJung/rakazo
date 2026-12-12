@@ -15,7 +15,7 @@ export const ownerDirectory = (root: string, ownerId: string) =>
   join(root, createHash("sha256").update(ownerId).digest("hex").slice(0, 32));
 
 /** Every ancestor must prevent other local users from replacing the next path component. */
-export async function checkOwnerProfileRoot(root: string) {
+async function checkOwnerProfileRoot(root: string) {
   if (
     process.platform !== "linux" ||
     !isAbsolute(root) ||
@@ -44,6 +44,21 @@ async function profileExists(path: string) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return false;
   }
+}
+
+async function requireVolumeMarker(volume: string) {
+  const mounted = await privateDirectory(join(volume, ".rakazo-cli-volume"), false).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return false;
+    },
+  );
+  if (!mounted) throw new ConnectionSetupError("Mount the private CLI volume before signing in.");
+}
+
+export async function checkOwnerSignInVolume(root: string) {
+  await checkOwnerProfileRoot(root);
+  await requireVolumeMarker(root);
 }
 
 /** An unmount may expose a private, empty directory at the configured path.
@@ -157,29 +172,40 @@ export async function ownerCliHome(
     throw new ConnectionSetupError("Personal CLI profiles require a private Linux volume.");
   }
   await checkOwnerProfileRoot(root);
-  const owner = ownerDirectory(root, ownerId);
-  const home = ownerProfileDirectory(root, provider, ownerId, profileId);
-  if (!create && !(await profileExists(home))) {
-    const legacy = legacyProfileDirectory(root, provider, ownerId, profileId);
-    if (await profileExists(legacy)) {
-      if (!(await privateDirectory(owner, true)))
-        throw new ConnectionSetupError("The CLI owner directory must be private.");
-      try {
-        if (!(await privateDirectory(legacy, false)))
-          throw new ConnectionSetupError("The old CLI profile must be private.");
-        await rename(legacy, home);
-      } catch (error) {
-        // Another worker may have just moved this same immutable generation.
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !(await profileExists(home)))
-          throw error;
+  // Create only on the same volume whose marker we checked. An existing
+  // profile can still be opened during an upgrade from an unmarked volume.
+  const handle = create
+    ? await open(root, constants.O_DIRECTORY | constants.O_NOFOLLOW)
+    : undefined;
+  try {
+    const volume = handle ? `/proc/self/fd/${handle.fd}` : root;
+    if (handle) await requireVolumeMarker(volume);
+    const owner = ownerDirectory(volume, ownerId);
+    const home = ownerProfileDirectory(volume, provider, ownerId, profileId);
+    if (!create && !(await profileExists(home))) {
+      const legacy = legacyProfileDirectory(root, provider, ownerId, profileId);
+      if (await profileExists(legacy)) {
+        if (!(await privateDirectory(owner, true)))
+          throw new ConnectionSetupError("The CLI owner directory must be private.");
+        try {
+          if (!(await privateDirectory(legacy, false)))
+            throw new ConnectionSetupError("The old CLI profile must be private.");
+          await rename(legacy, home);
+        } catch (error) {
+          // Another worker may have just moved this same immutable generation.
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !(await profileExists(home)))
+            throw error;
+        }
       }
     }
+    for (const directory of [owner, home, join(home, "run"), join(home, "tmp")]) {
+      if (!(await privateDirectory(directory, create)))
+        throw new ConnectionSetupError("The personal CLI volume must be private to the server.");
+    }
+    return ownerProfileDirectory(root, provider, ownerId, profileId);
+  } finally {
+    await handle?.close();
   }
-  for (const directory of [owner, home, join(home, "run"), join(home, "tmp")]) {
-    if (!(await privateDirectory(directory, create)))
-      throw new ConnectionSetupError("The personal CLI volume must be private to the server.");
-  }
-  return home;
 }
 
 /** Used for both login and ACP, so neither discovers the service account's desktop session. */
