@@ -22,6 +22,7 @@ import { agentCli, connectableAgentClis, hasOwnerCliProfiles } from "./agent-cli
 import { removeOwnerCliAccounts } from "./owner-cli-account-cleanup.js";
 import {
   checkOwnerSignInVolume,
+  existingOwnerCliHome,
   legacyProfileDirectory,
   ownerCliHome,
   ownerCliProfileRoot,
@@ -121,13 +122,8 @@ export async function probeOwnerCliModels(
   // Only reopen the profile bound to this connection. A retired profile stays retired.
   const reconnect = () =>
     new ClientError("BAD_REQUEST", "Sign in again to refresh the models on your CLI account.");
-  const home = await ownerCliHome(root, provider, ownerId, profileId, false).catch(
-    (error: unknown) => {
-      if ((error as NodeJS.ErrnoException)?.code === "ENOENT" && existsSync(root))
-        throw reconnect();
-      throw error;
-    },
-  );
+  const home = await existingOwnerCliHome(root, provider, ownerId, profileId);
+  if (!home) throw reconnect();
   try {
     return await (deps.probe ?? probeAcpAgent)(descriptor.forOwnerHome(home), { signal });
   } catch (error) {
