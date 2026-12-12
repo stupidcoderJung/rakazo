@@ -79,11 +79,13 @@ export async function scheduleRoutineRetry(
     trigger: string;
     routineId: string | null;
     retryOfRunId: string | null;
+    teamStep?: object | null;
   },
   error: unknown,
 ): Promise<boolean> {
   if (
     run.trigger !== "routine" ||
+    run.teamStep ||
     !run.routineId ||
     run.retryOfRunId ||
     !(error instanceof TransientModelError)
@@ -91,8 +93,6 @@ export async function scheduleRoutineRetry(
     return false;
   }
   try {
-    if (await deps.prisma.botTeamStep.findUnique({ where: { id: run.id }, select: { id: true } }))
-      return false;
     const retryAt = Date.now() + ROUTINE_RETRY_DELAY_MS;
     const [routine, toolCalls, botMessages] = await Promise.all([
       deps.prisma.routine.findUnique({
@@ -470,9 +470,11 @@ export async function notifyRoutineRetryAttemptsExhausted(deps: ExecutorDeps, ru
 }
 
 export async function retryRoutineRun(deps: ExecutorDeps, runId: string) {
-  if (await deps.prisma.botTeamStep.findUnique({ where: { id: runId }, select: { id: true } }))
-    return;
-  const failed = await deps.prisma.run.findUnique({ where: { id: runId } });
+  const failed = await deps.prisma.run.findUnique({
+    where: { id: runId },
+    include: { teamStep: { select: { id: true } } },
+  });
+  if (failed?.teamStep) return;
   if (
     !failed?.routineId ||
     failed.trigger !== "routine" ||
