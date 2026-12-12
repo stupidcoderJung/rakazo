@@ -138,6 +138,7 @@ export function ModelSettingsOverlay({
     return modelConnectionNames(
       localizeModelEntry(group?.entries[0] ?? { provider: entry.provider }),
       entry,
+      credentials,
     ).connectionName;
   };
   const providerLabel = (id: string) =>

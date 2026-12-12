@@ -28,9 +28,9 @@ import {
   referencedSkillResources,
   skillFolder,
 } from "./plugin-skill-resources.js";
-import { parsePluginSource, safePath } from "./plugin-source.js";
+import { parsePluginSource, pluginSourceErrorMessage, safePath } from "./plugin-source.js";
 
-export { parsePluginSource };
+export { parsePluginSource, pluginSourceErrorMessage };
 
 export type PluginSourceRef = { gitUrl: string; ref?: string; subdir?: string };
 export type PluginRepoFile = { path: string; content: string; blobSha?: string };
@@ -979,7 +979,7 @@ export async function previewPluginInstall(options: {
 export function isTransientFetchError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   if (isAbortError(error) || isTimeoutError(error)) return true;
-  return /HTTP (408|429|5\d\d)|fetch failed|timed? ?out|aborted|ECONN|ENOTFOUND|EAI_AGAIN/i.test(
+  return /HTTP (403|408|429|5\d\d)|fetch failed|timed? ?out|aborted|ECONN|ENOTFOUND|EAI_AGAIN/i.test(
     error.message,
   );
 }
