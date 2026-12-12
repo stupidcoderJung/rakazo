@@ -15,7 +15,7 @@ function missing(): never {
 function content(row: Row) {
   return readJsonColumn(
     WikiContent,
-    row.content,
+    row.wikiContent,
     { table: "wiki_entries", column: "content", id: row.id },
     "reject",
   );
@@ -159,7 +159,7 @@ export async function writeWiki(tx: Db, actor: Writer, input: WikiWrite) {
       ...data,
       current: !comment,
       version: comment ? null : version,
-      content: body,
+      wikiContent: body,
       restoredFrom: input.action === "restore" ? input.from : null,
     },
     select: { id: true },

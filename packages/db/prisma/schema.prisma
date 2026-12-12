@@ -3533,7 +3533,7 @@ model WikiEntry {
   executionId   String?
   restoredFrom  Int?
   nonce         String
-  content       Json
+  wikiContent   Json @map("content")
   createdAt     DateTime @default(now())
   @@unique([spaceId,nonce])
   @@unique([spaceId,pageId,version])

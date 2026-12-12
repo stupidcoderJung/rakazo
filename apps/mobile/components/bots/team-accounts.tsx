@@ -122,12 +122,7 @@ function AccountForm({
   const busy = !connected || save.pending;
   return (
     <>
-      <SettingsGroup
-        label={
-          [account?.destination?.login, version ? `v${version}` : ""].filter(Boolean).join(" · ") ||
-          undefined
-        }
-      >
+      <SettingsGroup label={account?.destination?.login}>
         <MenuPicker
           label={t`Access`}
           value={access}
@@ -188,7 +183,7 @@ function AccountForm({
       </SettingsGroup>
       {version ? (
         <SettingsGroup>
-          <SettingsRow title={t`History`} onPress={() => show(!history)} />
+          <SettingsRow title={t`History`} detail={`v${version}`} onPress={() => show(!history)} />
           {history ? (
             <>
               {log.error ? <SettingsRow title={errorText(log.error, t`Try again.`)} /> : null}

@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import type { RepositoryConnection, RepositoryOperation } from "@rakazo/contracts";
-import { ClientError } from "@rakazo/core";
+import { ClientError, deadlineSignal } from "@rakazo/core";
+import { bestEffort } from "@rakazo/logging";
 import { z } from "zod";
 import { readBoundedText } from "../../integrations/connector-http.js";
 import type { BoundRepository, RepositoryAdapter } from "../../integrations/team-repository.js";
@@ -44,7 +45,7 @@ async function request<T>(
   work: (send: Send) => Promise<T>,
 ) {
   const fetch = createSafeRemoteFetch(remote.fetch, remote.resolveHostname, remote);
-  const timeout = AbortSignal.any([signal, AbortSignal.timeout(20000)]);
+  const timeout = deadlineSignal(20000, signal);
   try {
     const url = base(config);
     if ([url, config.owner, config.repository].some((item) => item.includes(config.token)))
@@ -72,7 +73,7 @@ async function request<T>(
   } catch {
     throw unavailable();
   } finally {
-    await fetch.close().catch(() => {});
+    await bestEffort("close repository transport", fetch.close());
   }
 }
 const pathFor = (c: RepositoryConnection) =>

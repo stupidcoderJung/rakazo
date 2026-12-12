@@ -79,7 +79,7 @@ export const ENCRYPTED_MODELS: Record<string, ModelSpec> = {
   },
   WikiEntry: {
     table: "wiki_entries",
-    fields: { content: { plainKeys: NO_PLAINTEXT_KEYS } },
+    fields: { wikiContent: { plainKeys: NO_PLAINTEXT_KEYS } },
     space: { column: "spaceId" },
     ownerRelation: "user",
   },

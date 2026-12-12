@@ -75,12 +75,12 @@ const TABLES: TableSpec[] = [
   {
     model: "WikiEntry",
     delegate: "wikiEntry",
-    columns: ["content"],
+    columns: ["wikiContent"],
     json: true,
     scan: (cursor, limit) =>
       Prisma.sql`SELECT id,jsonb_build_array(content) AS values,"spaceId","userId" AS owner FROM wiki_entries WHERE id>${cursor} AND content IS NOT NULL ORDER BY id LIMIT ${limit}`,
     writePlaintext: (id, row) =>
-      Prisma.sql`UPDATE wiki_entries SET content=${JSON.stringify(row.content)}::jsonb WHERE id=${id}`,
+      Prisma.sql`UPDATE wiki_entries SET content=${JSON.stringify(row.wikiContent)}::jsonb WHERE id=${id}`,
   },
   {
     model: "BotTeamExecution",

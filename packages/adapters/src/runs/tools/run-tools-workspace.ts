@@ -163,7 +163,10 @@ export async function repositoryPreview(ctx: RunContext, input: Record<string, u
   if (!op) return;
   const current = await ctx.deps.prisma
     .$transaction((tx) => repositoryAccess(tx, ctx, op))
-    .catch(() => null);
+    .catch((error: unknown) => {
+      if (error instanceof ClientError) return null;
+      throw error;
+    });
   if (!current) return;
   const { server, owner, repository, login } = current.binding;
   return {

@@ -148,6 +148,54 @@ describePostgres("content encryption (PostgreSQL)", () => {
     }
   });
 
+  it("seals team plans, workflow drafts, templates and wiki revisions through a rollback", () =>
+    runAsSystem("test fixture", async () => {
+      const plan = { tasks: [{ purpose: "ORCHID" }] };
+      const wikiContent = { title: "ORCHID", author: "Editor", text: "Draft" };
+      const team = await prisma.botTeam.create({
+        data: { spaceId, createdByUserId: userId, clientNonce: suffix, definition: {} },
+      });
+      const owner = { spaceId, userId };
+      const link = { ...owner, teamId: team.id, version: 1, plan };
+      const flow = await prisma.botTeamFlow.create({ data: { ...link, revision: 1 } });
+      const run = await prisma.botTeamExecution.create({ data: { ...link, definition: {} } });
+      const template = await prisma.botTeamTemplate.create({
+        data: { ...owner, clientNonce: suffix, plan },
+      });
+      const page = await prisma.wikiEntry.create({
+        data: { ...owner, pageId: suffix, version: 1, current: true, nonce: suffix, wikiContent },
+      });
+      const stored = async () =>
+        (
+          await raw.query<{ doc: unknown }>(
+            `
+        SELECT plan AS doc FROM bot_team_flows WHERE id=$1
+        UNION ALL SELECT plan FROM bot_team_executions WHERE id=$2
+        UNION ALL SELECT plan FROM bot_team_templates WHERE id=$3
+        UNION ALL SELECT content FROM wiki_entries WHERE id=$4
+      `,
+            [flow.id, run.id, template.id, page.id],
+          )
+        ).rows.map((row) => row.doc);
+      expect(JSON.stringify(await stored())).not.toContain("ORCHID");
+      await migrateContent(prisma, { mode: "decrypt" });
+      expect(await stored()).toEqual([plan, plan, plan, wikiContent]);
+      await migrateContent(prisma, { mode: "encrypt" });
+      const sealed = await stored();
+      expect(sealed).toHaveLength(4);
+      for (const doc of sealed) expect(doc).toHaveProperty("$sealed");
+      expect(JSON.stringify(sealed)).not.toContain("ORCHID");
+      expect(
+        (await prisma.wikiEntry.findUniqueOrThrow({ where: { id: page.id } })).wikiContent,
+      ).toEqual(wikiContent);
+      expect(
+        (await prisma.botTeamExecution.findUniqueOrThrow({ where: { id: run.id } })).plan,
+      ).toEqual(plan);
+      await prisma.botTeam.delete({ where: { id: team.id } });
+      await prisma.botTeamTemplate.delete({ where: { id: template.id } });
+      await prisma.wikiEntry.delete({ where: { id: page.id } });
+    }));
+
   it("round-trips message blocks and keeps structural filters working", () =>
     runAsSystem("test fixture", async () => {
       const blocks: MessageBlock[] = [

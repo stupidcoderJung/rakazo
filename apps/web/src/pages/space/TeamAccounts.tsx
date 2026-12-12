@@ -146,7 +146,7 @@ function AccountForm({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm font-medium">
           {account?.destination?.login ?? t`Access`}
-          {version ? ` · v${version}` : ""}
+          {version ? <span className="ms-2 text-muted-foreground">{`v${version}`}</span> : null}
         </span>
         <OptionSelect
           aria-label={t`Access`}

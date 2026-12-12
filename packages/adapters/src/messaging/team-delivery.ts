@@ -30,6 +30,26 @@ export function recipientScope(
   };
 }
 
+/** Do not put names or descriptions of unrelated bots in the team prompt. */
+export function visibleTeammates(
+  db: Prisma.TransactionClient,
+  run: { spaceId: string; botId: string; teamStep?: RunTeamStep },
+  limit: number,
+) {
+  return db.bot.findMany({
+    where: {
+      spaceId: run.spaceId,
+      archivedAt: null,
+      id: { not: run.botId },
+      ...recipientScope(run.teamStep?.execution, run.botId, "question"),
+      thread: { isNot: null },
+    },
+    select: { id: true, name: true, description: true },
+    orderBy: { createdAt: "asc" },
+    take: limit,
+  });
+}
+
 /** Recheck current availability and atomically charge the shared limit before delivering. */
 export async function claimTeamDelivery(
   tx: Prisma.TransactionClient,

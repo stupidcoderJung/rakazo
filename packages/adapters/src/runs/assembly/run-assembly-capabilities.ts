@@ -40,7 +40,7 @@ import { grantedPhones } from "../../devices/registry/paired-phones.js";
 import { PHONE_APP_USAGE_TOOL } from "../../devices/tools/phone-app-usage.tool-definition.js";
 import type { RunMediaSources } from "../../media/media-sources.js";
 import { teamChatRunCapabilities } from "../../messaging/team-chat/team-chat-tools.js";
-import { executionRoster, recipientScope } from "../../messaging/team-delivery.js";
+import { executionRoster, visibleTeammates } from "../../messaging/team-delivery.js";
 import { approvedModelCreditOffering } from "../../model-credits/offerings.js";
 import { resolveDeploymentModel } from "../../models/deployment-model.js";
 import {
@@ -799,18 +799,7 @@ export async function selectRunTools(
   const teammates =
     conversationThread.groupId || ownerComputerRoutine
       ? []
-      : await deps.prisma.bot.findMany({
-          where: {
-            spaceId: run.spaceId,
-            archivedAt: null,
-            id: { not: bot.id },
-            ...recipientScope(run.teamStep?.execution, bot.id, "question"),
-            thread: { isNot: null },
-          },
-          select: { id: true, name: true, description: true },
-          orderBy: { createdAt: "asc" },
-          take: BOT_DIRECTORY_LIMIT,
-        });
+      : await visibleTeammates(deps.prisma, run, BOT_DIRECTORY_LIMIT);
   // Another group the bot belongs to, which post_to_group can post into.
   const otherGroups = run.teamStep
     ? []

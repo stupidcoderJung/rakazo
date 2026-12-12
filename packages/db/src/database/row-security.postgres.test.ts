@@ -507,7 +507,7 @@ describePostgres("row-level security (PostgreSQL)", () => {
             userId: t.userId,
             nonce: "example",
             pageId: "page",
-            content: {},
+            wikiContent: {},
           },
         }),
       );
