@@ -84,6 +84,7 @@ import {
   useThreadVoiceCall,
 } from "../../lib/thread/thread-voice";
 import { liveEndRunError } from "../../lib/thread/thread-window";
+import { useTeamLeadMenu } from "../bots/team-lead-menu";
 import { RunErrorSheet } from "../cards/run-error-sheet";
 import { ThreadComposer } from "../composer/thread-composer";
 import { SelectTextSheet } from "../messages/select-text-sheet";
@@ -524,7 +525,9 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
     jump,
   });
 
+  const teamMenu = useTeamLeadMenu(groupId ? undefined : botId);
   const headerOptions = useThreadHeader({
+    teamMenu,
     botId,
     groupId,
     inGroup,

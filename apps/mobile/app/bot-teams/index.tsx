@@ -10,7 +10,7 @@ import {
   setTeammate,
   setTeamRole,
 } from "@rakazo/core";
-import { useIsFocused } from "expo-router";
+import { useIsFocused, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { Alert } from "react-native";
 import { TeamRequests } from "../../components/bots/team-requests";
@@ -44,7 +44,8 @@ function TeamList() {
   const teams = useScreenQuery(rpcQuery("botTeams/list"));
   const roster = useScreenQuery(rpcQuery("bots/list"));
   const [editing, setEditing] = useState<BotTeam | "new" | null>(null);
-  const [view, setView] = useState<string>();
+  const { teamId } = useLocalSearchParams<{ teamId?: string }>();
+  const [view, setView] = useState<string | undefined>(teamId);
   const viewed = teams.data?.find((team) => team.id === view);
   const [archived, setArchived] = useState(false);
   useSpaceChanges("botTeams", () => refreshRpcQueries("botTeams/list"), active);
@@ -152,11 +153,15 @@ function TeamSheet({
   const [nonce] = useState(newClientId);
   const [showPeers, setShowPeers] = useState(false);
   const save = useSave({
-    save: async (action: "archive" | "save", send) => {
+    save: async (action: "archive" | "save" | "keep" | "stop", send) => {
       if (!team) return send("botTeams/create", { definition: draft, clientNonce: nonce });
       const revision = { id: team.id, version: team.version };
-      return action === "archive"
-        ? send("botTeams/archive", { ...revision, archived: !team.archived })
+      return action !== "save"
+        ? send("botTeams/archive", {
+            ...revision,
+            archived: !team.archived,
+            stopMine: action === "archive" ? undefined : action === "stop",
+          })
         : send("botTeams/update", { ...revision, definition: draft });
     },
     stale: [rpcQuery("botTeams/list").queryKey],
@@ -272,7 +277,19 @@ function TeamSheet({
           <SettingsRow
             title={team.archived ? t`Restore` : t`Archive`}
             disabled={disabled || dirty}
-            onPress={() => save.run("archive")}
+            onPress={() =>
+              team.activity && !team.archived
+                ? Alert.alert(t`Archive and keep your requests running?`, undefined, [
+                    { text: t`Keep running`, onPress: () => save.run("keep") },
+                    {
+                      text: t`Archive and stop mine`,
+                      style: "destructive",
+                      onPress: () => save.run("stop"),
+                    },
+                    { text: t`Cancel`, style: "cancel" },
+                  ])
+                : save.run("archive")
+            }
           />
         </SettingsGroup>
       ) : null}

@@ -35,6 +35,17 @@ it.skipIf(!process.env.DATABASE_URL || process.env.VERIFY_DATABASE !== "1")(
         data: { id: organizationId, slug: organizationId, name: "Example", createdAt: new Date() },
       });
       await prisma.space.create({ data: { id: spaceId, organizationId, name: "News" } });
+      await prisma.member.create({
+        data: { id: randomUUID(), userId, organizationId, role: "owner", createdAt: new Date() },
+      });
+      const membership = {
+        id: randomUUID(),
+        ...common,
+        organizationId,
+        role: "owner",
+        createdAt: new Date(),
+      };
+      await prisma.spaceMember.create({ data: membership });
       const [lead, writer, artist, editor] = await Promise.all([
         createBot("Lead"),
         createBot("Writer"),
@@ -173,6 +184,39 @@ it.skipIf(!process.env.DATABASE_URL || process.env.VERIFY_DATABASE !== "1")(
         (await prisma.botTeamExecution.findUniqueOrThrow({ where: { id: execution.id } }))
           .deliveries,
       ).toBe(4);
+      // Two requests to the same bot may finish in the opposite order across workers.
+      await submit({ tasks: [item("opening", writer.id), item("closing", writer.id)] });
+      for (const key of ["closing", "opening"]) {
+        const id = await finish(key, key);
+        await finish(key, key);
+        const replies = await prisma.botTeamStep.findMany({
+          where: { executionId: execution.id, parentRunId: id },
+          select: { run: { select: { sourceMessage: true } } },
+        });
+        expect(replies).toHaveLength(1);
+        const reply = replies[0]!.run.sourceMessage!;
+        const original = await prisma.message.findUniqueOrThrow({
+          where: { id: reply.replyToMessageId! },
+        });
+        expect(storedMessageBlocks(original)).toEqual([
+          expect.objectContaining({
+            kind: "bot_message_sent",
+            text: expect.stringContaining(`Task ${key}:`),
+          }),
+        ]);
+      }
+      const prior = await read();
+      const extra = { tasks: [item("extra", writer.id)] };
+      await prisma.bot.update({ where: { id: writer.id }, data: { archivedAt: new Date() } });
+      await expect(submit(extra)).rejects.toMatchObject({ kind: "BAD_REQUEST" });
+      await prisma.bot.update({ where: { id: writer.id }, data: { archivedAt: null } });
+      await prisma.bot.update({ where: { id: lead.id }, data: { archivedAt: new Date() } });
+      await expect(submit(extra)).rejects.toMatchObject({ kind: "CONFLICT" });
+      await prisma.bot.update({ where: { id: lead.id }, data: { archivedAt: null } });
+      await prisma.spaceMember.delete({ where: { id: membership.id } });
+      await expect(submit(extra)).rejects.toMatchObject({ kind: "CONFLICT" });
+      expect(await read()).toEqual(prior);
+      await prisma.spaceMember.create({ data: membership });
       await prisma.botTeamExecution.update({
         where: { id: execution.id },
         data: { stoppedAt: new Date() },

@@ -54,7 +54,10 @@ const CreateBotTeamInput = z.object({
   definition: BotTeamDefinitionSchema,
 });
 export const UpdateBotTeamInput = revision.extend({ definition: BotTeamDefinitionSchema });
-export const ArchiveBotTeamInput = revision.extend({ archived: z.boolean() });
+export const ArchiveBotTeamInput = revision.extend({
+  archived: z.boolean(),
+  stopMine: z.boolean().optional(),
+});
 
 export type UpdateBotTeamInput = z.infer<typeof UpdateBotTeamInput>;
 export type ArchiveBotTeamInput = z.infer<typeof ArchiveBotTeamInput>;
@@ -87,10 +90,20 @@ const summary = z.object({
   goal: z.string(),
   status: z.enum(["working", "waiting", "review", "failed", "stopping", "cancelled", "completed"]),
 });
-const execution = summary.extend({ steps: z.array(teamStep), tasks: TeamPlanSchema.shape.tasks });
+const execution = summary.extend({
+  steps: z.array(teamStep),
+  tasks: TeamPlanSchema.shape.tasks,
+  leadUnavailable: z.boolean().optional(),
+});
 export type TeamExecution = z.infer<typeof execution>;
 export type TeamStep = z.infer<typeof teamStep>;
+const leadMenu = z.object({
+  teams: z.array(z.object({ id: Id, name: z.string() })),
+  requests: z.array(z.object({ id: Id, goal: z.string() })),
+});
+export type TeamLeadMenu = z.infer<typeof leadMenu>;
 export const botTeamsRpc = {
+  lead: oc.input(z.object({ botId: Id })).output(leadMenu),
   history: oc.input(z.object({ teamId: Id, before: Id.optional() })).output(z.array(summary)),
   execution: oc.input(z.object({ id: Id })).output(execution),
   stop: oc.input(z.object({ id: Id })).output(z.object({ stopped: z.boolean() })),

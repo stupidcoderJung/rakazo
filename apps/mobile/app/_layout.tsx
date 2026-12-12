@@ -713,6 +713,10 @@ function LayoutContent() {
                       />
                       <Stack.Screen name="board" options={glassHeaderOptions(t`Board`)} />
                       <Stack.Screen
+                        name="bot-teams/request"
+                        options={glassHeaderOptions(t`Team request`)}
+                      />
+                      <Stack.Screen
                         name="bot-teams/index"
                         options={glassHeaderOptions(t`Bot teams`)}
                       />

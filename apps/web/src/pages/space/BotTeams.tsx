@@ -37,7 +37,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, ArchiveRestore, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Notice } from "../../components/Notice";
 import { WindowChrome } from "../../components/WindowChrome";
 import { desktopBridge } from "../../lib/platform/desktop";
@@ -46,7 +46,7 @@ import { selectedSpaceId } from "../../lib/query/rpc";
 import { spaceChanged } from "../../lib/query/space-changes";
 import { errorText } from "../../lib/query/user-error";
 import { useAppRail } from "../shell/app-rail";
-import { TeamWorkspace } from "./TeamWorkspace";
+import { TeamExecutionView, TeamWorkspace } from "./TeamWorkspace";
 
 export function BotTeamsPage() {
   return <TeamList key={selectedSpaceId()} />;
@@ -57,7 +57,9 @@ function TeamList() {
   const rail = useAppRail();
   const queries = useSpaceQueries();
   const queryClient = useQueryClient();
-  const teams = useQuery(queries.botTeams.list.queryOptions());
+  const { requestId } = useParams();
+  const navigate = useNavigate();
+  const teams = useQuery(queries.botTeams.list.queryOptions({ enabled: !requestId }));
   const bots = useQuery(queries.bots.list.queryOptions());
   const [archived, setArchived] = useState(false);
   const [params, setParams] = useSearchParams();
@@ -83,6 +85,20 @@ function TeamList() {
     [queries, queryClient],
   );
   const activeBots = bots.data ?? [];
+  if (requestId)
+    return (
+      <div className="mx-auto h-full max-w-5xl overflow-y-auto p-4">
+        {desktopBridge() ? <WindowChrome /> : null}
+        {offline ? <Notice tone="warning">{t`Reconnecting…`}</Notice> : null}
+        <TeamExecutionView
+          key={requestId}
+          id={requestId}
+          offline={offline}
+          bots={activeBots}
+          select={() => navigate(-1)}
+        />
+      </div>
+    );
   const visible = teams.data?.filter((team) => team.archived === archived) ?? [];
   const hasArchive = teams.data?.some((team) => team.archived);
   const error = teams.error ?? bots.error;
@@ -227,19 +243,24 @@ function TeamEditor({
     () => team?.definition ?? newTeamDefinition(),
   );
   const [nonce] = useState(newClientId);
+  const [choosing, setChoosing] = useState(false);
   const save = useSave({
-    save: async (action: "save" | "archive", rpc) => {
+    save: async (action: "save" | "archive" | "keep" | "stop", rpc) => {
       if (!team) return rpc.botTeams.create({ definition: draft, clientNonce: nonce });
       const revision = { id: team.id, version: team.version };
-      return action === "archive"
-        ? rpc.botTeams.archive({ ...revision, archived: !team.archived })
+      return action !== "save"
+        ? rpc.botTeams.archive({
+            ...revision,
+            archived: !team.archived,
+            stopMine: action === "archive" ? undefined : action === "stop",
+          })
         : rpc.botTeams.update({ ...revision, definition: draft });
     },
     stale: [queries.botTeams.list.key()],
     failed: t`Could not save team`,
     onSaved: (_, action) => {
       onClose();
-      if (action === "archive") onArchive();
+      if (action !== "save") onArchive();
     },
     closesScreen: true,
   });
@@ -252,6 +273,34 @@ function TeamEditor({
   const valid = BotTeamDefinitionSchema.safeParse(draft).success && !missing.length;
   const dirty = !team || JSON.stringify(draft) !== JSON.stringify(team.definition);
   const [dragId, setDragId] = useState<string>();
+  if (choosing)
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open && !save.pending) setChoosing(false);
+        }}
+      >
+        <DialogContent size="md" className="gap-4 p-6">
+          <DialogHeader>
+            <DialogTitle>{t`Archive and keep your requests running?`}</DialogTitle>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="ghost"
+              disabled={save.pending}
+              onClick={() => setChoosing(false)}
+            >{t`Cancel`}</Button>
+            <Button
+              variant="destructive"
+              disabled={disabled}
+              onClick={() => save.run("stop")}
+            >{t`Archive and stop mine`}</Button>
+            <Button disabled={disabled} onClick={() => save.run("keep")}>{t`Keep running`}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    );
   return (
     <Dialog
       open
@@ -400,7 +449,9 @@ function TeamEditor({
                 className="me-auto"
                 variant="secondary"
                 disabled={disabled || dirty}
-                onClick={() => save.run("archive")}
+                onClick={() =>
+                  team.activity && !team.archived ? setChoosing(true) : save.run("archive")
+                }
               >
                 {team.archived ? (
                   <>

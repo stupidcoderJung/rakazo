@@ -732,10 +732,16 @@ export function createRouterContext(deps: RouterDeps) {
     return user?.labs;
   };
 
+  const canUseWorkspace = async (
+    feature: "board" | "bot_teams",
+    actor: Actor,
+    userLabs: string[] | undefined,
+  ) =>
+    deps.env?.deploymentLabs?.includes(feature) ||
+    hasLab(await readUserLabs(actor, userLabs), feature);
   const workspaceEnabled = (feature: "board" | "bot_teams") =>
     authed.use(async ({ context, next }) => {
-      if (deps.env?.deploymentLabs?.includes(feature)) return next();
-      if (!hasLab(await readUserLabs(context.actor, context.userLabs), feature))
+      if (!(await canUseWorkspace(feature, context.actor, context.userLabs)))
         throw new ORPCError("NOT_FOUND");
       return next();
     });
@@ -803,6 +809,7 @@ export function createRouterContext(deps: RouterDeps) {
     callsEnabled,
     boardEnabled: workspaceEnabled("board"),
     botTeamsEnabled: workspaceEnabled("bot_teams"),
+    canUseWorkspace,
     calendarEnabled,
     collectionsEnabled,
     mailEnabled,

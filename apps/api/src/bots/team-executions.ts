@@ -75,6 +75,30 @@ function summary(row: ExecutionFields, goal: string, statuses: string[]) {
   };
 }
 
+// A lead may change before an old request finishes. Use the original run to find that chat.
+export async function leadRequests(db: PrismaClient, actor: Actor, botId: string) {
+  const roots = await db.botTeamStep.findMany({
+    where: {
+      parentRunId: null,
+      run: { ...visible(actor), botId },
+      execution: {
+        ...owner(actor),
+        stoppedAt: null,
+        steps: { some: { run: { ...visible(actor), status: active } } },
+      },
+    },
+    select: {
+      executionId: true,
+      run: { select: { threadId: true, sourceMessage: { select: messageFields } } },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+  return roots.map(({ executionId, run }) => ({
+    id: executionId,
+    goal: incoming(run.sourceMessage, run.threadId).instruction.slice(0, 140),
+  }));
+}
+
 export async function teamActivity(db: PrismaClient, actor: Actor) {
   const steps = await db.botTeamStep.findMany({
     where: { execution: owner(actor), run: { ...visible(actor), status: active } },
@@ -160,6 +184,7 @@ export async function readTeamExecution(
               threadId: true,
               botId: true,
               error: true,
+              bot: { select: { archivedAt: true } },
               status: true,
               startedAt: true,
               completedAt: true,
@@ -237,40 +262,70 @@ export async function readTeamExecution(
     ),
     steps,
     tasks: readTeamPlan(row).tasks,
+    leadUnavailable: !!row.steps.find((step) => !step.parentRunId)?.run.bot.archivedAt,
   };
 }
 
+async function prepareStop(tx: Prisma.TransactionClient, actor: Actor, id: string) {
+  const where = { ...owner(actor), id };
+  // Fence new deliveries before collecting work. A concurrent send either commits first and
+  // is included here, or sees stoppedAt when it claims the next delivery.
+  const changed = await tx.botTeamExecution.updateMany({
+    where: { ...where, stoppedAt: null, steps: { some: { run: { status: active } } } },
+    data: { stoppedAt: new Date() },
+  });
+  if (!changed.count) {
+    const row = await tx.botTeamExecution.findFirst({ where, select: { stoppedAt: true } });
+    if (!row) throw missing();
+    return row.stoppedAt ? [] : null;
+  }
+  const runs = await tx.run.findMany({
+    where: { ...owner(actor), teamStep: { executionId: id }, status: active },
+    orderBy: { threadId: "asc" },
+    select: { id: true, threadId: true, botId: true },
+  });
+  const stops = [];
+  for (const run of runs) {
+    const target = { kind: "bot" as const, threadId: run.threadId, botId: run.botId };
+    const stop = await cancelThreadRuns(actor, target, undefined, {
+      executionId: id,
+      runId: run.id,
+    })(tx);
+    stops.push({ target, stop });
+  }
+  return stops;
+}
+export async function archiveTeamRequests(
+  tx: Prisma.TransactionClient,
+  deps: RouterDeps,
+  actor: Actor,
+  teamId: string,
+  stopMine?: boolean,
+) {
+  const rows = await tx.botTeamExecution.findMany({
+    where: {
+      ...owner(actor),
+      teamId,
+      stoppedAt: null,
+      steps: { some: { run: { status: active } } },
+    },
+    orderBy: { id: "asc" },
+    select: { id: true },
+  });
+  if (rows.length && stopMine === undefined)
+    throw new ClientError(
+      "CONFLICT",
+      "You have requests in progress. Reopen the team and choose whether to stop them.",
+    );
+  const stops: NonNullable<Awaited<ReturnType<typeof prepareStop>>> = [];
+  if (stopMine)
+    for (const row of rows) stops.push(...((await prepareStop(tx, actor, row.id)) ?? []));
+  return async () =>
+    Promise.all(stops.map(({ target, stop }) => finishThreadStop(deps, actor, target, stop)));
+}
 export async function stopTeamExecution(deps: RouterDeps, actor: Actor, id: string) {
   const changes = await withTransactionRetry(() =>
-    deps.prisma.$transaction(async (tx) => {
-      const where = { ...owner(actor), id };
-      // Fence new deliveries before collecting work. A concurrent send either commits first and
-      // is included here, or sees stoppedAt when it claims the next delivery.
-      const changed = await tx.botTeamExecution.updateMany({
-        where: { ...where, stoppedAt: null, steps: { some: { run: { status: active } } } },
-        data: { stoppedAt: new Date() },
-      });
-      if (!changed.count) {
-        const row = await tx.botTeamExecution.findFirst({ where, select: { stoppedAt: true } });
-        if (!row) throw missing();
-        return row.stoppedAt ? [] : null;
-      }
-      const runs = await tx.run.findMany({
-        where: { ...owner(actor), teamStep: { executionId: id }, status: active },
-        orderBy: { threadId: "asc" },
-        select: { id: true, threadId: true, botId: true },
-      });
-      const stops = [];
-      for (const run of runs) {
-        const target = { kind: "bot" as const, threadId: run.threadId, botId: run.botId };
-        const stop = await cancelThreadRuns(actor, target, undefined, {
-          executionId: id,
-          runId: run.id,
-        })(tx);
-        stops.push({ target, stop });
-      }
-      return stops;
-    }, THREAD_LOCK_TRANSACTION_OPTIONS),
+    deps.prisma.$transaction((tx) => prepareStop(tx, actor, id), THREAD_LOCK_TRANSACTION_OPTIONS),
   );
   if (!changes) return { stopped: false };
   await Promise.all(changes.map(({ target, stop }) => finishThreadStop(deps, actor, target, stop)));

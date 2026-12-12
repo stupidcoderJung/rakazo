@@ -1,8 +1,7 @@
 import type { BotMessageIntent } from "@rakazo/contracts";
 import { BotTeamDefinitionSchema, TEAM_ASSIGNMENT_LIMIT } from "@rakazo/contracts";
 import { teamRecipients } from "@rakazo/core";
-import type { Prisma } from "@rakazo/db";
-import { readJsonColumn } from "@rakazo/db";
+import { Prisma, readJsonColumn } from "@rakazo/db";
 
 type Execution = Prisma.BotTeamExecutionGetPayload<object>;
 export type RunTeamStep = { execution: Execution } | null;
@@ -41,10 +40,16 @@ export async function claimTeamDelivery(
   if (!teamRecipients(team, run.botId, intent).includes(target))
     return "This team does not allow that delivery.";
   const ids = [...new Set([run.botId, target, team.members[0]!.botId])];
-  const active = await tx.bot.count({
-    where: { spaceId: run.spaceId, id: { in: ids }, archivedAt: null },
-  });
-  if (active !== ids.length) return "A participant or team lead is no longer available.";
+  // Hold membership and bot availability through delivery, including replies from a worker
+  // finalizing a turn after a concurrent membership change.
+  const members = await tx.$queryRaw<
+    { id: string }[]
+  >`SELECT id FROM space_members WHERE "spaceId"=${run.spaceId} AND "userId"=${run.userId} FOR SHARE`;
+  if (!members.length) return "The requester no longer has access to this space.";
+  const active = await tx.$queryRaw<
+    { id: string }[]
+  >`SELECT id FROM bots WHERE "spaceId"=${run.spaceId} AND "archivedAt" IS NULL AND id IN (${Prisma.join(ids)}) ORDER BY id FOR SHARE`;
+  if (active.length !== ids.length) return "A participant or team lead is no longer available.";
   const charge = intent === "request";
   const claimed = await tx.botTeamExecution.updateMany({
     where: {

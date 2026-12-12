@@ -3,6 +3,7 @@ import type { Bot, Group, ThreadSnapshot } from "@rakazo/contracts";
 import { MEETING_CALENDAR_RETURN_PARAM } from "@rakazo/contracts";
 import { BotAvatar, Button, GroupAvatar } from "@rakazo/ui-web";
 import { Gift, Menu, Phone, Video } from "lucide-react";
+import type { ReactNode } from "react";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { useBilling } from "../../../components/billing/SubscriptionGate";
@@ -16,6 +17,7 @@ const MeetingsDialog = lazy(() => import("../meetings/meetings-dialog"));
 
 /** The floating header over the transcript: navigation, the chat's name, call and invite. */
 export function ChatHeader({
+  teamMenu,
   inGroup,
   active,
   activeGroup,
@@ -29,6 +31,7 @@ export function ChatHeader({
   onTogglePanel,
   onCall,
 }: {
+  teamMenu?: ReactNode;
   inGroup: boolean;
   active: Bot | undefined;
   activeGroup: Group | undefined;
@@ -65,6 +68,7 @@ export function ChatHeader({
           <Menu strokeWidth={1.75} className="size-4" />
         </Button>
         <MessagePinsMenu />
+        {teamMenu}
       </div>
       {/* With no bot or group the chip has nothing to open, so it is left out. */}
       {inGroup || active ? (

@@ -32,6 +32,7 @@ import { useTeaching } from "./shell/bots/use-teaching";
 import { ChatColumn } from "./shell/chat/chat-column";
 import { useChatMenu } from "./shell/chat/chat-context-menu";
 import { ChatHeader } from "./shell/chat/chat-header";
+import { LeadMenu } from "./shell/chat/lead-menu";
 import { Transcript } from "./shell/chat/transcript";
 import { useChatRead } from "./shell/chat/use-chat-read";
 import { useMessageActions } from "./shell/chat/use-message-actions";
@@ -747,6 +748,7 @@ function SpaceShell({ sidebarScrollRef }: { sidebarScrollRef: Ref<HTMLDivElement
         }}
         header={
           <ChatHeader
+            teamMenu={!inGroup && active ? <LeadMenu botId={active.id} /> : null}
             inGroup={inGroup}
             active={active}
             activeGroup={activeGroup}

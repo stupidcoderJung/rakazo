@@ -55,4 +55,14 @@ test("turns on bot teams independently and saves a lead and teammate", async ({
   await expect(page.getByRole("button", { name: "Graph", exact: true })).toBeVisible();
   await page.reload();
   await expect(flow.getByText("Review", { exact: true })).toBeVisible();
+  await flow
+    .getByRole("button", { name: /Chief.*Review/ })
+    .first()
+    .click();
+  await page.getByRole("link", { name: "Open chat" }).click();
+  await page.getByRole("button", { name: "Team requests", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "Ask Editorial" })).toBeVisible();
+  await captureScreenshot(page, testInfo, "bot-team-lead");
+  await page.getByRole("menuitem", { name: "Ask Editorial" }).click();
+  await expect(page.getByLabel("Team request")).toBeVisible();
 });

@@ -117,7 +117,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
               onPress={() => void current.refetch()}
             />
           ) : current.data?.teamId === team.id ? (
-            <Execution
+            <TeamExecutionView
               key={id}
               run={current.data}
               bots={bots}
@@ -203,7 +203,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
   );
 }
 
-function Execution({
+export function TeamExecutionView({
   run,
   bots,
   onClose,
@@ -228,6 +228,9 @@ function Execution({
   const name = (step: TeamStep) => bots.find((b) => b.id === step.botId)?.name ?? t`Unavailable`;
   return (
     <>
+      {run.leadUnavailable && run.status !== "completed" && run.status !== "cancelled" ? (
+        <SettingsRow title={t`Lead unavailable. New assignments are blocked.`} />
+      ) : null}
       {graph.map((node) => {
         const { step } = node;
         const active = currentTeamStep(node);

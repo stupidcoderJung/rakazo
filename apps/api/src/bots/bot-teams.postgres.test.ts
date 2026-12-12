@@ -101,12 +101,22 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
       const selection = { id: execution.id };
       await runAsTenant(actor, async () => {
         expect(await api.list()).toMatchObject([{ id, activity: "working" }]);
+        const menu = await api.lead({ botId: lead.id });
+        expect(menu).toMatchObject({ teams: [{ id }], requests: [selection] });
+        expect(await api.lead({ botId: writer.id })).toEqual({ teams: [], requests: [] });
+        await db.user.update({ where: { id: actor.userId }, data: { labs: [] } });
+        expect(await api.lead({ botId: lead.id })).toMatchObject({
+          teams: [],
+          requests: [selection],
+        });
+        await db.user.update({ where: { id: actor.userId }, data: { labs: ["bot_teams"] } });
         expect(await api.history({ teamId: id })).toMatchObject([
           { ...selection, status: "working" },
         ]);
       });
       await runAsTenant(other, async () => {
         expect(await client(other).history({ teamId: id })).toEqual([]);
+        expect((await client(other).lead({ botId: lead.id })).requests).toEqual([]);
         await expect(client(other).execution(selection)).rejects.toMatchObject({
           code: "NOT_FOUND",
         });
@@ -122,6 +132,7 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
         });
         await expect(client(outside).stop(selection)).rejects.toMatchObject({ code: "NOT_FOUND" });
         expect(await client(outside).list()).toEqual([]);
+        expect(await client(outside).lead({ botId: lead.id })).toEqual({ requests: [], teams: [] });
         await expect(
           client(outside).update({ id, version, definition: team }),
         ).rejects.toMatchObject({ code: "NOT_FOUND" });
@@ -136,7 +147,11 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
         expect(changes.find((change) => change.status === "rejected")?.reason).toMatchObject({
           code: "CONFLICT",
         });
-        const archived = await api.archive({ id, version: 2, archived: true });
+        await expect(api.archive({ id, version: 2, archived: true })).rejects.toMatchObject({
+          code: "CONFLICT",
+        });
+        const archived = await api.archive({ id, version: 2, archived: true, stopMine: false });
+        expect(await api.execution(selection)).toMatchObject({ status: "working" });
         expect(archived.archived).toBe(true);
         await db.bot.update({ where: { id: writer.id }, data: { archivedAt: new Date() } });
         await expect(api.archive({ id, version: 3, archived: false })).rejects.toMatchObject({
@@ -147,6 +162,8 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
           version: 4,
           archived: false,
         });
+        await api.archive({ id, version: 4, archived: true, stopMine: true });
+        expect(await api.execution(selection)).toMatchObject({ status: "cancelled" });
         await db.user.update({ where: { id: actor.userId }, data: { labs: [] } });
         await expect(api.list()).rejects.toMatchObject({ code: "NOT_FOUND" });
         expect(await api.stop(selection)).toEqual({ stopped: true });

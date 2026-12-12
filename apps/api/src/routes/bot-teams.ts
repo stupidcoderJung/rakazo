@@ -8,8 +8,15 @@ import type {
 import { BotTeamDefinitionSchema } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
-import { isSpaceOwner, readJsonColumn } from "@rakazo/db";
 import {
+  isSpaceOwner,
+  readJsonColumn,
+  THREAD_LOCK_TRANSACTION_OPTIONS,
+  withTransactionRetry,
+} from "@rakazo/db";
+import {
+  archiveTeamRequests,
+  leadRequests,
   readTeamExecution,
   stopTeamExecution,
   teamActivity,
@@ -47,46 +54,75 @@ async function checkRoster(
     throw new ClientError("BAD_REQUEST", "Choose active bots from this space.");
 }
 
-export function botTeamsRoutes({ deps, botTeamsEnabled, authed }: RouterContext) {
+export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace }: RouterContext) {
   const api = botTeamsEnabled.botTeams;
   const db = deps.prisma;
-  function edit(actor: Actor, input: UpdateBotTeamInput | ArchiveBotTeamInput) {
-    return db.$transaction(async (tx) => {
-      const where = { id: input.id, spaceId: actor.spaceId };
-      const row = await tx.botTeam.findFirst({ where });
-      if (!row) throw new ClientError("NOT_FOUND", "Team not found.");
-      const current = teamDto(row, actor, await isSpaceOwner(tx, actor));
-      if (!current.canEdit)
-        throw new ClientError(
-          "FORBIDDEN",
-          "Only the team creator or a space owner can change this team.",
-        );
-      if ("definition" in input || !input.archived) {
-        await checkRoster(
-          tx,
-          actor.spaceId,
-          "definition" in input ? input.definition : current.definition,
-        );
-      }
-      const [saved] = await tx.botTeam.updateManyAndReturn({
-        where: { ...where, version: input.version },
-        data: {
-          version: { increment: 1 },
-          ...("definition" in input
-            ? { definition: input.definition }
-            : { archivedAt: input.archived ? new Date() : null }),
-        },
-      });
-      if (!saved)
-        throw new ClientError(
-          "CONFLICT",
-          "This team changed. Reopen it to see the latest version.",
-        );
-      return teamDto(saved, actor, true);
-    });
+  async function edit(actor: Actor, input: UpdateBotTeamInput | ArchiveBotTeamInput) {
+    const { savedTeam, finish } = await withTransactionRetry(() =>
+      db.$transaction(async (tx) => {
+        const where = { id: input.id, spaceId: actor.spaceId };
+        const row = await tx.botTeam.findFirst({ where });
+        if (!row) throw new ClientError("NOT_FOUND", "Team not found.");
+        const current = teamDto(row, actor, await isSpaceOwner(tx, actor));
+        if (!current.canEdit)
+          throw new ClientError(
+            "FORBIDDEN",
+            "Only the team creator or a space owner can change this team.",
+          );
+        if ("definition" in input || !input.archived) {
+          await checkRoster(
+            tx,
+            actor.spaceId,
+            "definition" in input ? input.definition : current.definition,
+          );
+        }
+        const [saved] = await tx.botTeam.updateManyAndReturn({
+          where: { ...where, version: input.version },
+          data: {
+            version: { increment: 1 },
+            ...("definition" in input
+              ? { definition: input.definition }
+              : { archivedAt: input.archived ? new Date() : null }),
+          },
+        });
+        if (!saved)
+          throw new ClientError(
+            "CONFLICT",
+            "This team changed. Reopen it to see the latest version.",
+          );
+        const finish =
+          "archived" in input && input.archived
+            ? await archiveTeamRequests(tx, deps, actor, saved.id, input.stopMine)
+            : undefined;
+        return { savedTeam: teamDto(saved, actor, true), finish };
+      }, THREAD_LOCK_TRANSACTION_OPTIONS),
+    );
+    await finish?.();
+    return savedTeam;
   }
   return {
     botTeams: {
+      lead: authed.botTeams.lead.handler(async ({ context, input }) => {
+        const { actor } = context;
+        const enabled = await canUseWorkspace("bot_teams", actor, context.userLabs);
+        const requests = await leadRequests(db, actor, input.botId);
+        if (!enabled) return { teams: [], requests };
+        const rows = await db.botTeam.findMany({
+          where: {
+            spaceId: actor.spaceId,
+            archivedAt: null,
+            definition: { path: ["members", "0", "botId"], equals: input.botId },
+          },
+          orderBy: { updatedAt: "desc" },
+        });
+        return {
+          requests,
+          teams: rows.map((row) => ({
+            id: row.id,
+            name: teamDto(row, actor, false).definition.name,
+          })),
+        };
+      }),
       history: api.history.handler(({ context, input }) => teamHistory(db, context.actor, input)),
       execution: authed.botTeams.execution.handler(({ context, input }) =>
         readTeamExecution(db, context.actor, input.id),

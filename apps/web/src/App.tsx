@@ -574,6 +574,9 @@ function SessionApp() {
                       <Route path="/app/board" element={<BoardPage />} />
                     </Route>
                   ) : null}
+                  <Route element={<CallLayout />}>
+                    <Route path="/app/bot-teams/request/:requestId" element={<BotTeamsPage />} />
+                  </Route>
                   {teamsEnabled ? (
                     <Route element={<CallLayout />}>
                       <Route path="/app/bot-teams" element={<BotTeamsPage />} />

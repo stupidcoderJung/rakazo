@@ -1,4 +1,5 @@
 import { useLingui } from "@lingui/react/macro";
+import type { TeamLeadMenu } from "@rakazo/contracts";
 import { useRoute, useRouter } from "expo-router";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert } from "react-native";
@@ -12,6 +13,7 @@ import { chatTitleRoute } from "../../lib/navigation/chat-settings-route";
 import { useScreenHeader } from "../../lib/navigation/screen-header";
 import { onConversationCleared } from "../../lib/thread/conversation-cleared";
 import { threadEdgeOptions } from "../../lib/thread/scroll/thread-edges";
+import type { BotProfileAction } from "../bots/bot-actions-menu";
 import { useBotProfileActions } from "../bots/bot-profile-menu";
 import type { ChatTitle } from "./header/chat-header-title";
 import { publishChatTitle } from "./header/chat-header-title";
@@ -23,6 +25,7 @@ import { chatMenuLead, openInvite, threadHeaderRight } from "./header/thread-hea
  * bot.
  */
 export function useThreadHeader({
+  teamMenu,
   botId,
   groupId,
   inGroup,
@@ -36,6 +39,7 @@ export function useThreadHeader({
   onCleared,
   onShowPins,
 }: {
+  teamMenu?: TeamLeadMenu;
   botId?: string;
   groupId?: string;
   inGroup: boolean;
@@ -156,6 +160,24 @@ export function useThreadHeader({
                   name: titleName ?? "",
                   onShowPins: hasPins ? () => showPins.current?.() : undefined,
                 }),
+                ...(teamMenu?.requests ?? []).map(
+                  (request): BotProfileAction => ({
+                    id: `request-${request.id}`,
+                    text: request.goal || t`Team request`,
+                    icon: "waveform.path.ecg",
+                    onPress: () =>
+                      router.push({ pathname: "/bot-teams/request", params: { id: request.id } }),
+                  }),
+                ),
+                ...(teamMenu?.teams ?? []).map(
+                  (team): BotProfileAction => ({
+                    id: `team-${team.id}`,
+                    text: t`Ask ${team.name}`,
+                    icon: "person.3",
+                    onPress: () =>
+                      router.push({ pathname: "/bot-teams", params: { teamId: team.id } }),
+                  }),
+                ),
                 ...profileActions,
               ]
             : undefined,
@@ -177,6 +199,8 @@ export function useThreadHeader({
       restoring,
       titleName,
       profileActions,
+      teamMenu,
+      t,
     ],
   );
 }

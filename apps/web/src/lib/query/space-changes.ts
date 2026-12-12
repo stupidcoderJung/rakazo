@@ -13,7 +13,10 @@ type Procedure = {
 
 const READS: Record<ReadChangeKind, readonly Procedure[]> = {
   browserRouting: [["bots", "browserEgress"]],
-  botTeams: [["botTeams", "list"]],
+  botTeams: [
+    ["botTeams", "list"],
+    ["botTeams", "lead"],
+  ],
   deploymentModel: [],
   botTemplates: [
     ["bots", "templates"],
@@ -33,6 +36,7 @@ const READS: Record<ReadChangeKind, readonly Procedure[]> = {
     ["memory", "suggestions"],
   ],
   preferences: [
+    ["botTeams", "lead"],
     ["apiKeys", "list"],
     ["mcpClients", "list"],
     ["approvalRules", "list"],
@@ -49,6 +53,7 @@ const READS: Record<ReadChangeKind, readonly Procedure[]> = {
     ["voice", "models"],
   ],
   runs: [
+    ["botTeams", "lead"],
     ["botTeams", "list"],
     ["botTeams", "history"],
     ["botTeams", "execution"],

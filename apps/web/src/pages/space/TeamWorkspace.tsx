@@ -63,7 +63,7 @@ function statusLabel(status: TeamExecution["status"], t: ReturnType<typeof useLi
 
 export function TeamWorkspace(props: Props) {
   return props.executionId ? (
-    <Execution key={props.executionId} {...props} id={props.executionId} />
+    <TeamExecutionView key={props.executionId} {...props} id={props.executionId} />
   ) : (
     <Requests {...props} />
   );
@@ -268,7 +268,13 @@ function Requests({ team, bots, offline, select }: Props) {
   );
 }
 
-function Execution({ id, team, select, bots, offline }: Props & { id: string }) {
+export function TeamExecutionView({
+  id,
+  team,
+  select,
+  bots,
+  offline,
+}: Pick<Props, "select" | "bots" | "offline"> & { id: string; team?: BotTeam }) {
   const { t } = useLingui();
   const queries = useSpaceQueries();
   const query = useQuery(queries.botTeams.execution.queryOptions({ input: { id } }));
@@ -283,16 +289,16 @@ function Execution({ id, team, select, bots, offline }: Props & { id: string }) 
       queries.botTeams.list.key(),
     ],
   });
-  const run = query.data;
+  const run = !team || query.data?.teamId === team.id ? query.data : undefined;
   const disconnected = offline || !!query.error || query.fetchStatus === "paused";
   return (
     <div className="flex flex-col gap-4">
       <div className="flex items-center gap-2">
         <Button variant="ghost" onClick={() => select(null)}>
           <ArrowLeft />
-          <Trans>Requests</Trans>
+          {team ? t`Requests` : t`Back`}
         </Button>
-        {run && run.teamId === team.id ? (
+        {run ? (
           <>
             <span aria-live="polite" className="ms-auto text-body-sm text-muted-foreground">
               {statusLabel(stop.pending ? "stopping" : run.status, t)}
@@ -311,11 +317,10 @@ function Execution({ id, team, select, bots, offline }: Props & { id: string }) 
         ) : null}
       </div>
       {query.error ? <Notice tone="error">{errorText(query.error)}</Notice> : null}
-      {query.isPending ? (
-        <Spinner />
-      ) : run?.teamId === team.id ? (
-        <TeamFlow run={run} bots={bots} />
+      {run?.leadUnavailable && run.status !== "completed" && run.status !== "cancelled" ? (
+        <Notice tone="warning">{t`Lead unavailable. New assignments are blocked.`}</Notice>
       ) : null}
+      {query.isPending ? <Spinner /> : run ? <TeamFlow run={run} bots={bots} /> : null}
       {confirm ? (
         <ConfirmDialog
           title={t`Stop this request?`}
