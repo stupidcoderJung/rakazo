@@ -331,8 +331,8 @@ async function writeModelCredential(
     )
       throw new ORPCError("CONFLICT", { message: "Model credentials changed; retry." });
   }
-  if (existing && input.claimCliProfileId && !input.retireCliProfileId)
-    await assertInboundCliReplacement(tx, actor.userId, existing.id, input.provider);
+  if (input.claimCliProfileId && !input.retireCliProfileId)
+    await assertInboundCliReplacement(tx, actor.userId, existing?.id, input.provider);
   throwIfAborted(input.signal);
   const secret =
     "reuse" in stored
