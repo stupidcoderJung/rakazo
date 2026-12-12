@@ -6,6 +6,7 @@ import type {
 } from "@rakazo/contracts";
 import { isBuiltinToolName, TeamPlanChangeSchema } from "@rakazo/contracts";
 import { changeTeamPlan } from "./team-plan.js";
+import { directReports } from "./team-roster.js";
 import { flowRoutingProblem } from "./team-routing.js";
 
 /** Import topology only. Instructions, results, approvals, private files and account data stay behind. */
@@ -14,7 +15,7 @@ export function flowStructure(tasks: TeamPlanTask[], team: BotTeamDefinition): T
     tasks: tasks.map(({ key, dependsOn, botId, requiredTools }) => ({
       key,
       dependsOn: [...dependsOn],
-      botId: team.members.slice(1).some((m) => m.botId === botId) ? botId : "",
+      botId: directReports(team).some((m) => m.botId === botId) ? botId : "",
       purpose: "",
       deliverable: "",
       requiredTools: [...requiredTools],
@@ -69,7 +70,7 @@ export function flowDependencies(task: TeamFlowTask, key: string) {
 export function checkTeamFlow(draft: TeamFlowDraft, team: BotTeamDefinition) {
   if (!draft.tasks.length) return { error: "Add a task.", key: "" } as const;
   for (const item of draft.tasks) {
-    if (!team.members.slice(1).some((m) => m.botId === item.botId))
+    if (!directReports(team).some((m) => m.botId === item.botId))
       return { key: item.key, error: "Choose a teammate." } as const;
     if (!item.purpose.trim() || !item.deliverable.trim())
       return { key: item.key, error: "Enter instructions and a deliverable." } as const;

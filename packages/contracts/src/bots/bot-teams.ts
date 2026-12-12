@@ -19,6 +19,7 @@ import {
 export const TEAM_NAME_LIMIT = 100;
 export const TEAM_ROLE_LIMIT = 300;
 const member = z.object({
+  managerId: Id.optional(),
   botId: Id,
   role: z.string().trim().max(TEAM_ROLE_LIMIT).refine(hasNoNulByte, NO_NUL_MESSAGE),
 });
@@ -34,6 +35,24 @@ export const BotTeamDefinitionSchema = z
     const ids = new Set(members.map((m) => m.botId));
     if (ids.size !== members.length)
       ctx.addIssue({ code: "custom", path: ["members"], message: "Choose each bot only once." });
+    for (const [i, member] of members.entries()) {
+      if (!member.managerId) continue;
+      const seen = new Set([member.botId]);
+      let parent: string | undefined = member.managerId;
+      while (parent) {
+        const manager = members.find((m) => m.botId === parent);
+        if (!i || !manager || seen.has(parent) || manager === members[0] || !manager.role) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["members", i, "managerId"],
+            message: "Choose a sublead with a role outside this chain.",
+          });
+          return;
+        }
+        seen.add(parent);
+        parent = manager.managerId;
+      }
+    }
     ids.delete(members[0]?.botId ?? "");
     const seen = new Set<string>();
     for (const [a, b] of peerLinks) {

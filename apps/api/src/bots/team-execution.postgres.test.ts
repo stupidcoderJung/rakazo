@@ -164,12 +164,44 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       const allowed: string[] = [];
       let waitOnCover = false;
       let unavailableTool = false;
+      let reporting = false;
       const unexpectedCalls: string[] = [];
       runtime.run = async function* (input, context) {
         if (unavailableTool && input.botId !== lead!.botId) unexpectedCalls.push(input.runId);
         const tool = input.tools.find((t) => t.name === "message_bot");
         if (Object.hasOwn(tool?.inputSchema.properties ?? {}, "team_plan"))
           allowed.push(input.botId);
+        if (reporting && input.botId === writer!.botId) {
+          const step = await db.botTeamStep.findUniqueOrThrow({
+            where: { id: input.runId },
+            include: { execution: true },
+          });
+          const assigned = readTeamPlan(step.execution).tasks.some(
+            (t) => t.attempts[0]?.runId === input.runId,
+          );
+          const toolCalls = assigned
+            ? [
+                {
+                  name: "message_bot",
+                  args: { intent: "request", bot_id: designer!.botId, message: "Draw the cover" },
+                },
+              ]
+            : [];
+          yield* scripted(
+            {
+              ...input,
+              script: [
+                {
+                  assistant: assigned ? "Waiting for the cover" : "Collected the artwork",
+                  toolCalls,
+                  complete: true,
+                },
+              ],
+            },
+            context,
+          );
+          return;
+        }
         if (waitOnCover && input.botId === designer!.botId) {
           yield* scripted(
             { ...input, script: [{ ask: { text: "Which photo should I use?" } }] },
@@ -200,7 +232,13 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         }
         const team_plan = item
           ? { reviews: [{ key: item.key, attempt: item.attempts.length, decision: "accept" }] }
-          : { tasks: unavailableTool ? [{ ...tasks[0], requiredTools: ["ticket_get"] }] : tasks };
+          : {
+              tasks: reporting
+                ? [tasks[0]]
+                : unavailableTool
+                  ? [{ ...tasks[0], requiredTools: ["ticket_get"] }]
+                  : tasks,
+            };
         yield* scripted(
           {
             ...input,
@@ -582,6 +620,36 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       );
       await decide(view, { action: "accept", key: "article" });
       expect((await inspect(view.id)).status).toBe("completed");
+      reporting = true;
+      const hierarchy = await call("botTeams/create", {
+        clientNonce: randomUUID(),
+        definition: {
+          ...definition,
+          members: [lead, writer, { ...designer, managerId: writer!.botId }],
+        },
+      });
+      const delegated = await call("botTeams/start", {
+        id: hierarchy.id,
+        version: 1,
+        text: "Design an issue",
+        clientNonce: randomUUID(),
+      });
+      const grouped = await inspect(delegated.executionId);
+      expect(grouped.steps.map((s: { botId: string }) => s.botId)).toEqual([
+        lead!.botId,
+        writer!.botId,
+        designer!.botId,
+        writer!.botId,
+        lead!.botId,
+      ]);
+      expect(grouped.deliveries).toBe(2);
+      const levels = teamGraph(grouped.steps, grouped.tasks);
+      expect(levels.map((n) => n.level)).toEqual([0, 1, 2, 3, 4]);
+      expect(teamTransfers(levels[3]!, levels[4]!)[0]?.text).toContain("Collected the artwork");
+      expect(grouped.steps.at(-1).instruction).toContain("Collected the artwork");
+      expect(grouped.tasks[0].acceptedRunId).toBe(grouped.steps[1].id);
+      expect(grouped.status).toBe("completed");
+      reporting = false;
       unavailableTool = true;
       const missing = await call("botTeams/start", {
         id,

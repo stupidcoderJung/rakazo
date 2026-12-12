@@ -2,6 +2,7 @@ import { Trans, useLingui } from "@lingui/react/macro";
 import type { BotTeam, BotTeamDefinition, ListedBot } from "@rakazo/contracts";
 import { BotTeamDefinitionSchema, TEAM_NAME_LIMIT, TEAM_ROLE_LIMIT } from "@rakazo/contracts";
 import {
+  changeTeamManager,
   followStream,
   hasPeerLink,
   newClientId,
@@ -10,6 +11,7 @@ import {
   setTeamLead,
   setTeammate,
   setTeamRole,
+  teamManagers,
 } from "@rakazo/core";
 import {
   Button,
@@ -428,7 +430,11 @@ function TeamEditor({
                       <Input
                         className="w-1/2"
                         aria-label={t`Role for ${bot.name}`}
-                        placeholder={t`Role (optional)`}
+                        placeholder={
+                          peers.some((m) => m.managerId === bot.id)
+                            ? t`Sublead role`
+                            : t`Role (optional)`
+                        }
                         disabled={disabled}
                         value={member.role}
                         maxLength={TEAM_ROLE_LIMIT}
@@ -439,6 +445,38 @@ function TeamEditor({
                 );
               })}
           </fieldset>
+          {peers.length >= 2 && !missing.length ? (
+            <Disclosure summary={t`Reporting lines`} summaryClassName="text-body-sm font-medium">
+              {peers.map((m) => {
+                const name = byId.get(m.botId)!.name;
+                const choices = teamManagers(draft, m.botId).map((p) => ({
+                  value: p.botId,
+                  label: byId.get(p.botId)!.name,
+                }));
+                return (
+                  <div key={m.botId} className="flex min-w-0 items-center gap-2 pt-2">
+                    <span className="min-w-0 flex-1 truncate text-body-sm">{name}</span>
+                    <span aria-hidden className="text-muted-foreground">
+                      →
+                    </span>
+                    <OptionSelect
+                      className="w-1/2"
+                      aria-label={t`Manager for ${name}`}
+                      disabled={disabled}
+                      value={m.managerId ?? leadId ?? null}
+                      options={choices}
+                      onValueChange={(id) => setDraft(changeTeamManager(draft, m.botId, id))}
+                    />
+                  </div>
+                );
+              })}
+              {peers.some(
+                (p) => p.managerId && !peers.find((m) => m.botId === p.managerId)?.role.trim(),
+              ) ? (
+                <Notice tone="error">{t`Enter a role for each sublead.`}</Notice>
+              ) : null}
+            </Disclosure>
+          ) : null}
           {peers.length >= 2 && !missing.length ? (
             <Disclosure
               summary={t`Direct questions between teammates`}

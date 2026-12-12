@@ -16,6 +16,7 @@ import {
   resolveBotAddress,
   retry,
   sanitizeMessagingLabel,
+  teamManager,
 } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import {
@@ -37,7 +38,8 @@ import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
 import { wakeRun } from "../runs/wakeups/wake-run.js";
 import { findOpenRequestTo, requestBehindInitialFyi } from "./peer-request-history.js";
 import type { RunTeamStep } from "./team-delivery.js";
-import { claimTeamDelivery, recipientScope } from "./team-delivery.js";
+import { claimTeamDelivery, executionRoster, recipientScope } from "./team-delivery.js";
+import { subleadReport } from "./team-report.js";
 
 /**
  * The hop the current run sits at, read back from the message that woke this
@@ -360,14 +362,25 @@ export async function messageBot(
 
       const execution = senderStillRunning.teamStep?.execution;
       if (execution) {
-        if (intent === "request" && execution.plan && !batch)
+        const manager = teamManager(executionRoster(execution), run.botId);
+        if (
+          intent === "request" &&
+          manager &&
+          (sourceContext?.intent !== "request" || sourceContext.fromBotId !== manager)
+        )
+          return {
+            ok: false as const,
+            error: "Only an assignment from your manager can be delegated.",
+          };
+        if (intent === "request" && execution.plan && !batch && !manager)
           return { ok: false as const, error: "Add tasks to the current plan." };
         if (
           intent === "result" &&
-          execution.plan &&
           !returnFrom &&
-          sourceContext?.intent === "request" &&
-          sourceContext.fromBotId === target.id
+          (target.id === manager ||
+            (execution.plan &&
+              sourceContext?.intent === "request" &&
+              sourceContext.fromBotId === target.id))
         )
           return {
             ok: false as const,
@@ -602,6 +615,7 @@ export async function messageBot(
 }
 
 type DelegatedRun = {
+  teamStep?: RunTeamStep;
   id: string;
   spaceId: string;
   threadId: string;
@@ -762,6 +776,31 @@ export async function returnBotMessageOutcome(
     failed?: boolean;
   },
 ) {
+  if (run.teamStep && !options?.failed) {
+    const report = await subleadReport(deps.prisma, run);
+    if (report) {
+      if (report !== "wait") {
+        const manager = await requesterBotId(deps.prisma, report.run);
+        if (manager) {
+          const delivered = await messageBot(
+            deps,
+            report.run,
+            sender,
+            {
+              bot_id: manager,
+              message: clampBotMessage(report.text),
+              intent: "result",
+              deliveryKey: `auto-outcome:${report.run.id}`,
+            },
+            { returnFrom: "ended" },
+          );
+          if (!delivered.ok) return false;
+        }
+      }
+      await markBotOutcomeReturned(deps.prisma, run.id);
+      return true;
+    }
+  }
   const requesterId = await requesterBotId(deps.prisma, run);
   if (!requesterId) {
     await markBotOutcomeReturned(deps.prisma, run.id);

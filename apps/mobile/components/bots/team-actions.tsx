@@ -1,6 +1,6 @@
 import { useLingui } from "@lingui/react/macro";
 import type { ListedBot, TeamExecution, TeamOperation, TeamPlanTask } from "@rakazo/contracts";
-import { dependentTasks, newClientId, taskOptions } from "@rakazo/core";
+import { dependentTasks, directReports, newClientId, taskOptions } from "@rakazo/core";
 import { teamActionLabel } from "@rakazo/i18n/activity";
 import { useState } from "react";
 import { Alert } from "react-native";
@@ -97,7 +97,7 @@ export function TeamActions({
   const actions = taskOptions(run, task);
   const past = task.attempts.slice(0, task.replacementPending ? undefined : -1);
   const choices = bots
-    .filter((b) => run.roster.members.slice(1).some((m) => m.botId === b.id))
+    .filter((b) => directReports(run.roster).some((m) => m.botId === b.id))
     .map((b) => ({ key: b.id, label: b.name }));
   return (
     <>

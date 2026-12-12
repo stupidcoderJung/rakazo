@@ -4,6 +4,7 @@ import { truncatePlainText } from "../messages/markdown-plain.js";
 import { escapePromptData } from "../primitives/prompt-data.js";
 import type { BotAddress } from "./bot-messages.js";
 import { BOT_DIRECTORY_DESCRIPTIONS_MAX_LENGTH, isQuietPeerUpdate } from "./bot-messages.js";
+import { directReports, teamManager } from "./team-roster.js";
 
 export function teamRolePrompt(
   team: BotTeamDefinition,
@@ -11,6 +12,8 @@ export function teamRolePrompt(
   available: readonly { id: string }[],
 ) {
   const lead = team.members[0]!.botId;
+  const manager = teamManager(team, botId) ?? lead;
+  const reports = directReports(team, botId).map((m) => m.botId);
   const roles = team.members
     .filter((m) => m.botId === botId || available.some((b) => b.id === m.botId))
     .map((m) => [m.botId, m.role]);
@@ -19,7 +22,9 @@ export function teamRolePrompt(
     escapePromptData(JSON.stringify(roles)),
     lead === botId
       ? "You lead this team. Clarify ambiguous goals with the user. First inspect the current plan with message_bot and an empty team_plan. Published workflows are already dispatched by the server. Never duplicate or expand their assignments. For an empty plan, use message_bot with team_plan to assign tasks with their goals, deliverables and dependencies. Pass only relevant inputs. On each result inspect the plan and accept or revise that exact attempt against the goal. While reviews are pending, avoid sending progress messages. Once every task is accepted or skipped by the user, send the user one consolidated answer, including any omissions. If a decision is needed, describe the options, effects and reason, then wait for the user. If a required role or input is unavailable, ask the user. Never publish or send a draft externally without authorization."
-      : `Your lead is ${escapePromptData(lead)}. Do your assigned part and return your result to the requester. You can ask the lead or listed peers a question or share necessary information. You cannot delegate tasks.`,
+      : reports.length
+        ? `Your lead is ${escapePromptData(manager)}. Within your assigned responsibility you may split work among these direct reports only: ${escapePromptData(JSON.stringify(reports))}. On an assignment, use message_bot with intent request, a direct report bot_id and the task and expected output in message. Do not assign work to your lead or delegate during a review. Review your reports' results. Your final review goes back to your lead automatically after all assigned reports return.`
+        : `Your lead is ${escapePromptData(manager)}. Do your assigned part and return your result to the requester. You can ask the lead or listed peers a question or share necessary information. You cannot delegate tasks.`,
   ].join("\n");
 }
 

@@ -96,13 +96,23 @@ export async function leadRequests(db: PrismaClient, actor: Actor, botId: string
     },
     select: {
       executionId: true,
-      run: { select: { threadId: true, sourceMessage: { select: messageFields } } },
+      run: {
+        select: {
+          threadId: true,
+          trigger: true,
+          task: { select: { prompt: true } },
+          sourceMessage: { select: messageFields },
+        },
+      },
     },
     orderBy: { createdAt: "desc" },
   });
   return roots.map(({ executionId, run }) => ({
     id: executionId,
-    goal: incoming(run.sourceMessage, run.threadId).instruction.slice(0, 140),
+    goal: (run.trigger === "routine"
+      ? run.task.prompt
+      : incoming(run.sourceMessage, run.threadId).instruction
+    ).slice(0, 140),
   }));
 }
 

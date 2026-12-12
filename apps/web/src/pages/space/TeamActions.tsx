@@ -1,6 +1,6 @@
 import { useLingui } from "@lingui/react/macro";
 import type { ListedBot, TeamExecution, TeamOperation, TeamPlanTask } from "@rakazo/contracts";
-import { dependentTasks, newClientId, taskOptions } from "@rakazo/core";
+import { dependentTasks, directReports, newClientId, taskOptions } from "@rakazo/core";
 import { teamActionLabel } from "@rakazo/i18n/activity";
 import {
   Button,
@@ -53,7 +53,7 @@ export function TeamActions({ run, task, bots, offline }: Props) {
   const available = task ? taskOptions(run, task) : [];
   const affected = task ? dependentTasks(run.tasks, task.key) : [];
   const options = bots
-    .filter((b) => run.roster.members.slice(1).some((m) => m.botId === b.id))
+    .filter((b) => directReports(run.roster).some((m) => m.botId === b.id))
     .map((b) => ({ value: b.id, label: b.name }));
   const busy = save.pending || offline;
   const past = task?.attempts.slice(0, task.replacementPending ? undefined : -1) ?? [];

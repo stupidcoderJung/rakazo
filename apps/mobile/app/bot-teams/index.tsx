@@ -2,6 +2,7 @@ import { useLingui } from "@lingui/react/macro";
 import type { BotTeam, BotTeamDefinition, ListedBot } from "@rakazo/contracts";
 import { BotTeamDefinitionSchema, TEAM_NAME_LIMIT, TEAM_ROLE_LIMIT } from "@rakazo/contracts";
 import {
+  changeTeamManager,
   hasPeerLink,
   newClientId,
   newTeamDefinition,
@@ -9,6 +10,7 @@ import {
   setTeamLead,
   setTeammate,
   setTeamRole,
+  teamManagers,
 } from "@rakazo/core";
 import { useIsFocused, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
@@ -151,6 +153,7 @@ function TeamSheet({
     () => team?.definition ?? newTeamDefinition(),
   );
   const [nonce] = useState(newClientId);
+  const [showManagers, setShowManagers] = useState(false);
   const [showPeers, setShowPeers] = useState(false);
   const save = useSave({
     save: async (action: "archive" | "save" | "keep" | "stop", send) => {
@@ -183,7 +186,11 @@ function TeamSheet({
       <SettingsInputRow
         key={`${member.botId}-role`}
         accessibilityLabel={t`Role for ${name}`}
-        placeholder={t`Role for ${name} (optional)`}
+        placeholder={
+          peers.some((m) => m.managerId === member.botId)
+            ? t`Sublead role`
+            : t`Role for ${name} (optional)`
+        }
         value={member.role}
         maxLength={TEAM_ROLE_LIMIT}
         editable={!disabled}
@@ -250,6 +257,35 @@ function TeamSheet({
       </SettingsGroup>
       {peers.length >= 2 && !missing.length ? (
         <SettingsGroup>
+          <SettingsRow
+            title={t`Reporting lines`}
+            chevron={showManagers ? "down" : "right"}
+            onPress={() => setShowManagers(!showManagers)}
+          />
+          {showManagers
+            ? peers.map((m) => {
+                const name = byId.get(m.botId)!.name;
+                const choices = teamManagers(draft, m.botId).map((p) => ({
+                  key: p.botId,
+                  label: byId.get(p.botId)!.name,
+                }));
+                return (
+                  <MenuPicker
+                    key={m.botId}
+                    label={t`Manager for ${name}`}
+                    disabled={disabled}
+                    choices={choices}
+                    value={m.managerId ?? lead?.botId ?? ""}
+                    onChange={(id) => setDraft(changeTeamManager(draft, m.botId, id))}
+                  />
+                );
+              })
+            : null}
+          {peers.some(
+            (p) => p.managerId && !peers.find((m) => m.botId === p.managerId)?.role.trim(),
+          ) ? (
+            <SettingsRow title={t`Enter a role for each sublead.`} />
+          ) : null}
           <SettingsRow
             title={t`Direct questions between teammates`}
             chevron={showPeers ? "down" : "right"}

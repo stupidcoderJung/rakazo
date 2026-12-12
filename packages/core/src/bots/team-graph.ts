@@ -103,6 +103,25 @@ export function teamGraph(steps: TeamStep[], tasks: TeamPlanTask[] = []): TeamNo
     const deps = node.task.dependsOn.flatMap((key) => latest.get(key)?.step.id ?? []);
     if (deps.length || node.planned) node.inputs = deps.length ? deps : [root.step.id];
   }
+  // A report goes out under the original assignment for idempotency. In the graph
+  // it follows the sublead's reviews of all the direct reports that went into it.
+  for (const result of nodes) {
+    if (result.step.intent !== "result" || !result.step.parentRunId) continue;
+    const children = nodes.filter(
+      (n) => n.step.parentRunId === result.step.parentRunId && n.step.intent === "request",
+    );
+    if (!children.length) continue;
+    const reviews = nodes.filter(
+      (n) =>
+        n.step.intent === "result" &&
+        n.step.botId === result.step.senderId &&
+        children.some((child) => child.step.id === n.step.parentRunId),
+    );
+    if (reviews.length === children.length) {
+      result.inputs = reviews.map((n) => n.step.id);
+      result.parentId = reviews.at(-1)!.step.id;
+    }
+  }
   // The server checked the plan. Keep a bounded walk for a graph with deleted messages.
   const positions = new Map(nodes.map((n) => [n.step.id, n]));
   const visited = new Set<TeamNode>();

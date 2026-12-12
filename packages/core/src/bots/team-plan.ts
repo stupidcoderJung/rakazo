@@ -8,11 +8,12 @@ import type {
 } from "@rakazo/contracts";
 import { TEAM_ASSIGNMENT_LIMIT, TEAM_REVISION_LIMIT, TeamBudget } from "@rakazo/contracts";
 
+import { directReports } from "./team-roster.js";
 import { routeTeamTasks } from "./team-routing.js";
 
 function planProblem(team: BotTeamDefinition, tasks: TeamPlanTask[]) {
   if (tasks.length > TEAM_ASSIGNMENT_LIMIT) return "The plan has too many tasks.";
-  const members = new Set(team.members.slice(1).map((m) => m.botId));
+  const members = new Set(directReports(team).map((m) => m.botId));
   const byKey = new Map<string, TeamPlanTask>();
   for (const item of tasks) {
     if (!members.has(item.botId)) return `Choose a teammate for ${item.key}.`;

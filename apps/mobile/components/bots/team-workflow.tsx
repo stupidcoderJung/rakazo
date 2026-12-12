@@ -11,6 +11,7 @@ import { TEAM_ASSIGNMENT_LIMIT } from "@rakazo/contracts";
 import {
   addFlowTask,
   checkTeamFlow,
+  directReports,
   flowDependencies,
   flowStructure,
   removeFlowTask,
@@ -80,7 +81,7 @@ export function FlowEditor({
     },
   });
   const disabled = !connected || save.pending || load.pending;
-  const workers = team.definition.members.slice(1).flatMap((m) => {
+  const workers = directReports(team.definition).flatMap((m) => {
     const bot = bots.find((b) => b.id === m.botId);
     return bot
       ? [

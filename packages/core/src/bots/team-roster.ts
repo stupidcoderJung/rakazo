@@ -12,7 +12,11 @@ function withMembers(
   const peers = new Set(members.slice(1).map((m) => m.botId));
   return {
     ...draft,
-    members,
+    members: members.map((m, i) => {
+      if (!m.managerId || (i && peers.has(m.managerId))) return m;
+      const { managerId: _manager, ...root } = m;
+      return root;
+    }),
     peerLinks: draft.peerLinks.filter(([a, b]) => peers.has(a) && peers.has(b)),
   };
 }
@@ -36,7 +40,43 @@ export function setTeammate(draft: BotTeamDefinition, botId: string, included: b
 }
 
 export function setTeamRole(draft: BotTeamDefinition, botId: string, role: string) {
-  return { ...draft, members: draft.members.map((m) => (m.botId === botId ? { botId, role } : m)) };
+  return { ...draft, members: draft.members.map((m) => (m.botId === botId ? { ...m, role } : m)) };
+}
+
+export function teamManager(team: BotTeamDefinition, botId: string) {
+  const member = team.members.find((m) => m.botId === botId);
+  return !member || member === team.members[0]
+    ? undefined
+    : (member.managerId ?? team.members[0]?.botId);
+}
+export function teamManagers(team: BotTeamDefinition, botId: string) {
+  const below = new Set([botId]);
+  for (let i = 0; i < team.members.length; i++) {
+    const size = below.size;
+    for (const member of team.members)
+      if (member.managerId && below.has(member.managerId)) below.add(member.botId);
+    if (size === below.size) break;
+  }
+  return team.members.filter((m) => !below.has(m.botId));
+}
+export function changeTeamManager(team: BotTeamDefinition, botId: string, managerId: string) {
+  if (
+    !teamManagers(team, botId).some((m) => m.botId === managerId) ||
+    botId === team.members[0]?.botId
+  )
+    return team;
+  return {
+    ...team,
+    members: team.members.map((m) =>
+      m.botId === botId
+        ? { ...m, managerId: managerId === team.members[0]?.botId ? undefined : managerId }
+        : m,
+    ),
+  };
+}
+
+export function directReports(team: BotTeamDefinition, botId = team.members[0]?.botId) {
+  return team.members.slice(1).filter((m) => (m.managerId ?? team.members[0]?.botId) === botId);
 }
 
 export function hasPeerLink(draft: BotTeamDefinition, a: string, b: string) {
@@ -45,13 +85,16 @@ export function hasPeerLink(draft: BotTeamDefinition, a: string, b: string) {
 
 /** A direct line permits questions and sharing material, never assigning a new task. */
 export function teamRecipients(team: BotTeamDefinition, sender: string, intent: BotMessageIntent) {
-  const [lead, ...peers] = team.members;
-  if (!lead) return [];
-  if (lead.botId === sender) return peers.map((m) => m.botId);
-  if (intent === "request" || !peers.some((m) => m.botId === sender)) return [];
+  if (!team.members.some((m) => m.botId === sender)) return [];
+  const manager = teamManager(team, sender);
+  const reports = directReports(team, sender).map((m) => m.botId);
+  if (intent === "request") return reports;
   return [
-    lead.botId,
-    ...team.peerLinks.flatMap(([a, b]) => (a === sender ? [b] : b === sender ? [a] : [])),
+    ...new Set([
+      ...(manager ? [manager] : []),
+      ...reports,
+      ...team.peerLinks.flatMap(([a, b]) => (a === sender ? [b] : b === sender ? [a] : [])),
+    ]),
   ];
 }
 
@@ -77,7 +120,8 @@ export function draftMaterials(run: TeamExecution, current: BotTeamDefinition) {
     const to = current.members.find((m) => m.botId === botId);
     const wasLead = previous[0]?.botId === botId;
     const lead = current.members[0]?.botId === botId;
-    if (from && to && from.role === to.role && wasLead === lead) return [];
+    if (from && to && from.role === to.role && from.managerId === to.managerId && wasLead === lead)
+      return [];
     return [{ botId, from: from?.role, to: to?.role, wasLead, lead }];
   });
   return {
