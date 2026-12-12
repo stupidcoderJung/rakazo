@@ -1,4 +1,3 @@
-import { rm } from "node:fs/promises";
 import type { SecretStore } from "@rakazo/adapter-kit";
 import { ConnectionSetupError } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
@@ -6,10 +5,10 @@ import { getLogger } from "@rakazo/logging";
 import { savedCliProfileId } from "../models/model-secret.js";
 import { connectableAgentClis } from "./agent-clis.js";
 import {
-  checkOwnerProfileRoot,
   legacyProfileDirectory,
   ownerCliProfileRoot,
   ownerDirectory,
+  removeProfileDirectories,
 } from "./owner-cli-profile.js";
 
 export async function removeLegacyCliAccounts(
@@ -39,11 +38,9 @@ export async function removeLegacyCliAccounts(
       continue;
     }
     try {
-      await checkOwnerProfileRoot(root);
-      await rm(legacyProfileDirectory(root, credential.provider, ownerId, profileId), {
-        recursive: true,
-        force: true,
-      });
+      await removeProfileDirectories(root, (volume) => [
+        legacyProfileDirectory(volume, credential.provider, ownerId, profileId),
+      ]);
     } catch (error) {
       getLogger().error("legacy CLI removal failed", error);
       // The account cascade deletes the only mapping to this immutable generation.
@@ -57,6 +54,5 @@ export async function removeOwnerCliAccounts(ownerId: string) {
   const root = ownerCliProfileRoot();
   if (!root || !ownerId)
     throw new ConnectionSetupError("Mount the personal CLI volume to retire these profiles.");
-  await checkOwnerProfileRoot(root);
-  await rm(ownerDirectory(root, ownerId), { recursive: true, force: true });
+  await removeProfileDirectories(root, (volume) => [ownerDirectory(volume, ownerId)]);
 }

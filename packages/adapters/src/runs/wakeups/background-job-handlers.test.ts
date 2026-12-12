@@ -16,7 +16,10 @@ import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { currentDbContext } from "@rakazo/db";
 import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
 import { describe, expect, it, vi } from "vitest";
-import { ownerProfileDirectory } from "../../cli-models/owner-cli-profile.js";
+import {
+  legacyProfileDirectory,
+  ownerProfileDirectory,
+} from "../../cli-models/owner-cli-profile.js";
 import type * as ComputerControl from "../../computers/screens/computer-control.js";
 import { expireComputerControl } from "../../computers/screens/computer-control.js";
 import {
@@ -66,10 +69,12 @@ it.skipIf(process.platform !== "linux")(
       prisma: { user },
     } as unknown as Parameters<typeof createBackgroundJobHandlers>[0])["cli.profile.cleanup"];
     const account = { deletedUserId: profile.userId };
+    const legacy = legacyProfileDirectory(root, profile.provider, profile.userId, "legacy");
     vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", root);
     try {
       await mkdir(root, { mode: 0o700 });
       await mkdir(retired, { recursive: true });
+      await mkdir(legacy, { mode: 0o700 });
       await mkdir(current, { recursive: true });
       await writeFile(join(retired, "login"), "fake login");
       await rename(root, offline);
@@ -77,7 +82,20 @@ it.skipIf(process.platform !== "linux")(
         held: true,
       });
       await expect(cleanup(account)).rejects.toMatchObject({ held: true });
+      // An unmount can expose the private but empty directory beneath the volume.
+      await mkdir(root, { mode: 0o700 });
+      await expect(cleanup(profile)).rejects.toMatchObject({ held: true });
+      await expect(cleanup(account)).rejects.toMatchObject({ held: true });
+      await expect(
+        cleanup({ ...profile, profileId: "legacy", afterOwnerDeletion: true }),
+      ).rejects.toMatchObject({ held: true });
       await rename(offline, root);
+      await expect(
+        cleanup({ ...profile, profileId: "legacy", afterOwnerDeletion: true }),
+      ).resolves.toBeUndefined();
+      await expect(stat(legacy)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(cleanup(profile)).resolves.toBeUndefined();
+      // A retry after removal but before job acknowledgement is idempotent.
       await expect(cleanup(profile)).resolves.toBeUndefined();
       user.findUnique.mockResolvedValue({ id: profile.userId });
       await expect(cleanup(account)).rejects.toThrow("CLI owner has not been deleted");
@@ -86,6 +104,10 @@ it.skipIf(process.platform !== "linux")(
       ).rejects.toThrow("CLI owner has not been deleted");
       await expect(stat(retired)).rejects.toMatchObject({ code: "ENOENT" });
       expect((await stat(current)).isDirectory()).toBe(true);
+      user.findUnique.mockResolvedValue(null);
+      await expect(cleanup(account)).resolves.toBeUndefined();
+      await expect(stat(current)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(cleanup(account)).resolves.toBeUndefined();
     } finally {
       vi.unstubAllEnvs();
       await rm(work, { recursive: true, force: true });
