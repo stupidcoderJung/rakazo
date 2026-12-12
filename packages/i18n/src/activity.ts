@@ -8,6 +8,7 @@ import type {
   TeamOperation,
   TeamPlanTask,
   TeamUsage,
+  Ticket,
 } from "@rakazo/contracts";
 import { TEAM_ASSIGNMENT_LIMIT, TEAM_CALL_LIMIT, TEAM_PROCESSING_MS } from "@rakazo/contracts";
 import { formatShortHistoryDate, routineRunLateness } from "@rakazo/core";
@@ -223,4 +224,12 @@ export function teamChangeLog(run: TeamExecution, botName: (id: string) => strin
   }
   if (run.stoppedAt) rows.push({ at: run.stoppedAt, title: t`Request stopped` });
   return rows.sort((a, b) => a.at.localeCompare(b.at));
+}
+
+export function teamTicketChoices(available: Ticket[] = []) {
+  return [
+    { value: "none", label: t`No ticket` },
+    { value: "new", label: t`New ticket` },
+    ...available.map((t) => ({ value: t.id, label: `${t.ref} ${t.title}` })),
+  ];
 }

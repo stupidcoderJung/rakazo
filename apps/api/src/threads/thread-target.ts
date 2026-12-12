@@ -56,6 +56,7 @@ import {
   withTransactionRetry,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import type { TeamStart } from "../bots/team-start.js";
 import { attachTeamRequest, checkTeamConversation } from "../bots/team-start.js";
 import {
   buildSendPrompt,
@@ -533,7 +534,7 @@ export async function sendThreadMessage(
   actor: Actor,
   target: ThreadTarget,
   input: {
-    team?: { id: string; version: number; budgetCents?: number | null; sourceExecutionId?: string };
+    team?: TeamStart;
     text?: string;
     artifactIds?: string[];
     imageHandling?: "confirm" | "file";

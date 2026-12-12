@@ -3,6 +3,7 @@ import { MenuView } from "@expo/ui/community/menu";
 import { useLingui } from "@lingui/react/macro";
 import type { Ticket, TicketStatus } from "@rakazo/contracts";
 import { TICKET_STATUSES, TicketStatusSchema } from "@rakazo/contracts";
+import { router } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import {
   AccessibilityInfo,
@@ -108,9 +109,10 @@ function TicketMoveRow({
   const menu = useRef<MenuComponentRef>(null);
   // Android's menu host handles pointer input but is not itself accessible.
   const openMenu = Platform.OS === "android" ? () => menu.current?.show() : undefined;
-  const statuses = ticket.archivedAt
-    ? []
-    : TICKET_STATUSES.filter((status) => status !== ticket.status);
+  const statuses =
+    ticket.teamManaged || ticket.archivedAt
+      ? []
+      : TICKET_STATUSES.filter((status) => status !== ticket.status);
   const archive =
     ticket.archivedAt !== undefined
       ? [{ id: "archive", title: ticket.archivedAt ? t`Restore ticket` : t`Archive ticket` }]
@@ -121,11 +123,14 @@ function TicketMoveRow({
       ref={menu}
       actions={[
         ...statuses.map((status) => ({ id: status, title: ticketStatusLabel(status) })),
+        ...(ticket.teamRequestId ? [{ id: "request", title: t`Team request` }] : []),
         ...archive,
       ]}
       colorScheme={colorScheme}
       onPressAction={({ nativeEvent }) => {
-        if (nativeEvent.event === "archive") onArchive(ticket);
+        if (nativeEvent.event === "request" && ticket.teamRequestId)
+          router.push({ pathname: "/bot-teams/request", params: { id: ticket.teamRequestId } });
+        else if (nativeEvent.event === "archive") onArchive(ticket);
         else {
           const status = TicketStatusSchema.safeParse(nativeEvent.event);
           if (status.success) onMove(ticket, status.data);

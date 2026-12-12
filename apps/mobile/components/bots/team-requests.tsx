@@ -10,6 +10,7 @@ import {
   attachmentMaxBytes,
   attachmentMaxCount,
   THREAD_MESSAGE_TEXT_MAX_LENGTH,
+  TICKET_TITLE_MAX_LENGTH,
 } from "@rakazo/contracts";
 import {
   currentTeamStep,
@@ -18,6 +19,7 @@ import {
   selectedDraftFiles,
   teamBudgetCents,
   teamGraph,
+  teamTicket,
 } from "@rakazo/core";
 import {
   formatRelativeTime,
@@ -28,6 +30,7 @@ import {
   teamRoleLabel,
   teamStatusLabel,
   teamTaskLabel,
+  teamTicketChoices,
 } from "@rakazo/i18n/activity";
 import { router } from "expo-router";
 import { useState } from "react";
@@ -57,6 +60,8 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
   const [before, setBefore] = useState<string>();
   const [nonce, setNonce] = useState(newClientId);
   const [text, setText] = useState("");
+  const [ticketKey, setTicketKey] = useState("none");
+  const [publicTitle, setPublicTitle] = useState("");
   const [budget, setBudget] = useState("");
   const [limitOpen, setLimitOpen] = useState(false);
   const budgetCents = teamBudgetCents(budget);
@@ -75,11 +80,18 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
     setText(request?.goal ?? "");
     setFiles([]);
     setBudget("");
+    setTicketKey("none");
+    setPublicTitle("");
     setLimitOpen(false);
     setNonce(newClientId());
     setId(undefined);
   }
   const me = useScreenQuery(rpcQuery("me"));
+  const board = me.data?.labs?.includes("board") ?? false;
+  const available = useScreenQuery(rpcQuery("tickets/list", { forTeam: true }), {
+    enabled: board && !id,
+  });
+  const ticket = teamTicket(board, ticketKey, publicTitle);
   const connected = useSpaceConnected();
   const read = rpcQuery("botTeams/history", { teamId: team.id, before, ...filter });
   const history = useScreenQuery(read);
@@ -118,6 +130,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
         clientNonce: nonce,
         artifactIds: [...reusable, ...uploads.map((item) => item.id)],
         sourceExecutionId: draft?.id,
+        ticket: ticket ?? undefined,
       });
     },
     onSaved: (result) => {
@@ -125,6 +138,8 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
       setSelectedFiles([]);
       setText("");
       setBudget("");
+      setTicketKey("none");
+      setPublicTitle("");
       setLimitOpen(false);
       setFiles([]);
       setNonce(newClientId());
@@ -163,6 +178,7 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
         connected &&
         !!text.trim() &&
         !history.error &&
+        ticket !== null &&
         budgetCents !== undefined &&
         files.length + reusable.length <= attachmentMaxCount(me.data)
       }
@@ -258,6 +274,35 @@ export function TeamRequests({ team, bots, onEdit, onClose }: Props) {
                 disabled={start.pending}
                 onPress={() => void addFiles()}
               />
+              {board ? (
+                <>
+                  <MenuPicker
+                    label={t`Board ticket`}
+                    value={ticketKey}
+                    choices={teamTicketChoices(available.data?.tickets).map((c) => ({
+                      key: c.value,
+                      label: c.label,
+                    }))}
+                    onChange={(key) => {
+                      setTicketKey(key);
+                      setNonce(newClientId());
+                    }}
+                  />
+                  {ticketKey === "new" ? (
+                    <SettingsInputRow
+                      accessibilityLabel={t`Public ticket title`}
+                      placeholder={t`Public ticket title`}
+                      value={publicTitle}
+                      maxLength={TICKET_TITLE_MAX_LENGTH}
+                      editable={!start.pending}
+                      onChangeText={(title) => {
+                        setPublicTitle(title);
+                        setNonce(newClientId());
+                      }}
+                    />
+                  ) : null}
+                </>
+              ) : null}
               <SettingsRow
                 title={t`Model budget`}
                 chevron={limitOpen ? "down" : "right"}

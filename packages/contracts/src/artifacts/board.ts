@@ -99,6 +99,9 @@ export const TicketSchema = z.object({
   status: TicketStatusSchema,
   priority: TicketPrioritySchema,
   assigneeBotId: Id.nullable(),
+  /** Only the requester receives the private execution link. */
+  teamManaged: z.boolean().optional(),
+  teamRequestId: Id.optional(),
   createdByBotId: Id.nullable(),
   createdByUserId: Id.nullable(),
   createdAt: z.string(),
@@ -117,6 +120,7 @@ export function ticketInScope(ticket: Ticket, scope: TicketListScope): boolean {
 export const ListTicketsInput = z.object({
   boardId: Id.optional(),
   scope: TicketListScopeSchema.optional(),
+  forTeam: z.boolean().optional(),
   status: TicketStatusSchema.optional(),
   assigneeBotId: Id.optional(),
   q: z.string().trim().max(200).optional(),

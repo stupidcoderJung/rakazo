@@ -21,6 +21,10 @@ test("turns on bot teams independently and saves a lead and teammate", async ({
   await toggle.click();
   await expect(toggle).toBeChecked();
   await expect(toggle).toBeEnabled();
+  const board = settings.getByTestId("lab-board-toggle");
+  if (!(await board.isChecked())) await board.click();
+  await expect(board).toBeChecked();
+  await expect(board).toBeEnabled();
   await settings.getByRole("button", { name: "Close user settings" }).click();
   await page.getByTestId("app-rail").getByRole("link", { name: "Bot teams" }).click();
   await page.getByRole("button", { name: "New team" }).click();
@@ -42,6 +46,10 @@ test("turns on bot teams independently and saves a lead and teammate", async ({
   await page
     .getByLabel("Team request")
     .fill("Message the bot named Writer saying draft the newsletter");
+  await page.getByText("Board ticket", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Board ticket" }).click();
+  await page.getByRole("option", { name: "New ticket" }).click();
+  await page.getByLabel("Public ticket title").fill("Newsletter");
   await page.getByRole("button", { name: "Start", exact: true }).click();
   const flow = page.getByRole("region", { name: "Task graph" });
   await expect(flow.getByText("Review", { exact: true })).toBeVisible({ timeout: 30000 });
@@ -70,4 +78,10 @@ test("turns on bot teams independently and saves a lead and teammate", async ({
   await captureScreenshot(page, testInfo, "bot-team-lead");
   await page.getByRole("menuitem", { name: "Ask Editorial" }).click();
   await expect(page.getByLabel("Team request")).toBeVisible();
+  await page.goto("/app/board");
+  await page.getByText("Newsletter", { exact: true }).first().click();
+  await expect(dialog.getByRole("combobox", { name: "Status" })).toBeDisabled();
+  await captureScreenshot(page, testInfo, "bot-team-ticket");
+  await dialog.getByRole("link", { name: "Team request" }).click();
+  await expect(flow).toBeVisible();
 });

@@ -70,7 +70,13 @@ export default function BoardScreen() {
         errorText(cause, t`Try again.`),
       ),
   });
-  useSpaceChanges("board", () => refreshRpcQueries("tickets/list"), useIsFocused());
+  const focused = useIsFocused();
+  useSpaceChanges("board", () => refreshRpcQueries("tickets/list"), focused);
+  useSpaceChanges(
+    "runs",
+    () => refreshRpcQueries("tickets/list"),
+    focused && !!list.data?.tickets.some((t) => t.teamManaged),
+  );
   const labels: Record<TicketListScope, string> = {
     board: t`All tickets`,
     open: t`Open tickets`,

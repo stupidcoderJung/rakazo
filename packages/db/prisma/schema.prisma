@@ -3548,6 +3548,7 @@ model BotTeamExecution {
   stoppedAt       DateTime?
   createdAt       DateTime   @default(now())
   steps           BotTeamStep[]
+  ticket          Ticket?
 
   @@index([spaceId, userId, teamId, createdAt])
   @@map("bot_team_executions")
@@ -3620,6 +3621,8 @@ model Ticket {
   completedAt     DateTime?
   archivedAt      DateTime?
   comments        TicketComment[]
+  teamExecutionId String? @unique
+  teamExecution   BotTeamExecution? @relation(fields: [teamExecutionId], references: [id], onDelete: SetNull)
 
   @@unique([boardId, number])
   @@index([spaceId, status])

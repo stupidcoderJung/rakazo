@@ -3,7 +3,6 @@ import { BotTeamDefinitionSchema, RunStatus, TeamLimitReason } from "@rakazo/con
 import {
   ACTIVE_RUN_STATUSES,
   ClientError,
-  pastTeamSteps,
   runFailureError,
   selectableMessageText,
   teamRevision,
@@ -17,6 +16,7 @@ import {
   storedMessageBlocks,
   THREAD_LOCK_TRANSACTION_OPTIONS,
   teamProcessingMs,
+  teamRequestStatus,
   teamUsage,
   withTransactionRetry,
 } from "@rakazo/db";
@@ -65,28 +65,7 @@ function summary(
   goal: string,
   steps: { id: string; parentRunId: string | null; status: string }[],
 ) {
-  const plan = readTeamPlan(row);
-  const ignored = pastTeamSteps(steps, plan.tasks, true);
-  const statuses = steps.filter((s) => !ignored.has(s.id)).map((s) => s.status);
-  const waiting = WAITING_ON_USER_RUN_STATUSES.some((s) => statuses.includes(s));
-  const working = WORKING_RUN_STATUSES.some((s) => statuses.includes(s));
-  const status: TeamExecution["status"] = row.stoppedAt
-    ? working || waiting
-      ? "stopping"
-      : "cancelled"
-    : row.pausedAt || row.needsDecision || plan.tasks.some((t) => t.stopped || t.decisionReason)
-      ? "waiting"
-      : working
-        ? "working"
-        : waiting
-          ? "waiting"
-          : statuses.includes("failed") || !statuses.length
-            ? "failed"
-            : statuses.includes("cancelled")
-              ? "cancelled"
-              : plan.tasks.some((t) => !t.acceptedRunId && !t.skipped)
-                ? "review"
-                : "completed";
+  const status = teamRequestStatus(row, steps);
   return {
     id: row.id,
     teamId: row.teamId,

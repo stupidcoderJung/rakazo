@@ -89,3 +89,9 @@ export function draftMaterials(run: TeamExecution, current: BotTeamDefinition) {
 export function selectedDraftFiles(ids: string[], id: string, selected: boolean) {
   return selected ? [...new Set([...ids, id])] : ids.filter((x) => x !== id);
 }
+
+export function teamTicket(enabled: boolean, selection: string, title: string) {
+  if (!enabled || selection === "none") return undefined;
+  if (selection === "new") return title.trim() ? { title: title.trim() } : null;
+  return { id: selection };
+}

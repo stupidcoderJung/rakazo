@@ -1,5 +1,6 @@
 import { oc } from "@orpc/contract";
 import * as z from "zod";
+import { CreateTicketInput } from "../artifacts/board.js";
 import { hasNoNulByte, Id, IsoDate, NO_NUL_MESSAGE, RunStatus } from "../ids.js";
 import { ATTACHMENT_COUNT_CEILING } from "../threads/attachments.js";
 import { BotMessageIntent } from "../threads/message-blocks.js";
@@ -143,6 +144,11 @@ const leadMenu = z.object({
   requests: z.array(z.object({ id: Id, goal: z.string() })),
 });
 export type TeamLeadMenu = z.infer<typeof leadMenu>;
+export const TeamTicketInput = z.union([
+  z.strictObject({ title: CreateTicketInput.shape.title }),
+  z.strictObject({ id: Id }),
+]);
+export type TeamTicketInput = z.infer<typeof TeamTicketInput>;
 export const botTeamsRpc = {
   decide: oc.input(TeamDecisionSchema).output(z.object({ revision: z.number().int() })),
   lead: oc.input(z.object({ botId: Id })).output(leadMenu),
@@ -162,6 +168,7 @@ export const botTeamsRpc = {
         artifactIds: z.array(Id).max(ATTACHMENT_COUNT_CEILING).optional(),
         budgetCents: TeamBudget.optional(),
         sourceExecutionId: Id.optional(),
+        ticket: TeamTicketInput.optional(),
       }),
     )
     .output(threadSendOutput.extend({ executionId: Id })),

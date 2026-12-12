@@ -6,7 +6,11 @@ import type {
   TeamHistoryInput,
   TeamStep,
 } from "@rakazo/contracts";
-import { ATTACHMENT_MAX_COUNT, THREAD_MESSAGE_TEXT_MAX_LENGTH } from "@rakazo/contracts";
+import {
+  ATTACHMENT_MAX_COUNT,
+  THREAD_MESSAGE_TEXT_MAX_LENGTH,
+  TICKET_TITLE_MAX_LENGTH,
+} from "@rakazo/contracts";
 import type { TeamNode } from "@rakazo/core";
 import {
   currentTeamStep,
@@ -16,6 +20,7 @@ import {
   selectedDraftFiles,
   teamBudgetCents,
   teamGraph,
+  teamTicket,
 } from "@rakazo/core";
 import {
   formatRelativeTime,
@@ -24,12 +29,14 @@ import {
   teamHoldLabel,
   teamStatusLabel,
   teamTaskLabel,
+  teamTicketChoices,
 } from "@rakazo/i18n/activity";
 import {
   BotAvatar,
   Button,
   buttonVariants,
   Disclosure,
+  Input,
   OptionSelect,
   SectionHeading,
   Spinner,
@@ -60,6 +67,7 @@ import { uploadArtifactFile } from "../../lib/pages/artifact-open";
 import { useSave, useSpaceQueries } from "../../lib/query/query";
 import { selectedSpaceId } from "../../lib/query/rpc";
 import { errorText } from "../../lib/query/user-error";
+import { useLab } from "../../lib/use-lab";
 import { TeamActions } from "./TeamActions";
 import { DraftSource, RequestHistory } from "./TeamHistory";
 import { BudgetInput, StepUsage, TeamUsageButton } from "./TeamUsage";
@@ -121,8 +129,17 @@ function Requests({
   const [picked, setPicked] = useState<string[]>([]);
   const reusable = picked.filter((id) => source?.files.some((f) => f.id === id && f.available));
   const [nonce, setNonce] = useState(newClientId);
+  const [ticketKey, setTicketKey] = useState("none");
+  const [publicTitle, setPublicTitle] = useState("");
   const [budget, setBudget] = useState("");
   const budgetCents = teamBudgetCents(budget);
+  const board = useLab("board");
+  const [ticketOpen, setTicketOpen] = useState(false);
+  const available = useQuery({
+    ...queries.tickets.list.queryOptions({ input: { forTeam: true } }),
+    enabled: board && ticketOpen,
+  });
+  const ticket = teamTicket(board, ticketKey, publicTitle);
   const [files, setFiles] = useState<{ file: File; id: string }[]>([]);
   const picker = useRef<HTMLInputElement>(null);
   const history = useQuery(
@@ -153,6 +170,7 @@ function Requests({
         text,
         artifactIds: [...reusable, ...artifactIds],
         sourceExecutionId: draft?.id,
+        ticket: ticket ?? undefined,
         budgetCents,
       });
     },
@@ -169,7 +187,8 @@ function Requests({
             className="flex flex-col gap-2 rounded-xl border bg-card p-3 focus-within:border-ring"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!disabled && text.trim() && budgetCents !== undefined) start.run();
+              if (!disabled && text.trim() && ticket !== null && budgetCents !== undefined)
+                start.run();
             }}
           >
             {draft && source ? (
@@ -210,6 +229,48 @@ function Requests({
                 }}
               />
             </Disclosure>
+            {board ? (
+              <Disclosure
+                open={ticketOpen}
+                onOpenChange={setTicketOpen}
+                summary={
+                  ticketOpen || ticketKey === "none"
+                    ? t`Board ticket`
+                    : ticketKey === "new"
+                      ? t`New ticket`
+                      : t`Linked ticket`
+                }
+                summaryClassName="text-body-sm text-muted-foreground"
+                contentClassName="grid gap-2 pt-2"
+              >
+                <OptionSelect
+                  aria-label={t`Board ticket`}
+                  disabled={disabled}
+                  options={teamTicketChoices(available.data?.tickets)}
+                  value={ticketKey}
+                  onValueChange={(key) => {
+                    setTicketKey(key);
+                    setNonce(newClientId());
+                  }}
+                />
+                {ticketKey === "new" ? (
+                  <Input
+                    aria-label={t`Public ticket title`}
+                    placeholder={t`Public ticket title`}
+                    disabled={disabled}
+                    maxLength={TICKET_TITLE_MAX_LENGTH}
+                    value={publicTitle}
+                    onChange={(e) => {
+                      setPublicTitle(e.target.value);
+                      setNonce(newClientId());
+                    }}
+                  />
+                ) : null}
+                {available.error ? (
+                  <Notice tone="error">{errorText(available.error)}</Notice>
+                ) : null}
+              </Disclosure>
+            ) : null}
             {files.map(({ id, file }) => (
               <Button
                 key={id}
@@ -258,6 +319,7 @@ function Requests({
                 disabled={
                   disabled ||
                   !text.trim() ||
+                  ticket === null ||
                   budgetCents === undefined ||
                   files.length + reusable.length > ATTACHMENT_MAX_COUNT
                 }

@@ -1,18 +1,19 @@
-import type { Actor, BotTeam } from "@rakazo/contracts";
+import type { Actor, BotTeam, TeamTicketInput } from "@rakazo/contracts";
 import { BotTeamDefinitionSchema } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
-import { readJsonColumn } from "@rakazo/db";
+import { allocateTicketNumber, readJsonColumn } from "@rakazo/db";
 
-type Revision = Pick<BotTeam, "id" | "version"> & {
+export type TeamStart = Pick<BotTeam, "id" | "version"> & {
   budgetCents?: number | null;
   sourceExecutionId?: string;
+  ticket?: TeamTicketInput & { boardId: string };
 };
 
 export async function requireTeam(
   db: Pick<Prisma.TransactionClient, "botTeam">,
   actor: Actor,
-  revision: Revision,
+  revision: Pick<TeamStart, "id" | "version">,
 ) {
   const row = await db.botTeam.findFirst({
     where: { id: revision.id, spaceId: actor.spaceId, archivedAt: null },
@@ -29,7 +30,7 @@ export async function requireTeam(
 }
 
 /** A team request must own a new run. Steering would silently reuse the wrong credentials or scope. */
-export function checkTeamConversation(team: Revision | undefined, active: readonly unknown[]) {
+export function checkTeamConversation(team: TeamStart | undefined, active: readonly unknown[]) {
   if (team && active.length)
     throw new ClientError("CONFLICT", "The lead bot is busy. Try again when it finishes.");
 }
@@ -37,7 +38,7 @@ export function checkTeamConversation(team: Revision | undefined, active: readon
 export async function attachTeamRequest(
   tx: Prisma.TransactionClient,
   actor: Actor,
-  revision: Revision,
+  revision: TeamStart,
   run: { id: string; botId: string },
 ) {
   // A concurrent edit or archive must not change the team between choosing the lead and pinning its roster.
@@ -78,7 +79,7 @@ export async function attachTeamRequest(
     });
     if (!original) throw new ClientError("NOT_FOUND", "Original request not found.");
   }
-  await tx.botTeamExecution.create({
+  const execution = await tx.botTeamExecution.create({
     data: {
       teamId: revision.id,
       budgetCents: revision.budgetCents,
@@ -91,5 +92,41 @@ export async function attachTeamRequest(
       definition,
       steps: { create: { id: run.id } },
     },
+    select: { id: true },
   });
+  const ticket = revision.ticket;
+  if (!ticket) return;
+  const spaceId = actor.spaceId;
+  const boardId = ticket.boardId;
+  const data = { teamExecutionId: execution.id, status: "doing", completedAt: null };
+  if ("id" in ticket) {
+    // A concurrent reassignment or another request wins atomically. Never wake a second owner.
+    const linked = await tx.ticket.updateMany({
+      where: {
+        id: ticket.id,
+        spaceId,
+        boardId,
+        createdByUserId: actor.userId,
+        archivedAt: null,
+        assigneeBotId: null,
+        teamExecutionId: null,
+        status: "todo",
+      },
+      data,
+    });
+    if (!linked.count)
+      throw new ClientError("CONFLICT", "Choose an unassigned ticket you created.");
+  } else {
+    const number = await allocateTicketNumber(tx, boardId);
+    await tx.ticket.create({
+      data: {
+        boardId,
+        spaceId,
+        number,
+        title: ticket.title,
+        createdByUserId: actor.userId,
+        ...data,
+      },
+    });
+  }
 }

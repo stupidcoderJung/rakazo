@@ -9,6 +9,7 @@ import { BotTeamDefinitionSchema } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import {
+  ensureBoard,
   isSpaceOwner,
   readJsonColumn,
   THREAD_LOCK_TRANSACTION_OPTIONS,
@@ -155,6 +156,11 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
             executionId: prior.executionId,
           };
         const team = await requireTeam(db, actor, input);
+        if (input.ticket && !(await canUseWorkspace("board", actor, context.userLabs)))
+          throw new ClientError("FORBIDDEN", "Board is disabled.");
+        const ticket = input.ticket
+          ? { ...input.ticket, boardId: (await ensureBoard(db, actor.spaceId)).id }
+          : undefined;
         const sent = await sendAsUser(deps, actor, {
           botId: team.members[0]!.botId,
           team: {
@@ -162,6 +168,7 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
             version: input.version,
             budgetCents: input.budgetCents,
             sourceExecutionId: input.sourceExecutionId,
+            ticket,
           },
           text: input.text,
           artifactIds: input.artifactIds,
@@ -173,6 +180,7 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
           select: { executionId: true },
         });
         if (!step) throw new ClientError("CONFLICT", "This message is not a team request.");
+        if (ticket) await deps.events.publishSpaceChange?.(actor.spaceId, "board");
         return { ...sent, executionId: step.executionId };
       }),
       list: api.list.handler(async ({ context: { actor } }) => {

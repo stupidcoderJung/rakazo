@@ -3,7 +3,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ScriptedAgentRuntime } from "@rakazo/adapters";
-import { asSystem, loadRunHistoryMessages, readTeamPlan } from "@rakazo/db";
+import {
+  asSystem,
+  loadRunHistoryMessages,
+  readTeamPlan,
+  teamTicketRows,
+  toTicketDto,
+} from "@rakazo/db";
 import { expect, it, vi } from "vitest";
 import { createApp } from "../app.js";
 
@@ -41,14 +47,14 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         .getSetCookie()
         .map((part) => part.split(";")[0])
         .join("; ");
-      const call = async (procedure: string, json: unknown = {}) => {
+      const call = async (procedure: string, json: unknown = {}, status = 200) => {
         const response = await handles.app.request(`/rpc/${procedure}`, {
           method: "POST",
           headers: { "content-type": "application/json", cookie, origin },
           body: JSON.stringify({ json }),
         });
         const body = await response.json();
-        expect(response.status, JSON.stringify(body.json?.message)).toBe(200);
+        expect(response.status, JSON.stringify(body.json?.message)).toBe(status);
         return body.json;
       };
       await call("preferences/update", { labToggle: { feature: "bot_teams", enabled: true } });
@@ -198,7 +204,31 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
           context,
         );
       };
+      const publicTitle = "Weekly edition";
+      const boardRequest = {
+        id,
+        version: 2,
+        text: "Private notes",
+        clientNonce: randomUUID(),
+        ticket: { title: publicTitle },
+      };
+      await call("botTeams/start", boardRequest, 403);
+      await call("preferences/update", { labToggle: { feature: "board", enabled: true } });
+      const spaceBoard = await call("boards/get");
+      const assignedTicket = await db.ticket.create({
+        data: {
+          boardId: spaceBoard.id,
+          spaceId: execution.spaceId,
+          number: 50,
+          title: "A different request",
+          assigneeBotId: lead!.botId,
+          createdByUserId: execution.userId,
+        },
+      });
+      await call("botTeams/start", { ...boardRequest, ticket: { id: assignedTicket.id } }, 409);
+      expect(await db.botTeamExecution.count({ where: { teamId: id } })).toBe(1);
       const started = await call("botTeams/start", {
+        ticket: { title: publicTitle },
         id,
         version: 2,
         text: "Prepare a newsletter",
@@ -206,6 +236,23 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       });
       await handles.awaitIdle?.();
       const flow = await call("botTeams/execution", { id: started.executionId });
+      const board = (await call("tickets/list", { status: "review" })).tickets;
+      expect(board).toMatchObject([
+        {
+          title: publicTitle,
+          description: null,
+          assigneeBotId: null,
+          teamManaged: true,
+          teamRequestId: flow.id,
+        },
+      ]);
+      expect(JSON.stringify(board)).not.toContain("Prepare a newsletter");
+      const linked = board[0].id;
+      const ticketRow = await db.ticket.findUniqueOrThrow({ where: { id: linked } });
+      const [shared] = await teamTicketRows(db, execution.spaceId, [ticketRow], "another-member");
+      expect(toTicketDto(shared!, spaceBoard.ticketPrefix).teamRequestId).toBeUndefined();
+      await call("tickets/update", { id: linked, assigneeBotId: designer!.botId }, 400);
+      await call("tickets/move", { id: linked, status: "done" }, 400);
       expect(flow.tasks).toHaveLength(3);
       expect(flow.tasks).toEqual(
         tasks.map((t) =>
@@ -264,8 +311,20 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       expect(updated.decisions).toHaveLength(1);
       await decide(updated, { action: "confirm" });
       expect((await inspect(flow.id)).confirmedAt).toBeTruthy();
+      expect(await call("tickets/get", { id: linked })).toMatchObject({
+        status: "done",
+        completedAt: expect.any(String),
+      });
+      expect((await call("tickets/list", { scope: "open" })).tickets).not.toContainEqual(
+        expect.objectContaining({ id: linked }),
+      );
+      await db.ticket.update({ where: { id: assignedTicket.id }, data: { assigneeBotId: null } });
+      expect((await call("tickets/list", { forTeam: true })).tickets).toMatchObject([
+        { id: assignedTicket.id },
+      ]);
       waitOnCover = true;
       const waiting = await call("botTeams/start", {
+        ticket: { id: assignedTicket.id },
         id,
         version: 2,
         text: "Another issue",
@@ -273,6 +332,11 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         clientNonce: randomUUID(),
       });
       const withQuestion = await inspect(waiting.executionId);
+      expect(await call("tickets/get", { id: assignedTicket.id })).toMatchObject({
+        status: "blocked",
+        teamRequestId: withQuestion.id,
+      });
+      await call("preferences/update", { labToggle: { feature: "board", enabled: false } });
       expect(withQuestion.sourceExecutionId).toBe(flow.id);
       expect(withQuestion.confirmedAt).toBeUndefined();
       expect(withQuestion.decisions).toBeUndefined();
