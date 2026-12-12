@@ -101,12 +101,49 @@ function afterCompactionCursorSql(threadId: string): Prisma.Sql {
   ), -1)`;
 }
 
+export type InboundDeliveryScope = { roots: string[]; sources: string[] };
+
+/** Extra model groups are keyed to the first message, even for an event without a replay key. */
+const DELIVERY_GROUP = "delivery-group:";
+export const deliveryGroupPrefix = (firstId: string) => `${DELIVERY_GROUP}${firstId}:`;
+
+function deliveryRoot(id: string, nonce: string | null | undefined) {
+  return nonce?.startsWith(DELIVERY_GROUP) ? (nonce.split(":")[1] ?? id) : id;
+}
+
+/** Check the message itself and the inputs of the run that wrote a reply.
+ * A queued input's own runId can point to unrelated work that was busy at delivery. */
+export function siblingDeliverySql(delivery: InboundDeliveryScope) {
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM (
+      SELECT m.id
+      UNION ALL SELECT r."sourceMessageId" FROM runs r
+        WHERE m.role = 'bot' AND r.id = m."runId"
+      UNION ALL SELECT s."messageId" FROM steering_messages s
+        WHERE m.role = 'bot' AND s."runId" = m."runId"
+      UNION ALL SELECT linked.id FROM messages linked
+        WHERE m.role = 'bot' AND linked."runId" = m."runId" AND linked.role = 'user'
+          AND NOT EXISTS (SELECT 1 FROM steering_messages waiting
+            WHERE waiting."messageId" = linked.id AND waiting."runId" IS DISTINCT FROM m."runId")
+    ) inputs JOIN messages source ON source.id = inputs.id
+    WHERE source."threadId" = m."threadId" AND source."authorUserId" IS NULL
+      AND source.id NOT IN (${Prisma.join(delivery.sources)})
+      AND (${Prisma.join(
+        delivery.roots.map(
+          (root) =>
+            Prisma.sql`source.id = ${root} OR starts_with(COALESCE(source."clientNonce", ''), ${deliveryGroupPrefix(root)})`,
+        ),
+        " OR ",
+      )})
+  )`;
+}
+
 /**
  * Group turns use channel inputs and their own outputs, never private thread history.
  * `steeringMessages` is non-empty for a message still waiting for its own run, which the caller
  * leaves out of this run's history.
  */
-export async function loadRunHistoryMessages(
+export async function loadRunHistory(
   prisma: PrismaClient,
   run: { id: string; threadId: string; botId: string; userId: string },
   limit: number,
@@ -124,6 +161,7 @@ export async function loadRunHistoryMessages(
      * already knows this run will not replay earlier tool calls. Defaults to `true`.
      */
     includeToolHistory?: boolean;
+    inboundSource?: { runId: string; messageId: string };
   },
 ) {
   const includeToolHistory = options?.includeToolHistory ?? true;
@@ -187,19 +225,87 @@ export async function loadRunHistoryMessages(
         includeToolHistory,
       })
     : [];
+  // Keep the sequence numbers of other groups for the summary coverage check. Their
+  // prompts and attachments must not become inputs to this turn.
   const recentIds = new Set(recent.map((message) => message.id));
+  const siblingIds = new Set<string>();
+  let firstSiblingSeq: number | undefined;
+  let inboundDelivery: InboundDeliveryScope | undefined;
+  const inbound = options?.inboundSource;
+  if (inbound) {
+    // A continuation can cover multiple deliveries. Each has its own sibling groups.
+    const queued = await prisma.steeringMessage.findMany({
+      where: {
+        runId: inbound.runId,
+        botId: run.botId,
+        userId: run.userId,
+        originTrigger: "webhook",
+      },
+      select: { message: { select: { id: true, clientNonce: true } } },
+    });
+    const sources = new Map(queued.map(({ message }) => [message.id, message.clientNonce]));
+    if (!sources.has(inbound.messageId)) {
+      const source =
+        recent.find(({ id }) => id === inbound.messageId) ??
+        (await prisma.message.findUnique({
+          where: { id: inbound.messageId, threadId: run.threadId },
+          select: { clientNonce: true },
+        }));
+      sources.set(inbound.messageId, source?.clientNonce ?? null);
+    }
+    const roots = new Set(Array.from(sources, ([id, nonce]) => deliveryRoot(id, nonce)));
+    // Searches can reach older siblings that are no longer in the replay window.
+    inboundDelivery = { roots: [...roots], sources: [...sources.keys()] };
+    // Replies and their quoted targets may be inside the window even when the
+    // inputs they belong to are outside it. Check them together by primary key.
+    const candidates = recent.flatMap((m) => [
+      ...(m.role === "bot" && m.runId ? [m.id] : []),
+      ...(m.replyToMessageId ? [m.replyToMessageId] : []),
+      ...storedReplyQuotes(m).map((quote) => quote.messageId),
+    ]);
+    if (candidates.length) {
+      const hidden = await prisma.$queryRaw<{ id: string }[]>`
+        SELECT m.id FROM messages m WHERE m."threadId" = ${run.threadId}
+          AND m.id IN (${Prisma.join(candidates)}) AND ${siblingDeliverySql(inboundDelivery)}`;
+      for (const row of hidden) siblingIds.add(row.id);
+    }
+    // The root precedes every other group. If it has already left the window,
+    // we cannot rule out sibling instructions in a shared summary.
+    if (Array.from(roots).some((id) => !recentIds.has(id))) firstSiblingSeq = -1;
+    for (const { id, clientNonce, authorUserId, seq } of recent) {
+      // Members can supply the same prefix. Webhook deliveries have no member author.
+      if (authorUserId || sources.has(id)) continue;
+      if (!siblingIds.has(id) && !roots.has(deliveryRoot(id, clientNonce))) continue;
+      siblingIds.add(id);
+      firstSiblingSeq = Math.min(firstSiblingSeq ?? seq, seq);
+    }
+  }
   const messages = [...recent, ...earlier.filter((message) => !recentIds.has(message.id))]
     .sort((left, right) => right.seq - left.seq)
     // What a message replied to may be anyone's, so a routine reads no reply targets.
     .map((message) => ({
       ...message,
-      ...(routine
+      ...(siblingIds.has(message.id)
+        ? { siblingDelivery: true, blocks: [], toolHistory: null }
+        : {}),
+      ...(routine ||
+      siblingIds.has(message.id) ||
+      (message.replyToMessageId && siblingIds.has(message.replyToMessageId)) ||
+      (inbound && storedReplyQuotes(message).some((quote) => siblingIds.has(quote.messageId)))
         ? { replyToMessageId: null, replyQuote: null, replyQuotes: null, replyTo: null }
         : {}),
       // A result already in the recent window uses that window's replay budget.
       earlierRoutineResult: !recentIds.has(message.id),
     }));
-  return includeToolHistory ? withOwnToolHistory(prisma, run, messages) : messages;
+  return {
+    messages: includeToolHistory ? await withOwnToolHistory(prisma, run, messages) : messages,
+    firstSiblingSeq,
+    inboundDelivery,
+  };
+}
+
+export async function loadRunHistoryMessages(...args: Parameters<typeof loadRunHistory>) {
+  return (await loadRunHistory(...args)).messages;
 }
 
 /**

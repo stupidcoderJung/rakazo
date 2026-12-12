@@ -6,6 +6,8 @@ import {
 } from "@rakazo/adapter-kit";
 import type { CatalogReads, PiOAuthPersist } from "@rakazo/adapters";
 import {
+  assertInboundDisconnect,
+  assertInboundMainModel,
   assertModelProviderAllowed,
   assertPersonalCliAvailable,
   compatibleEndpointPreset,
@@ -79,7 +81,6 @@ import {
   startModelConnect,
 } from "../models/model-connect-analytics.js";
 import {
-  assertReconnectModelPins,
   modelConnectionErrorMessage,
   modelConnectionTarget,
   persistModelCredential,
@@ -127,6 +128,13 @@ export function modelsRoutes(ctx: RouterContext) {
     validateRoleChoices,
     authed,
   } = ctx;
+  const signalConnectionChange = (userId: string) =>
+    bestEffort(
+      "signal a model connection change",
+      Promise.resolve().then(() =>
+        deps.events?.publishSpaceChange?.(accountPreferencesChangesScope(userId), "preferences"),
+      ),
+    );
   const saveSignIn =
     (actor: Actor): PiOAuthPersist<ModelCredential> =>
     async (login) => {
@@ -168,13 +176,7 @@ export function modelsRoutes(ctx: RouterContext) {
           ...(login.startedAt ? { durationMs: signInDurationMs(login.startedAt) } : {}),
         });
         // The app that began the sign-in may have left; its screens read the connection again.
-        await bestEffort(
-          "signal a saved model sign-in",
-          deps.events?.publishSpaceChange?.(
-            accountPreferencesChangesScope(actor.userId),
-            "preferences",
-          ),
-        );
+        await signalConnectionChange(actor.userId);
         return saved;
       } catch (error) {
         // The member is told why a save was refused; anything else is reported generically.
@@ -235,6 +237,7 @@ export function modelsRoutes(ctx: RouterContext) {
           },
           role,
           { primary, backups },
+          (tx, target, choice) => assertInboundMainModel(tx, target, choice, true),
         );
         // The save may have replaced this Space's organization model.
         if (role === "main" && primary !== undefined)
@@ -503,8 +506,10 @@ export function modelsRoutes(ctx: RouterContext) {
                     signal.throwIfAborted();
                     const catalog = cliCatalog(login);
                     const ids = catalog.enabledModelIds;
-                    return async () => {
+                    return async (completeCliSignIn) => {
                       login.claim();
+                      let saved: ModelCredential;
+                      let oldProfileId: string | undefined;
                       try {
                         assertModelProviderAllowed(input.provider);
                         const current = await modelConnectionTarget(
@@ -535,26 +540,18 @@ export function modelsRoutes(ctx: RouterContext) {
                           ...catalog,
                           ...retained.settings,
                         };
-                        if (current) {
-                          await assertReconnectModelPins(
-                            deps,
-                            actor,
-                            input,
-                            current,
-                            secret,
-                            modelId ?? "",
-                          );
-                        }
-                        const saved = await persistModelCredential(
+                        oldProfileId = retained.oldProfileId;
+                        saved = await persistModelCredential(
                           deps,
                           actor,
                           {
                             provider: input.provider,
                             credentialId: target?.id ?? null,
                             expectedSecret: retained.expectedSecret,
-                            retireCliProfileId: retained.oldProfileId,
+                            retireCliProfileId: oldProfileId,
                             plaintext: serializeModelSecret(secret),
                             claimCliProfileId: login.profileId,
+                            completeCliSignIn,
                             modelId,
                             label:
                               input.label ??
@@ -567,37 +564,37 @@ export function modelsRoutes(ctx: RouterContext) {
                           },
                           codexCatalog,
                         );
-                        record(input.provider, {
-                          name: "model_connected",
-                          flow: signInFlow("auth-url"),
-                          durationMs: signInDurationMs(startedAt),
-                        });
-                        if (retained.oldProfileId)
-                          await bestEffort(
-                            "remove replaced CLI profile",
-                            finishOwnerCliCleanup(
-                              deps.jobs,
-                              ownerCliCleanupJob(
-                                input.provider,
-                                actor.userId,
-                                retained.oldProfileId,
-                              ),
-                            ),
-                          );
-                        await bestEffort(
-                          "signal a saved CLI connection",
-                          deps.events?.publishSpaceChange?.(
-                            accountPreferencesChangesScope(actor.userId),
-                            "preferences",
-                          ),
-                        );
-                        return saved;
                       } catch (error) {
                         await login.discard();
-                        if (error instanceof ORPCError && error.code === "BAD_REQUEST")
+                        if (
+                          (error instanceof ORPCError || error instanceof ClientError) &&
+                          error.code === "BAD_REQUEST"
+                        )
                           throw new ModelSignInError(error.message);
                         throw error;
                       }
+                      // Only a failed save can discard the new profile. Notifications and
+                      // retiring the previous generation cannot undo a connected outcome.
+                      await signalConnectionChange(actor.userId);
+                      if (oldProfileId)
+                        await bestEffort(
+                          "remove replaced CLI profile",
+                          finishOwnerCliCleanup(
+                            deps.jobs,
+                            ownerCliCleanupJob(input.provider, actor.userId, oldProfileId),
+                          ),
+                        );
+                      await bestEffort(
+                        "record a saved CLI connection",
+                        Promise.resolve().then(() =>
+                          record(input.provider, {
+                            name: "model_connected",
+                            flow: signInFlow("auth-url"),
+                            durationMs: signInDurationMs(startedAt),
+                          }),
+                        ),
+                      );
+                      return saved;
                     };
                   },
                 }
@@ -666,18 +663,14 @@ export function modelsRoutes(ctx: RouterContext) {
         assertModelProviderAllowed(input.provider);
         const modelId = usableModelId(input.modelId);
         if (!modelId) throw new ORPCError("BAD_REQUEST", { message: "Choose a model" });
+        const ownerProfiles = hasOwnerCliProfiles(input.provider);
         const isPersonalCli = connectablePersonalCli(input.provider) !== undefined;
-        if (isPersonalCli) {
-          await assertPersonalCliAvailable(
-            input.provider,
-            {
-              prisma: deps.prisma,
-              billingEnabled: deps.billing?.modelCreditsEnabled,
-              ...deps.personalCli,
-            },
-            "selection",
-          );
-        }
+        const cliDeps = {
+          prisma: deps.prisma,
+          billingEnabled: deps.billing?.modelCreditsEnabled,
+          ...deps.personalCli,
+        };
+        if (isPersonalCli) await assertPersonalCliAvailable(input.provider, cliDeps, "selection");
         // An omitted level keeps the one this model already has in the main list: on the
         // chosen connection first, then on another, as writeModelRole does.
         const savedChoices = async (
@@ -713,6 +706,8 @@ export function modelsRoutes(ctx: RouterContext) {
           return {
             preferences,
             candidates: defaultModelCredentialCandidates({
+              // A refresh can remove a model from the profile that used to offer it.
+              includeAlternatives: ownerProfiles,
               provider: input.provider,
               modelId: input.modelId,
               preferences,
@@ -721,10 +716,10 @@ export function modelsRoutes(ctx: RouterContext) {
           };
         };
         await withTransactionRetry(async () => {
-          const preparedState = await loadModelState(deps.prisma);
+          const { candidates: choices } = await loadModelState(deps.prisma);
           const preparedAuth = new Map(
             await Promise.all(
-              preparedState.candidates.map(
+              choices.map(
                 async (candidate) =>
                   [
                     candidate.secretId,
@@ -749,6 +744,11 @@ export function modelsRoutes(ctx: RouterContext) {
               ),
             ),
           );
+          // Older clients omit the credential ID. Recheck a sole host login in full.
+          const sole = choices.length === 1 ? choices[0] : undefined;
+          const auth = sole && preparedAuth.get(sole.secretId)?.auth;
+          const hostOnly = ownerProfiles && auth?.status === "ready" && auth.ownerProfile === false;
+          if (hostOnly) await assertPersonalCliAvailable(input.provider, cliDeps);
           const needsThinking =
             input.thinkingLevel === undefined
               ? (await savedChoices(deps.prisma)).some((choice) => Boolean(choice.thinkingLevel))
@@ -806,6 +806,9 @@ export function modelsRoutes(ctx: RouterContext) {
                   authFailure ??= auth.message;
                   continue;
                 }
+                // A newly added profile must also rule out switching to the server account.
+                const sameHost = hostOnly && candidates.length === 1 && candidate.id === sole?.id;
+                if (ownerProfiles && !auth.ownerProfile && !sameHost) continue;
                 // The enabled-list check and execution must use the same connection.
                 if (compatible && thinking.secret && candidate.secretId !== thinking.secret.id)
                   continue;
@@ -837,14 +840,15 @@ export function modelsRoutes(ctx: RouterContext) {
                 }
                 thinkingLevel = clampCatalogThinkingLevel(thinkingLevel, thinking.allowed);
               }
-              await writeModelRole(tx, await modelRoleTarget(tx, context.actor), "main", {
-                primary: {
-                  provider: input.provider,
-                  modelId,
-                  thinkingLevel: thinkingLevel as ThinkingLevel | null,
-                  credentialId,
-                },
-              });
+              const target = await modelRoleTarget(tx, context.actor);
+              const primary = {
+                provider: input.provider,
+                modelId,
+                thinkingLevel: thinkingLevel as ThinkingLevel | null,
+                credentialId,
+              };
+              await assertInboundMainModel(tx, target, primary);
+              await writeModelRole(tx, target, "main", { primary });
               // Older apps edit one model per connection here, so it becomes the connection's own.
               await saveModelPreference(tx, context.actor, credentialId, modelId, thinkingLevel);
             },
@@ -927,6 +931,8 @@ export function modelsRoutes(ctx: RouterContext) {
                 },
               );
               if (existing.length === 0) return;
+              if (lastConnection)
+                await assertInboundDisconnect(tx, context.actor.userId, input.provider);
               const jobs = await prepareCliDisconnect(
                 deps,
                 tx,
@@ -949,18 +955,15 @@ export function modelsRoutes(ctx: RouterContext) {
             { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
           ),
         );
+        (deps.providerCatalog ?? providerCatalogCache).invalidate(
+          canonicalPiProviderId(input.provider),
+        );
+        await signalConnectionChange(context.actor.userId);
         for (const job of cleanup ?? [])
           await bestEffort(
             "remove disconnected CLI profile",
             finishOwnerCliCleanup(deps.jobs, job),
           );
-        (deps.providerCatalog ?? providerCatalogCache).invalidate(
-          canonicalPiProviderId(input.provider),
-        );
-        await deps.events?.publishSpaceChange?.(
-          accountPreferencesChangesScope(context.actor.userId),
-          "preferences",
-        );
         return { ok: true as const };
       }),
       deployment: {

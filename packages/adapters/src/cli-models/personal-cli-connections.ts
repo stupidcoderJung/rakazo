@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { rm } from "node:fs/promises";
 import type { JobPublisher } from "@rakazo/adapter-kit";
 import type { ModelCatalogEntry } from "@rakazo/contracts";
 import { ConnectionSetupError } from "@rakazo/contracts";
@@ -20,17 +19,21 @@ import type { ProbedCliModels } from "../runtime/acp/acp-probe.js";
 import { AcpSignInRequiredError, probeAcpAgent, raceAbort } from "../runtime/acp/acp-probe.js";
 
 import { agentCli, connectableAgentClis, hasOwnerCliProfiles } from "./agent-clis.js";
+import { removeOwnerCliAccounts } from "./owner-cli-account-cleanup.js";
 import {
-  checkOwnerProfileRoot,
+  checkOwnerSignInVolume,
+  existingOwnerCliHome,
   legacyProfileDirectory,
   ownerCliHome,
+  ownerCliProfileRoot,
   ownerProfileDirectory,
+  removeProfileDirectories,
 } from "./owner-cli-profile.js";
 import { PERSONAL_CLI_BILLING_REFUSAL, personalCliAccessCheck } from "./personal-access.js";
 
 export { inboundModelRefusal } from "./agent-clis.js";
-export { removeLegacyCliAccounts, removeOwnerCliAccounts } from "./owner-cli-account-cleanup.js";
-export { hasOwnerCliProfiles };
+export { removeLegacyCliAccounts } from "./owner-cli-account-cleanup.js";
+export { hasOwnerCliProfiles, ownerCliProfileRoot, removeOwnerCliAccounts };
 
 type PersonalCliConnectionInfo = {
   descriptor: AcpAgentDescriptor;
@@ -56,16 +59,13 @@ export function connectablePersonalCli(provider: string): PersonalCliConnectionI
 
 /** Remove only the retired generation. Reconnecting creates a new profile id. */
 export async function removeOwnerCliProfile(provider: string, ownerId: string, profileId: string) {
-  const root = process.env.RAKAZO_CLI_PROFILE_ROOT;
+  const root = ownerCliProfileRoot();
   if (!root)
     throw new ConnectionSetupError("Mount the personal CLI volume to retire this profile.");
-  await checkOwnerProfileRoot(root);
-  const home = ownerProfileDirectory(root, provider, ownerId, profileId);
-  await rm(home, { recursive: true, force: true });
-  await rm(legacyProfileDirectory(root, provider, ownerId, profileId), {
-    recursive: true,
-    force: true,
-  });
+  await removeProfileDirectories(root, (volume) => [
+    ownerProfileDirectory(volume, provider, ownerId, profileId),
+    legacyProfileDirectory(volume, provider, ownerId, profileId),
+  ]);
 }
 
 export function ownerCliCleanupJob(provider: string, userId: string, profileId: string) {
@@ -77,13 +77,28 @@ export function ownerCliCleanupJob(provider: string, userId: string, profileId: 
   };
 }
 
+export function ownerCliAccountCleanupJob(userId: string) {
+  return {
+    name: "cli.profile.cleanup" as const,
+    payload: { deletedUserId: userId },
+    replaceKey: `cli.owner.cleanup:${userId}`,
+    availableAt: new Date(Date.now() + 60_000),
+  };
+}
+
 export async function finishOwnerCliCleanup(
   jobs: JobPublisher,
-  job: ReturnType<typeof ownerCliCleanupJob>,
+  job: ReturnType<typeof ownerCliCleanupJob | typeof ownerCliAccountCleanupJob>,
 ) {
-  const { provider, userId, profileId } = job.payload;
-  await removeOwnerCliProfile(provider, userId, profileId);
-  await jobs.cancel(job.replaceKey);
+  const { payload } = job;
+  try {
+    if ("deletedUserId" in payload) await removeOwnerCliAccounts(payload.deletedUserId);
+    else await removeOwnerCliProfile(payload.provider, payload.userId, payload.profileId);
+    await jobs.cancel(job.replaceKey);
+  } catch {
+    // Keep the durable backup if either the volume or the queue is unavailable.
+    await jobs.enqueue({ ...job, availableAt: new Date() });
+  }
 }
 
 export async function probeOwnerCliModels(
@@ -93,7 +108,7 @@ export async function probeOwnerCliModels(
   deps: { prisma: PrismaClient; billingEnabled?: boolean; probe?: PersonalCliProber },
   signal?: AbortSignal,
 ) {
-  const root = process.env.RAKAZO_CLI_PROFILE_ROOT;
+  const root = ownerCliProfileRoot();
   assertModelProviderAllowed(provider);
   const descriptor = connectablePersonalCli(provider)?.descriptor;
   if (
@@ -107,15 +122,10 @@ export async function probeOwnerCliModels(
   // Only reopen the profile bound to this connection. A retired profile stays retired.
   const reconnect = () =>
     new ClientError("BAD_REQUEST", "Sign in again to refresh the models on your CLI account.");
-  const home = await ownerCliHome(root, provider, ownerId, profileId, false).catch(
-    (error: unknown) => {
-      if ((error as NodeJS.ErrnoException)?.code === "ENOENT" && existsSync(root))
-        throw reconnect();
-      throw error;
-    },
-  );
+  await using profile = await existingOwnerCliHome(root, provider, ownerId, profileId);
+  if (!profile) throw reconnect();
   try {
-    return await (deps.probe ?? probeAcpAgent)(descriptor.forOwnerHome(home), { signal });
+    return await (deps.probe ?? probeAcpAgent)(descriptor.forOwnerHome(profile.home), { signal });
   } catch (error) {
     if (error instanceof AcpSignInRequiredError) throw reconnect();
     throw error;
@@ -131,7 +141,7 @@ export async function signInOwnerCli(
 ) {
   assertModelProviderAllowed(provider);
   const info = connectablePersonalCli(provider);
-  const root = process.env.RAKAZO_CLI_PROFILE_ROOT;
+  const root = ownerCliProfileRoot();
   if (
     !root ||
     !info?.descriptor.signInOwner ||
@@ -140,16 +150,17 @@ export async function signInOwnerCli(
   ) {
     throw new ConnectionSetupError("Personal CLI sign-in is unavailable.");
   }
+  await checkOwnerSignInVolume(root);
   const profileId = randomUUID();
   const cleanup = ownerCliCleanupJob(provider, ownerId, profileId);
   // Longer than the login session. Saving the credential cancels this in the same transaction.
   await deps.jobs.enqueue({ ...cleanup, availableAt: new Date(Date.now() + 24 * 60 * 60_000) });
-  const home = await ownerCliHome(root, provider, ownerId, profileId);
   const discard = () =>
     bestEffort("remove unused personal CLI profile", finishOwnerCliCleanup(deps.jobs, cleanup));
   try {
-    await info.descriptor.signInOwner(home, authorize, signal);
-    const models = await probeAcpAgent(info.descriptor.forOwnerHome(home), { signal });
+    await using profile = await ownerCliHome(root, provider, ownerId, profileId);
+    await info.descriptor.signInOwner(profile.home, authorize, signal);
+    const models = await probeAcpAgent(info.descriptor.forOwnerHome(profile.home), { signal });
     signal.throwIfAborted();
     const cancel = () => {
       void discard();
@@ -196,7 +207,7 @@ export async function personalCliCatalogEntries(deps: {
   if (deps.billingEnabled) return [];
   if (typeof deps.prisma.user?.count !== "function") return [];
   const refusal = await personalCliAccessCheck(deps)();
-  if (refusal && !process.env.RAKAZO_CLI_PROFILE_ROOT) return [];
+  if (refusal && !ownerCliProfileRoot()) return [];
   const allowlist = modelProviderAllowlist();
   const hostEligible = deps.hostEligible ?? isPersonalCliHostEligible;
   const entries: ModelCatalogEntry[] = [];
@@ -205,7 +216,16 @@ export async function personalCliCatalogEntries(deps: {
     if (!info) continue;
     if (!modelProviderAllowed(allowlist, descriptor.id)) continue;
     const personal = hasOwnerCliProfiles(descriptor.id);
-    if (personal && (await modelCreditBillingEnabled(deps))) continue;
+    if (personal) {
+      const root = ownerCliProfileRoot();
+      if (!root || (await modelCreditBillingEnabled(deps))) continue;
+      try {
+        await checkOwnerSignInVolume(root);
+      } catch {
+        // Do not fall back to the machine's own login for a broken owner volume.
+        continue;
+      }
+    }
     if (!personal && (refusal || !hostEligible())) continue;
     entries.push({
       provider: descriptor.id,

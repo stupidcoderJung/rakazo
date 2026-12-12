@@ -30,6 +30,13 @@ it("keeps single-profile cleanup distinct from account deletion", () => {
   expect(parseBackgroundJob(name, { deletedUserId: "member" }).payload).toEqual({
     deletedUserId: "member",
   });
+  const legacy = {
+    provider: "test-cli",
+    userId: "member",
+    profileId: "00000000-0000-4000-8000-000000000001",
+    afterOwnerDeletion: true,
+  };
+  expect(parseBackgroundJob(name, legacy).payload).toEqual(legacy);
   expect(() => parseBackgroundJob(name, { userId: "member" })).toThrow();
   expect(() =>
     parseBackgroundJob(name, { deletedUserId: "member", profileId: "invalid" }),

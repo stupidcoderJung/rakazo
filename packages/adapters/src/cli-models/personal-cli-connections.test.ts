@@ -1,7 +1,8 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AgentRunRequest, AgentRuntime } from "@rakazo/adapter-kit";
+import type { AgentRunRequest, AgentRuntime, JobPublisher } from "@rakazo/adapter-kit";
 import { ConnectionSetupError } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,15 +18,20 @@ import {
   validateModelAuthAvailability,
 } from "../models/model-selection.js";
 import { ANTIGRAVITY_CLI_PROVIDER_ID } from "../providers/agent-cli/antigravity/provider-id.js";
+import type { AcpAgentDescriptor } from "../runtime/acp/acp-agent.js";
+import * as acp from "../runtime/acp/acp-connection.js";
 import { AcpSignInRequiredError } from "../runtime/acp/acp-probe.js";
 import { removeLegacyCliAccounts } from "./owner-cli-account-cleanup.js";
 import { ownerCliHome } from "./owner-cli-profile.js";
 import { PERSONAL_CLI_BILLING_REFUSAL, PERSONAL_CLI_SHARED_REFUSAL } from "./personal-access.js";
 import {
   connectablePersonalCli,
+  finishOwnerCliCleanup,
+  ownerCliCleanupJob,
   personalCliCatalogEntries,
   probeOwnerCliModels,
   probePersonalCliModels,
+  signInOwnerCli,
 } from "./personal-cli-connections.js";
 import { cliModelRuntime } from "./runtime.js";
 
@@ -54,6 +60,9 @@ it("keeps legacy cleanup retryable before deleting the account when the mount is
   const enqueue = vi.fn(async () => {});
   await removeLegacyCliAccounts("member", prisma, store, enqueue);
   expect(enqueue).toHaveBeenCalledWith(provider, profileId);
+  vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", undefined);
+  await removeLegacyCliAccounts("member", prisma, store, enqueue);
+  expect(enqueue).toHaveBeenCalledTimes(2);
   enqueue.mockRejectedValueOnce(new Error("queue unavailable"));
   await expect(removeLegacyCliAccounts("member", prisma, store, enqueue)).rejects.toThrow(
     "queue unavailable",
@@ -85,23 +94,35 @@ describe("personalCliCatalogEntries", () => {
   it.skipIf(process.platform !== "linux")(
     "offers browser sign-in on an opted-in shared host while refusing a host-profile probe",
     async () => {
-      vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/profiles");
+      const root = await mkdtemp(join(tmpdir(), "profile-catalog-"));
       const deps = { prisma: fakePrisma(2), hostEligible: () => false };
-      const entries = await personalCliCatalogEntries(deps);
-      expect(entries).toEqual([
-        expect.objectContaining({
-          provider: ANTIGRAVITY_CLI_PROVIDER_ID,
-          signIn: "auth-url",
-          auth: "oauth",
-        }),
-      ]);
-      expect(entries[0]?.cliSetup).toBeUndefined();
-      await expect(probePersonalCliModels(ANTIGRAVITY_CLI_PROVIDER_ID, deps)).rejects.toThrow(
-        PERSONAL_CLI_SHARED_REFUSAL,
-      );
-      await expect(
-        personalCliCatalogEntries({ ...deps, prisma: fakePrisma(2, true) }),
-      ).resolves.toEqual([]);
+      try {
+        vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", join(root, "missing"));
+        await expect(personalCliCatalogEntries(deps)).resolves.toEqual([]);
+        vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", root);
+        await chmod(root, 0o755);
+        await expect(personalCliCatalogEntries(deps)).resolves.toEqual([]);
+        await chmod(root, 0o700);
+        await expect(personalCliCatalogEntries(deps)).resolves.toEqual([]);
+        await mkdir(join(root, ".rakazo-cli-volume"), { mode: 0o700 });
+        const entries = await personalCliCatalogEntries(deps);
+        expect(entries).toEqual([
+          expect.objectContaining({
+            provider: ANTIGRAVITY_CLI_PROVIDER_ID,
+            signIn: "auth-url",
+            auth: "oauth",
+          }),
+        ]);
+        expect(entries[0]?.cliSetup).toBeUndefined();
+        await expect(probePersonalCliModels(ANTIGRAVITY_CLI_PROVIDER_ID, deps)).rejects.toThrow(
+          PERSONAL_CLI_SHARED_REFUSAL,
+        );
+        await expect(
+          personalCliCatalogEntries({ ...deps, prisma: fakePrisma(2, true) }),
+        ).resolves.toEqual([]);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
     },
   );
 
@@ -233,13 +254,16 @@ describe("CLI stored model connection", () => {
     });
     const primary = row("primary");
     const other = row("other");
+    const host = row("host");
     const snapshot = (id: string) =>
       serializeModelSecret({ kind: "cli", profileId: id, enabledModelIds: [id] });
     const prisma = {
       userModelCredential: {
-        findFirst: async ({ where }: { where: { id: string } }) =>
-          where.id === primary.id ? { ...primary, userPreferences: [] } : null,
-        findMany: async () => [primary, other],
+        findFirst: async ({ where }: { where: { id: string } }) => {
+          const match = [primary, host].find((candidate) => candidate.id === where.id);
+          return match ? { ...match, userPreferences: [] } : null;
+        },
+        findMany: async () => [primary, other, host],
       },
       userModelPreference: {
         findMany: async () => [
@@ -249,7 +273,10 @@ describe("CLI stored model connection", () => {
       secret: {
         findFirst: async ({ where }: { where: { id: string } }) => ({
           id: where.id,
-          ciphertext: snapshot(where.id),
+          ciphertext:
+            where.id === host.id
+              ? serializeModelSecret({ kind: "cli", enabledModelIds: ["host-only"] })
+              : snapshot(where.id),
         }),
       },
     } as unknown as PrismaClient;
@@ -266,6 +293,9 @@ describe("CLI stored model connection", () => {
     expect((await resolve("other"))?.id).toBe(other.id);
     expect((await resolve("other", primary.id))?.id).toBe(primary.id);
     expect(await resolve("removed")).toBeNull();
+    // A stale personal catalog must not silently switch the funding account.
+    expect(await resolve("host-only")).toBeNull();
+    expect((await resolve("host-only", host.id))?.id).toBe(host.id);
     expect(
       modelCredentialDto({ ...primary, defaultModel: "other" }, snapshot(primary.id))
         .enabledModelIds,
@@ -337,6 +367,65 @@ describe("cliModelRuntime", () => {
     executeTool: vi.fn(),
   });
 
+  it.skipIf(process.platform !== "linux")(
+    "checks Space membership again at launch for a queued summary",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "summary-cli-"));
+      const start = vi.spyOn(acp, "startAcpAgent").mockImplementation(() => {
+        throw new Error("mock CLI started");
+      });
+      try {
+        vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", root);
+        await mkdir(join(root, ".rakazo-cli-volume"), { mode: 0o700 });
+        const home = await ownerCliHome(root, ANTIGRAVITY_CLI_PROVIDER_ID, "member", "fixture");
+        await home[Symbol.asyncDispose]();
+        const prisma = fakePrisma(1);
+        let member = false;
+        const lookup = async (query: TemplateStringsArray) =>
+          query.join("").includes("space_members") && !member ? [] : [{ id: "connection" }];
+        Object.assign(prisma, {
+          userModelCredential: { findFirst: async () => ({ id: "connection" }) },
+          thread: { findFirst: async () => ({ id: "thread-1" }) },
+          run: {
+            findFirst: async () => ({
+              id: "source",
+              userId: "member",
+              trigger: "user",
+              status: "completed",
+            }),
+          },
+          $transaction: (work: (tx: unknown) => Promise<unknown>) => work({ $queryRaw: lookup }),
+        });
+        const runtime = cliModelRuntime(
+          { defaultProvider: "fixture", defaultModel: "default", deploymentModelConfigured: false },
+          fallback,
+          { prisma, billingEnabled: false },
+        );
+        const request = sampleRequest(ANTIGRAVITY_CLI_PROVIDER_ID);
+        request.model.connectionId = "connection";
+        request.model.cliProfile = { ownerId: "member", profileId: "fixture", secretId: "sealed" };
+        request.auxiliaryResource = {
+          kind: "compaction",
+          spaceId: "space",
+          requesterId: "member",
+          sourceRunId: "source",
+        };
+        request.usageOperationKind = "compaction";
+        const run = async () => {
+          for await (const event of runtime.run(request, {})) return event;
+        };
+        await expect(run()).rejects.toMatchObject({ kind: "FORBIDDEN" });
+        expect(start).not.toHaveBeenCalled();
+        member = true;
+        await expect(run()).rejects.toThrow("mock CLI started");
+        expect(start).toHaveBeenCalledOnce();
+      } finally {
+        start.mockRestore();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("wraps connectable personal CLIs even when another deployment model is configured, but not when billing is enabled", async () => {
     const personal = cliModelRuntime(
       {
@@ -365,6 +454,49 @@ describe("cliModelRuntime", () => {
     expect(hosted).toBe(fallback);
   });
 
+  it.skipIf(process.platform !== "linux")(
+    "distinguishes an unavailable volume from a lost profile without exposing paths or spending a backup",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "missing-cli-"));
+      try {
+        vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", root);
+        const prisma = fakePrisma(1);
+        Object.assign(prisma, {
+          userModelCredential: { findFirst: async () => ({ id: "connection" }) },
+          run: { findFirst: async () => ({ id: "run-1", userId: "member", trigger: "user" }) },
+        });
+        const runtime = cliModelRuntime(
+          { defaultProvider: "fixture", defaultModel: "default", deploymentModelConfigured: false },
+          fallback,
+          { prisma, billingEnabled: false },
+        );
+        const request = sampleRequest(ANTIGRAVITY_CLI_PROVIDER_ID);
+        request.model.connectionId = "connection";
+        request.model.cliProfile = { ownerId: "member", profileId: "lost", secretId: "sealed" };
+        const resolve = vi.fn();
+        request.fallbackModels = [{ provider: "fixture", id: "other" }];
+        request.resolveFallbackModel = resolve;
+        const start = async () => {
+          for await (const event of runtime.run(request, {})) return event;
+        };
+        await mkdir(join(root, ".rakazo-cli-volume"), { mode: 0o700 });
+        await expect(start()).rejects.toMatchObject({
+          kind: "FORBIDDEN",
+          message: expect.not.stringContaining(root),
+        });
+        vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", join(root, "unmounted"));
+        await expect(start()).rejects.toMatchObject({
+          kind: "SERVICE_UNAVAILABLE",
+          message: expect.not.stringContaining(root),
+        });
+        expect(resolve).not.toHaveBeenCalled();
+        expect(await readdir(root)).toEqual([".rakazo-cli-volume"]);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("rejects CLI models absent from the stored enabledModelIds snapshot", () => {
     const plaintext = serializeModelSecret({
       kind: "cli",
@@ -380,6 +512,117 @@ describe("cliModelRuntime", () => {
 });
 
 it.skipIf(process.platform !== "linux")(
+  "never creates a profile on an empty unmounted path",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "profile-unmounted-"));
+    try {
+      await expect(
+        ownerCliHome(root, ANTIGRAVITY_CLI_PROVIDER_ID, "member", "profile"),
+      ).rejects.toThrow();
+      expect(await readdir(root)).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "advances the retired login backup when inline removal fails after commit",
+  async () => {
+    vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", undefined);
+    const job = ownerCliCleanupJob(ANTIGRAVITY_CLI_PROVIDER_ID, "fixture", "fixture-login");
+    const enqueue = vi.fn().mockResolvedValue(undefined);
+    const cancel = vi.fn();
+    await finishOwnerCliCleanup({ enqueue, cancel } as unknown as JobPublisher, job);
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith({ ...job, availableAt: expect.any(Date) });
+    expect(enqueue.mock.calls[0]![0].availableAt.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(cancel).not.toHaveBeenCalled();
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "advances the same backup job immediately when an abandoned login cannot be removed",
+  async () => {
+    const root = await mkdtemp(join(tmpdir(), "profile-discard-"));
+    vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", root);
+    const provider = ANTIGRAVITY_CLI_PROVIDER_ID;
+    const descriptor = connectablePersonalCli(provider)!.descriptor;
+    const failure = new Error("fixture sign-in stopped");
+    const signIn = vi.spyOn(descriptor, "signInOwner").mockImplementation(async () => {
+      await chmod(root, 0o755);
+      throw failure;
+    });
+    const enqueue = vi.fn().mockResolvedValue(undefined);
+    const jobs = { enqueue, cancel: vi.fn() } as unknown as JobPublisher;
+    try {
+      await mkdir(join(root, ".rakazo-cli-volume"), { mode: 0o700 });
+      await expect(
+        signInOwnerCli(
+          provider,
+          "member",
+          { prisma: fakePrisma(2), jobs },
+          vi.fn(),
+          new AbortController().signal,
+        ),
+      ).rejects.toBe(failure);
+      expect(signIn).toHaveBeenCalledOnce();
+      expect(enqueue).toHaveBeenCalledTimes(2);
+      const [backup, immediate] = enqueue.mock.calls.map(([job]) => job);
+      expect(backup.availableAt.getTime()).toBeGreaterThan(Date.now());
+      expect(immediate).toMatchObject({ payload: backup.payload, replaceKey: backup.replaceKey });
+      expect(immediate.availableAt.getTime()).toBeLessThanOrEqual(Date.now());
+      expect(jobs.cancel).not.toHaveBeenCalled();
+    } finally {
+      signIn.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "keeps a verified profile across a mount change and refuses the stale underlying copy",
+  async () => {
+    const work = await mkdtemp(join(tmpdir(), "fixture-volume-"));
+    const root = join(work, "profiles");
+    const provider = ANTIGRAVITY_CLI_PROVIDER_ID;
+    vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", root);
+    try {
+      await mkdir(root, { mode: 0o700 });
+      await mkdir(join(root, ".rakazo-cli-volume"), { mode: 0o700 });
+      await using _created = await ownerCliHome(root, provider, "member", "profile");
+      const probe = vi.fn(async (agent: AcpAgentDescriptor) => {
+        await rename(root, join(work, "mounted"));
+        await mkdir(root, { mode: 0o700 });
+        const { env } = await agent.launch({
+          files: work,
+          instructions: "",
+          toolServer: "",
+          env: {},
+        });
+        execFileSync(
+          process.execPath,
+          ["-e", 'require("node:fs").accessSync(process.env.HOME + "/run")'],
+          { env },
+        );
+        return { models: [{ id: "choice", label: "Choice" }] };
+      });
+      const deps = { prisma: fakePrisma(2), probe };
+      await expect
+        .soft(probeOwnerCliModels(provider, "member", "profile", deps))
+        .resolves.toHaveProperty("models");
+      await rename(join(work, "mounted"), root);
+      await rename(join(root, ".rakazo-cli-volume"), join(work, "marker"));
+      await expect(probeOwnerCliModels(provider, "member", "profile", deps)).rejects.toMatchObject({
+        kind: "SERVICE_UNAVAILABLE",
+      });
+      expect(probe).toHaveBeenCalledOnce();
+    } finally {
+      await rm(work, { recursive: true, force: true });
+    }
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
   "refreshes only an existing owner's profile without starting another login",
   async () => {
     const root = await mkdtemp(join(tmpdir(), "rakazo-profile-refresh-"));
@@ -389,7 +632,12 @@ it.skipIf(process.platform !== "linux")(
     const probe = vi.fn(async () => models);
     const deps = { prisma: fakePrisma(2), probe };
     try {
-      await ownerCliHome(root, provider, "member", "profile");
+      await expect(probeOwnerCliModels(provider, "member", "profile", deps)).rejects.toMatchObject({
+        kind: "SERVICE_UNAVAILABLE",
+      });
+      expect(probe).not.toHaveBeenCalled();
+      await mkdir(join(root, ".rakazo-cli-volume"), { mode: 0o700 });
+      await using _created = await ownerCliHome(root, provider, "member", "profile");
       await expect(probeOwnerCliModels(provider, "member", "profile", deps)).resolves.toEqual(
         models,
       );

@@ -2484,6 +2484,81 @@ describe("PiOAuthLogins across API processes", () => {
     vi.useRealTimers();
   });
 
+  it("releases a subscription that finishes opening after the CLI failed", async () => {
+    vi.useFakeTimers();
+    const fixture = handoffStore();
+    const realtime = new InMemoryRealtimeFanout();
+    const subscribed = deferred<void>();
+    const resume = deferred<void>();
+    const exit = deferred<never>();
+    const stop = vi.fn(async () => {});
+    vi.spyOn(realtime, "subscribe").mockImplementation(async () => {
+      subscribed.resolve();
+      await resume.promise;
+      return stop;
+    });
+    const { logins } = apiProcess({ ...fixture.store!, realtime });
+    try {
+      const starting = logins.begin({
+        ...member,
+        provider: ANTIGRAVITY_CLI_PROVIDER_ID,
+        persist: vi.fn(),
+        cliLogin: async (authorize) => {
+          void authorize("https://example.test/sign-in").catch(() => {});
+          return exit.promise;
+        },
+      });
+      await subscribed.promise;
+      exit.reject(new Error("CLI stopped"));
+      await vi.advanceTimersByTimeAsync(0);
+      resume.resolve();
+      const { loginId } = await starting;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fixture.rows.get(loginId)?.status).toBe("failed");
+      const update = vi.mocked(fixture.store!.prisma.modelOAuthSession.updateMany);
+      update.mockClear();
+      await vi.advanceTimersByTimeAsync(SIGN_IN_LEASE_RENEW_MS * 2);
+      expect(update).not.toHaveBeenCalled();
+      expect(stop).toHaveBeenCalledOnce();
+    } finally {
+      await logins.abortAll();
+      await realtime.close();
+    }
+  });
+
+  it.each(["catalog", "handoff"])(
+    "discards an authorized CLI profile on %s failure before save",
+    async (stage) => {
+      const { rows, store } = handoffStore();
+      const logins = apiProcess(store).logins;
+      const discard = vi.fn();
+      const save = vi.fn();
+      try {
+        const { loginId } = await logins.begin({
+          ...member,
+          provider: ANTIGRAVITY_CLI_PROVIDER_ID,
+          persist: vi.fn(),
+          cliLogin: async (authorize, signal) => {
+            await authorize("https://example.test/sign-in");
+            signal.addEventListener("abort", discard, { once: true });
+            if (stage === "catalog") throw new Error("No models");
+            vi.mocked(store!.prisma.modelOAuthSession.updateMany).mockRejectedValueOnce(
+              new Error("Save claim failed"),
+            );
+            return save;
+          },
+        });
+        await logins.submit(loginId, member, "fixture-code", vi.fn());
+        await vi.waitFor(() => expect(rows.get(loginId)?.status).toBe("failed"));
+        expect(save).not.toHaveBeenCalled();
+        expect(discard).toHaveBeenCalledOnce();
+      } finally {
+        await logins.abortAll();
+      }
+      expect(discard).toHaveBeenCalledOnce();
+    },
+  );
+
   it("delivers a CLI login code to its owner on another API process", async () => {
     const fixture = handoffStore();
     const realtime = new InMemoryRealtimeFanout();
@@ -2491,7 +2566,16 @@ describe("PiOAuthLogins across API processes", () => {
     const starter = apiProcess(store).logins;
     const receiver = apiProcess(store).logins;
     const persist = vi.fn();
-    const saveProfile = vi.fn(async () => "owner-profile");
+    const afterCommit = deferred<void>();
+    const saveProfile = vi.fn(
+      async (
+        connected: (tx: Pick<PrismaClient, "modelOAuthSession">, result: string) => Promise<void>,
+      ) => {
+        await connected(store.prisma, "owner-profile");
+        await afterCommit.promise;
+        return "owner-profile";
+      },
+    );
     try {
       const { loginId } = await starter.begin({
         ...member,
@@ -2507,11 +2591,13 @@ describe("PiOAuthLogins across API processes", () => {
       ).rejects.toThrow();
       expect(fixture.secrets.put).not.toHaveBeenCalled();
       await receiver.submit(loginId, member, "owner-code", persist);
+      // The API holding the sign-in may stop immediately after the profile commits.
       await vi.waitFor(() => expect(fixture.rows.get(loginId)?.status).toBe("connected"));
       expect(saveProfile).toHaveBeenCalledTimes(1);
       expect(persist).not.toHaveBeenCalled();
       expect(await receiver.finish(loginId, member)).toMatchObject({ value: "owner-profile" });
     } finally {
+      afterCommit.resolve();
       await starter.abortAll();
       await receiver.abortAll();
       await realtime.close();

@@ -1,11 +1,51 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
+import { MessageBlock } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
-import { scheduledRunNonce } from "../routines/routine-coalescing.js";
+import { currentDbContext, routineActorVisibleWhere, runAsSystem } from "@rakazo/db";
+import { USER_CLOUD_AGENT_KEY_PREFIX } from "../cloud-agents/cloud-agent-factory.js";
+import { routineTestRunNonce, scheduledRunNonce } from "../routines/routine-coalescing.js";
 import {
   isDelegatedRun,
   loadRunOrigin,
   retiredByTypedAnswer,
 } from "../runs/lifecycle/run-origin.js";
+import { ownerAssignedTicket } from "../tasks/ticket-wake.js";
+
+/** Only a deployment connection accepts replies from another bot. The poller
+ * records the exact reply run on each wake, even if a newer reply follows. */
+async function crossBotCloudReply(
+  prisma: PrismaClient,
+  wake: {
+    clientNonce: string | null;
+    userId: string;
+    spaceId: string;
+    botId: string;
+    threadId: string;
+  },
+) {
+  const match = /^cloud-agent-wake-run:([^:]+):([1-9]\d*)$/.exec(wake.clientNonce ?? "");
+  if (!match) return false;
+  const agent = await prisma.cloudAgent.findUnique({
+    where: { id: match[1]! },
+    select: {
+      providerKey: true,
+      userId: true,
+      spaceId: true,
+      botId: true,
+      threadId: true,
+      wakeGeneration: true,
+    },
+  });
+  return (
+    agent &&
+    agent.userId === wake.userId &&
+    agent.spaceId === wake.spaceId &&
+    agent.botId === wake.botId &&
+    agent.threadId === wake.threadId &&
+    agent.wakeGeneration >= Number(match[2]) &&
+    !agent.providerKey.startsWith(USER_CLOUD_AGENT_KEY_PREFIX)
+  );
+}
 
 /** A shared bot's model preference alone never authorizes spending someone's personal plan. */
 export async function ownerCliRun(prisma: PrismaClient, request: AgentRunRequest, ownerId: string) {
@@ -37,17 +77,24 @@ export async function ownerCliRun(prisma: PrismaClient, request: AgentRunRequest
     if (!thread) return false;
   }
   if (resource?.kind === "pageRevision") {
-    return Boolean(
-      await prisma.pageRevisionRequest.findFirst({
+    const tenant = currentDbContext();
+    if (tenant?.kind !== "tenant" || tenant.userId !== ownerId) return false;
+    // Revision requests are system-only. Limit this lookup to the owner's
+    // pending request on their own page in the current Space.
+    const revision = await runAsSystem("verify the page owner's CLI revision request", () =>
+      prisma.pageRevisionRequest.findFirst({
         where: {
           id: resource.requestId,
           requesterId: ownerId,
           status: "pending",
-          comment: { page: { userId: ownerId, botId: request.botId, space } },
+          comment: {
+            page: { userId: ownerId, botId: request.botId, spaceId: tenant.spaceId, space },
+          },
         },
         select: { id: true },
       }),
     );
+    return Boolean(revision);
   }
   const scope = { botId: request.botId, userId: ownerId, space };
   const select = {
@@ -57,10 +104,12 @@ export async function ownerCliRun(prisma: PrismaClient, request: AgentRunRequest
     threadId: true,
     userId: true,
     trigger: true,
+    taskId: true,
     status: true,
     clientNonce: true,
     routineId: true,
     delegatedFromRunId: true,
+    sourceMessageId: true,
     sourceMessage: { select: { authorUserId: true, role: true } },
   } as const;
   let origin = await prisma.run.findFirst({
@@ -77,7 +126,60 @@ export async function ownerCliRun(prisma: PrismaClient, request: AgentRunRequest
   while (origin) {
     if (origin.userId !== ownerId || seen.has(origin.id)) return false;
     seen.add(origin.id);
-    if (isDelegatedRun(origin.trigger)) {
+    if (origin.trigger === "follow_up" && origin.sourceMessage?.role === "bot") {
+      // Direct handoffs record their sender on the receiving run, never on the public message.
+      if (!origin.sourceMessageId) return false;
+      const message = await prisma.message.findFirst({
+        where: { id: origin.sourceMessageId, threadId: origin.threadId, role: "bot" },
+        select: { botId: true, runId: true, clientNonce: true, blocks: true },
+      });
+      const senderRunId = message?.runId ?? origin.delegatedFromRunId;
+      if (
+        !senderRunId ||
+        !message?.botId ||
+        message.botId === origin.botId ||
+        !(message.runId
+          ? message.clientNonce === `group-handoff:${message.runId}`
+          : message.clientNonce?.startsWith("group-handoff:")) ||
+        !Array.isArray(message.blocks)
+      )
+        return false;
+      const block = MessageBlock.safeParse(message.blocks[0]).data;
+      if (
+        block?.kind !== "handoff" ||
+        block.fromBotId !== message.botId ||
+        block.toBotId !== origin.botId
+      )
+        return false;
+      const group = {
+        archivedAt: null,
+        AND: [message.botId, origin.botId].map((botId) => ({
+          members: { some: { botId, bot: { archivedAt: null } } },
+        })),
+      };
+      if (
+        !message.runId &&
+        !(await prisma.thread.findFirst({
+          where: { id: origin.threadId, spaceId: origin.spaceId, group },
+          select: { id: true },
+        }))
+      )
+        return false;
+      origin = await prisma.run.findFirst({
+        where: {
+          id: senderRunId,
+          userId: ownerId,
+          spaceId: origin.spaceId,
+          space,
+          botId: message.botId,
+          status: { in: ["running", "completed"] },
+          ...(message.runId
+            ? { threadId: origin.threadId, thread: { group } }
+            : { thread: { groupId: null } }),
+        },
+        select,
+      });
+    } else if (isDelegatedRun(origin.trigger)) {
       origin = await loadRunOrigin(prisma, origin);
     } else if (
       ["cloud_agent", "media", "phone_call", "purchase", "spawn"].includes(origin.trigger)
@@ -92,29 +194,63 @@ export async function ownerCliRun(prisma: PrismaClient, request: AgentRunRequest
         : null;
       const botId = spawn ? parent?.parentBotId : origin.botId;
       if (!botId) return false;
+      const wake = origin;
+      const cloud = wake.trigger === "cloud_agent";
       origin = await prisma.run.findFirst({
         where: {
           userId: ownerId,
           space,
-          botId,
+          ...(!cloud ? { botId } : {}),
           id: origin.delegatedFromRunId,
           spaceId: origin.spaceId,
-          ...(spawn ? {} : { threadId: origin.threadId }),
+          ...(spawn || cloud ? {} : { threadId: origin.threadId }),
         },
         select,
       });
+      if (
+        cloud &&
+        origin &&
+        origin.botId !== wake.botId &&
+        !(await crossBotCloudReply(prisma, wake))
+      )
+        return false;
       if (origin?.status === "cancelled" && !(await retiredByTypedAnswer(prisma, origin)))
         return false;
     } else break;
   }
   if (!origin) return false;
+  if (origin.trigger === "tickets") return ownerAssignedTicket(prisma, origin);
   if (origin.trigger === "routine") {
-    // Only a continuation can use the scheduler's durable proof after automatic deletion.
+    // An unread handover is requeued with its original message. The scheduler's
+    // completed run, not the steering row alone, proves who authorized the work.
+    if (!origin.routineId && !origin.clientNonce && origin.sourceMessageId) {
+      origin = await prisma.run.findFirst({
+        where: {
+          id: { not: origin.id },
+          userId: ownerId,
+          spaceId: origin.spaceId,
+          threadId: origin.threadId,
+          botId: origin.botId,
+          sourceMessageId: origin.sourceMessageId,
+          trigger: "routine",
+          status: "completed",
+        },
+        orderBy: { createdAt: "asc" },
+        select,
+      });
+      if (!origin) return false;
+    }
+    const manual = origin.clientNonce?.startsWith(routineTestRunNonce(origin, ""));
+    // After deletion a manual run proves consent only for its own summary.
+    // Daily check-ins default on and any member can enable them on a shared bot.
     if (!origin.routineId)
       return (
         origin.id !== request.runId &&
         origin.status === "completed" &&
-        Boolean(scheduledRunNonce(origin.clientNonce))
+        (Boolean(scheduledRunNonce(origin.clientNonce)) ||
+          (resource?.kind === "compaction" &&
+            resource.sourceRunId === origin.id &&
+            manual === true))
       );
     return Boolean(
       await prisma.routine.findFirst({
@@ -122,7 +258,9 @@ export async function ownerCliRun(prisma: PrismaClient, request: AgentRunRequest
           id: origin.routineId,
           spaceId: origin.spaceId,
           botId: origin.botId,
-          userId: ownerId,
+          // Run now and chat mentions spend the caller's plan. Automatic work
+          // still requires the routine to belong to the account being used.
+          ...(manual ? routineActorVisibleWhere(ownerId) : { userId: ownerId }),
         },
         select: { id: true },
       }),

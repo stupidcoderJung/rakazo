@@ -133,11 +133,15 @@ export class ModelSignInError extends Error {
 
 type SignInActor = { userId: string; spaceId: string };
 
+type SaveCli<T> = (
+  connected: (tx: Pick<Prisma.TransactionClient, "modelOAuthSession">, result: T) => Promise<void>,
+) => Promise<T>;
+
 type BeginInput<T> = SignInActor & {
   cliLogin?: (
     authorize: (url: string) => Promise<string>,
     signal: AbortSignal,
-  ) => Promise<() => Promise<T>>;
+  ) => Promise<SaveCli<T>>;
   provider: string;
   persist: PiOAuthPersist<T>;
   credentialId?: string | null;
@@ -528,7 +532,8 @@ export class PiOAuthLogins<T = unknown> {
       });
     });
     session.stored = true;
-    if (input.cliLogin && handoff.realtime) {
+    const pending = () => this.pending.get(session.id) === session && session.state === "pending";
+    if (input.cliLogin && handoff.realtime && pending()) {
       session.stopCliSubscription = await handoff.realtime.subscribe(
         cliSignInTopic(session.id),
         () => {
@@ -536,7 +541,10 @@ export class PiOAuthLogins<T = unknown> {
         },
       );
     }
-    if (mode === "device-code" || input.cliLogin) this.holdLease(session);
+    // The CLI may have exited or been cancelled while subscribe was opening. Its
+    // earlier teardown could not close a subscription that had not returned yet.
+    if (!pending()) this.releaseLease(session);
+    else if (mode === "device-code" || input.cliLogin) this.holdLease(session);
     // Cancelled, replaced or disconnected while saving: no process may resume it.
     if (this.pending.get(session.id) !== session) {
       await this.forgetRow(session, { ended: session.stoppedAs ?? "cancelled" });
@@ -693,7 +701,7 @@ export class PiOAuthLogins<T = unknown> {
 
   private async finalize(
     session: Session<T>,
-    credential: OAuthCredential | (() => Promise<T>),
+    credential: OAuthCredential | SaveCli<T>,
   ): Promise<void> {
     await session.setup.promise;
     if (this.pending.get(session.id) !== session || session.state !== "pending") return;
@@ -715,7 +723,21 @@ export class PiOAuthLogins<T = unknown> {
       // The request that started the sign-in may be long gone; save as its member.
       const value = await runAsTenant({ userId: session.userId, spaceId: session.spaceId }, () =>
         typeof credential === "function"
-          ? credential()
+          ? credential(async (tx, result) => {
+              // Save the polling result with the profile claim. No second process
+              // should see an interrupted login after that transaction commits.
+              if (!session.stored) return;
+              const written = await tx.modelOAuthSession.updateMany({
+                where: { ...rowOf(session), provider: session.provider, status: "saving" },
+                data: {
+                  status: "connected",
+                  result: result as Prisma.InputJsonValue,
+                  ciphertext: null,
+                  leaseExpiresAt: null,
+                },
+              });
+              if (written.count !== 1) throw new ModelSignInError(SIGN_IN_INTERRUPTED);
+            })
           : session.persist({
               credential,
               provider: session.provider,
@@ -734,10 +756,11 @@ export class PiOAuthLogins<T = unknown> {
       session.result = value;
       session.state = "connected";
       if (
-        await this.writeOutcome(session, {
+        typeof credential === "function" ||
+        (await this.writeOutcome(session, {
           status: "connected",
           result: value as Prisma.InputJsonValue,
-        })
+        }))
       )
         logModelSignIn(session, "connected");
     } catch (error) {
@@ -750,6 +773,8 @@ export class PiOAuthLogins<T = unknown> {
         getLogger().error("model sign-in not saved", error, { "model.sign_in.id": session.id });
       session.state = "failed";
       session.error = refusal ? refusal.message : SIGN_IN_SAVE_FAILED;
+      // A failed save claim never reaches the callback that takes ownership of a CLI login.
+      if (typeof credential === "function") session.abort.abort();
       if (await this.writeOutcome(session, { status: "failed", error: session.error })) {
         this.report(this.pendingOf(session), { reason: "save_failed" }, session.id);
       }
@@ -771,6 +796,7 @@ export class PiOAuthLogins<T = unknown> {
     const end = signInFailure(message);
     session.state = "failed";
     session.error = signInFailureText(end);
+    if (agentCli(session.provider)?.signInOwner) session.abort.abort();
     this.releaseLease(session);
     await session.setup.promise;
     if (

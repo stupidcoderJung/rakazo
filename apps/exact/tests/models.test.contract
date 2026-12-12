@@ -166,7 +166,7 @@ test "disconnecting a provider asks first and says what it takes with it" on web
   expect tree missing "connection-k1"
 
 test "a subscription signs in with the code its page shows" on web, macos
-  answer fetch "https://rakazo.test/rpc/models/list" with 200 {"json": [{"provider": "acme", "providerName": "Acme", "id": "acme-swift", "label": "Swift"}, {"provider": "orbit", "providerName": "Orbit", "id": "orbit-one", "label": "One", "auth": "oauth", "signIn": "auth-url", "oauthLabel": "Sign in with Orbit"}]}
+  answer fetch "https://rakazo.test/rpc/models/list" with 200 {"json": [{"provider": "acme", "providerName": "Acme", "id": "acme-swift", "label": "Swift"}, {"provider": "orbit", "providerName": "Orbit", "id": "orbit-one", "label": "One", "auth": "oauth", "cliRuntime": true, "signIn": "auth-url", "oauthLabel": "Sign in with Orbit"}]}
   answer fetch "https://rakazo.test/rpc/models/forRole" with 200 {"json": [{"provider": "acme", "providerName": "Acme", "id": "acme-swift", "label": "Swift"}]}
   answer fetch "https://rakazo.test/rpc/models/credentials" with 200 {"json": [{"id": "k1", "provider": "acme", "label": "Acme", "modelId": "acme-swift", "hasKey": true}]}
   answer fetch "https://rakazo.test/rpc/models/role" with 200 {"json": {"primary": {"provider": "acme", "modelId": "acme-swift", "credentialId": "k1"}, "backups": []}}
@@ -274,6 +274,20 @@ test "a model a compatible server does not list can be typed" on web, macos
   tap "compatible-model-2"
   type "connection-model" "unlisted-7"
   expect enabled "connection-save"
+
+test "a subscription lists the models on that login without settings links" on web, macos
+  answer fetch "https://rakazo.test/rpc/models/list" with 200 {"json": [{"provider": "orbit", "providerName": "Orbit", "id": "choice", "label": "Choice", "auth": "oauth", "cliRuntime": true, "signIn": "auth-url"}]}
+  answer fetch "https://rakazo.test/rpc/models/credentials" with 200 {"json": [{"id": "k3", "provider": "orbit", "label": "Orbit", "authKind": "cli", "modelId": "choice", "enabledModelIds": ["choice"], "modelLabels": {"choice": "Account choice"}, "modelSettingsReadOnly": true, "hasKey": false}]}
+  type "server" "rakazo.test"
+  type "email" "ada@rakazo.test"
+  type "password" "correct-password"
+  tap "sign-in-submit"
+  clock data
+  type "home" "/settings/models/connection/k3"
+  clock data
+  clock settle
+  expect text "connection-offered-0" == "Account choice"
+  expect tree missing "connection-model-0"
 
 test "a model's own settings save, and a limit out of range says why" on web, macos
   answer fetch "https://rakazo.test/rpc/models/list" with 200 {"json": [{"provider": "openai-compatible", "providerName": "Custom server", "id": "custom", "label": "Custom", "placeholder": true}]}

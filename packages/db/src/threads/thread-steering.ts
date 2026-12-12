@@ -4,6 +4,7 @@ import {
   BACKGROUND_RUN_TRIGGERS,
   blocksToAgentHistoryText,
   CHAT_WAITING_RUN_TRIGGERS,
+  groupByRoutineModel,
   HELPER_RESULT_TRIGGER,
   isConversationalRun,
   messagingChannelId,
@@ -369,9 +370,12 @@ export async function createPendingSteeringRun(
     automatic = false;
   }
   const userId = pending.find((item) => steeringOrigin(item) === origin)!.userId;
-  const batch = pending.filter((item) => steeringOrigin(item) === origin && item.userId === userId);
+  // Leave the other models pending for their own continuations.
+  const batch = groupByRoutineModel(
+    pending.filter((item) => steeringOrigin(item) === origin && item.userId === userId),
+  )[0]!;
   const source = batch.at(-1)!;
-  const modelPin = continuationModelPin(batch);
+  const { modelProvider, modelId, thinkingLevel } = source;
   const task = await tx.task.create({
     data: {
       spaceId: input.spaceId,
@@ -402,38 +406,24 @@ export async function createPendingSteeringRun(
           ? "follow_up"
           : "messaging",
       sourceMessageId: source.message.id,
-      ...(modelPin ?? {}),
+      ...(modelProvider && modelId
+        ? { modelProvider, modelId, thinkingLevel: thinkingLevel ?? null, modelPinned: true }
+        : {}),
     },
   });
+  // Completion deletes steering and the run only retains its newest source.
+  // Link every webhook input to the turn that actually handled it.
+  if (origin === "webhook") {
+    await tx.message.updateMany({
+      where: { threadId: input.threadId, id: { in: batch.map(({ message }) => message.id) } },
+      data: { runId: run.id },
+    });
+  }
   await tx.steeringMessage.updateMany({
     where: { id: { in: batch.map((item) => item.id) }, runId: null },
     data: { runId: run.id, claimedAt: null },
   });
   return run.id;
-}
-
-function continuationModelPin(
-  batch: ReadonlyArray<{
-    modelProvider?: string | null;
-    modelId?: string | null;
-    thinkingLevel?: string | null;
-  }>,
-) {
-  const first = batch[0];
-  if (!first?.modelProvider || !first.modelId) return null;
-  const agreed = batch.every(
-    (item) =>
-      item.modelProvider === first.modelProvider &&
-      item.modelId === first.modelId &&
-      (item.thinkingLevel ?? null) === (first.thinkingLevel ?? null),
-  );
-  if (!agreed) return null;
-  return {
-    modelProvider: first.modelProvider,
-    modelId: first.modelId,
-    thinkingLevel: first.thinkingLevel ?? null,
-    modelPinned: true,
-  };
 }
 
 export function hasChannelMessage(blocks: readonly MessageBlock[]): boolean {

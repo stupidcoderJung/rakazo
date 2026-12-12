@@ -1,16 +1,23 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, watch } from "node:fs";
-import { lstat, rename } from "node:fs/promises";
+import { constants, watch } from "node:fs";
+import { lstat, open, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import type { RealtimeFanout } from "@rakazo/adapter-kit";
 import { ConnectionSetupError } from "@rakazo/contracts";
-import { ClientError } from "@rakazo/core";
-import { privateDirectory } from "./cli-process.js";
+import { ClientError, WakeLatch } from "@rakazo/core";
+import { accountPreferencesChangesScope, spaceChangesTopic } from "@rakazo/db";
+import { isPrivateDirectory, privateDirectory } from "./cli-process.js";
+
+/** The operator's private volume is shared by the API and worker. */
+export function ownerCliProfileRoot() {
+  return process.env.RAKAZO_CLI_PROFILE_ROOT;
+}
 
 export const ownerDirectory = (root: string, ownerId: string) =>
   join(root, createHash("sha256").update(ownerId).digest("hex").slice(0, 32));
 
 /** Every ancestor must prevent other local users from replacing the next path component. */
-export async function checkOwnerProfileRoot(root: string) {
+async function checkOwnerProfileRoot(root: string) {
   if (
     process.platform !== "linux" ||
     !isAbsolute(root) ||
@@ -29,6 +36,57 @@ export async function checkOwnerProfileRoot(root: string) {
       throw new ConnectionSetupError("Mount the private CLI volume under a trusted directory.");
     if (dirname(path) === path) break;
   }
+}
+
+async function profileExists(path: string) {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return false;
+  }
+}
+
+async function requireVolumeMarker(volume: string) {
+  const mounted = await privateDirectory(join(volume, ".rakazo-cli-volume"), false).catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return false;
+    },
+  );
+  if (!mounted) throw new ConnectionSetupError("Mount the private CLI volume before signing in.");
+}
+
+export async function checkOwnerSignInVolume(root: string) {
+  await checkOwnerProfileRoot(root);
+  await requireVolumeMarker(root);
+}
+
+/** Keep the checked mount open until the CLI exits. A child needs the parent's
+ * descriptor path since its own descriptor table is different. */
+async function openOwnerVolume(root: string) {
+  await checkOwnerProfileRoot(root);
+  const handle = await open(root, constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    if (!isPrivateDirectory(await handle.stat()))
+      throw new ConnectionSetupError("The personal CLI volume must be private to the server.");
+    const volume = `/proc/${process.pid}/fd/${handle.fd}`;
+    await requireVolumeMarker(volume);
+    return { volume, [Symbol.asyncDispose]: () => handle.close() };
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
+export async function removeProfileDirectories(
+  root: string,
+  directories: (volume: string) => string[],
+) {
+  await using mounted = await openOwnerVolume(root);
+  for (const target of directories(mounted.volume))
+    await rm(target, { recursive: true, force: true });
 }
 
 export function legacyProfileDirectory(
@@ -63,14 +121,26 @@ export class ProfileWatchError extends Error {
   }
 }
 
-/** Fail closed on watcher errors, but only a missing profile is a revocation. */
-export function watchOwnerProfile(home: string, controller: AbortController, subscribe = watch) {
-  const check = (failed: boolean) => {
+/** The directory can survive revocation when storage is down. Recheck the exact login
+ * while this turn is active, with at most one outstanding query per turn. */
+export async function watchOwnerProfile(
+  home: string,
+  controller: AbortController,
+  current: () => Promise<boolean>,
+  {
+    ownerId,
+    realtime,
+    subscribe = watch,
+  }: { ownerId: string; realtime?: RealtimeFanout; subscribe?: typeof watch },
+) {
+  const revoke = () =>
+    controller.abort(new ClientError("FORBIDDEN", "Your CLI connection was disconnected."));
+  const check = async (failed: boolean) => {
     try {
-      lstatSync(home);
+      await lstat(home);
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
-        controller.abort(new ClientError("FORBIDDEN", "Your CLI connection was disconnected."));
+        revoke();
         return;
       }
       failed = true;
@@ -79,14 +149,32 @@ export function watchOwnerProfile(home: string, controller: AbortController, sub
   };
   try {
     const listener = subscribe(dirname(home), { signal: controller.signal }, (event) => {
-      if (event === "rename") check(false);
+      if (event === "rename") void check(false);
     });
-    listener.on("error", () => check(true));
+    listener.on("error", () => void check(true));
   } catch {
-    check(true);
-    return;
+    return check(true);
   }
-  check(false);
+  await check(false);
+  if (controller.signal.aborted) return;
+  // Disconnect and replacement publish after commit. The slow recheck covers
+  // missed notifications when storage cleanup also fails.
+  const wake = new WakeLatch();
+  const unsubscribe = await realtime?.subscribe(
+    spaceChangesTopic(accountPreferencesChangesScope(ownerId)),
+    () => wake.wake(),
+  );
+  const recheck = async () => {
+    try {
+      while (!controller.signal.aborted) {
+        await wake.wait(60_000, controller.signal);
+        if (!controller.signal.aborted && !(await current())) revoke();
+      }
+    } finally {
+      await unsubscribe?.();
+    }
+  };
+  void recheck().catch(() => controller.abort(new ProfileWatchError()));
 }
 
 /** The configured volume is provisioned by the operator, shared by API and workers. */
@@ -96,33 +184,61 @@ export async function ownerCliHome(
   ownerId: string,
   profileId: string,
   create = true,
-): Promise<string> {
+) {
   if (process.platform !== "linux" || !isAbsolute(root) || !ownerId || !profileId || !provider) {
     throw new ConnectionSetupError("Personal CLI profiles require a private Linux volume.");
   }
-  await checkOwnerProfileRoot(root);
-  const owner = ownerDirectory(root, ownerId);
-  const home = ownerProfileDirectory(root, provider, ownerId, profileId);
-  if (!create && !existsSync(home)) {
-    const legacy = legacyProfileDirectory(root, provider, ownerId, profileId);
-    if (existsSync(legacy)) {
-      if (!(await privateDirectory(owner, true)))
-        throw new ConnectionSetupError("The CLI owner directory must be private.");
-      try {
-        if (!(await privateDirectory(legacy, false)))
-          throw new ConnectionSetupError("The old CLI profile must be private.");
-        await rename(legacy, home);
-      } catch (error) {
-        // Another worker may have just moved this same immutable generation.
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !existsSync(home)) throw error;
+  const mounted = await openOwnerVolume(root);
+  try {
+    const { volume } = mounted;
+    const owner = ownerDirectory(volume, ownerId);
+    const home = ownerProfileDirectory(volume, provider, ownerId, profileId);
+    if (!create && !(await profileExists(home))) {
+      const legacy = legacyProfileDirectory(volume, provider, ownerId, profileId);
+      if (await profileExists(legacy)) {
+        if (!(await privateDirectory(owner, true)))
+          throw new ConnectionSetupError("The CLI owner directory must be private.");
+        try {
+          if (!(await privateDirectory(legacy, false)))
+            throw new ConnectionSetupError("The old CLI profile must be private.");
+          await rename(legacy, home);
+        } catch (error) {
+          // Another worker may have just moved this same immutable generation.
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !(await profileExists(home)))
+            throw error;
+        }
       }
     }
+    for (const directory of [owner, home, join(home, "run"), join(home, "tmp")]) {
+      if (!(await privateDirectory(directory, create)))
+        throw new ConnectionSetupError("The personal CLI volume must be private to the server.");
+    }
+    return { home, [Symbol.asyncDispose]: mounted[Symbol.asyncDispose] };
+  } catch (error) {
+    await mounted[Symbol.asyncDispose]();
+    throw error;
   }
-  for (const directory of [owner, home, join(home, "run"), join(home, "tmp")]) {
-    if (!(await privateDirectory(directory, create)))
-      throw new ConnectionSetupError("The personal CLI volume must be private to the server.");
+}
+
+/** A missing directory proves the login is gone only on the mounted volume. */
+export async function existingOwnerCliHome(
+  root: string,
+  provider: string,
+  ownerId: string,
+  profileId: string,
+) {
+  try {
+    return await ownerCliHome(root, provider, ownerId, profileId, false);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      const mounted = await checkOwnerSignInVolume(root).then(
+        () => true,
+        () => false,
+      );
+      if (mounted) return undefined;
+    }
+    throw new ClientError("SERVICE_UNAVAILABLE", "Your personal CLI connection is unavailable.");
   }
-  return home;
 }
 
 /** Used for both login and ACP, so neither discovers the service account's desktop session. */

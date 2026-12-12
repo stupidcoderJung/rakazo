@@ -1,20 +1,21 @@
-import { RPCHandler } from "@orpc/server/fetch";
+import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
 import type { PiOAuthConnected, PiOAuthPersist } from "@rakazo/adapters";
 import * as adapters from "@rakazo/adapters";
 import { ModelSignInError } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
 import { MODEL_KEY_FORMAT_ERROR } from "@rakazo/contracts";
+import { ClientError } from "@rakazo/core";
 import { accountPreferencesChangesScope } from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
+import { accountDeletionHooks } from "../auth/session-hooks.js";
 import type { RouterDeps } from "../router.js";
 import type { RouterHandler } from "../router-test-support.js";
-import {
-  appHandler,
-  createRouter,
-  handle,
-  mainRole,
-  withModelRoles,
-} from "../router-test-support.js";
+import { appHandler, handle, mainRole, withModelRoles } from "../router-test-support.js";
+
+import * as credentials from "./model-credentials.js";
+
+const profileProvider = "antigravity-cli";
+const retiredProfile = "00000000-0000-4000-8000-000000000002";
 
 describe("model credential persistence", () => {
   const actor = {
@@ -80,7 +81,7 @@ describe("model credential persistence", () => {
         deploymentModelConfigured: options?.deploymentModelConfigured ?? false,
       },
     } as unknown as RouterDeps;
-    return { upsert, finish, publishSpaceChange, deps, handler: appHandler(deps) };
+    return { tx, upsert, finish, publishSpaceChange, deps, handler: appHandler(deps) };
   }
 
   /** A sign-in whose provider exchange returned `login`: begin hands over the save, and
@@ -126,6 +127,402 @@ describe("model credential persistence", () => {
     );
     return response;
   }
+
+  it.skipIf(process.platform !== "linux")(
+    "lets an older client explicitly select a model still offered by a second profile",
+    async () => {
+      const { deps, handler, tx, upsert } = persistDeps();
+      const connection = (id: string) => ({
+        id,
+        provider: profileProvider,
+        userId: actor.userId,
+        label: id,
+        secretId: id,
+        createdAt: new Date(0),
+        updatedAt: new Date(0),
+      });
+      const people = vi.fn(async () => 1);
+      Object.assign(deps.prisma, { user: { count: people } });
+      const hostEligible = vi.fn(() => true);
+      Object.assign(deps, { personalCli: { hostEligible } });
+      const stale = connection("stale");
+      const offered = connection("offered");
+      tx.userModelCredential.findMany.mockResolvedValue([stale, connection("host"), offered]);
+      Object.assign(tx.userModelPreference, {
+        findMany: async () => [{ credential: stale, modelId: "one", updatedAt: new Date(0) }],
+      });
+      const secret = {
+        findFirst: async ({ where }: { where: { id: string } }) => ({
+          id: where.id,
+          ciphertext: where.id,
+        }),
+      };
+      Object.assign(tx, {
+        secret,
+        $queryRaw: async () => [],
+        routine: { findMany: async () => [] },
+        spacePolicy: { findUnique: async () => null },
+      });
+      Object.assign(deps.prisma, { secret });
+      Object.assign(deps.secrets, {
+        load: async (id: string) =>
+          JSON.stringify({
+            kind: "cli",
+            profileId:
+              id === "host"
+                ? undefined
+                : id === stale.id
+                  ? retiredProfile
+                  : "00000000-0000-4000-8000-000000000003",
+            enabledModelIds: [id === stale.id ? "two" : "one"],
+          }),
+      });
+      vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/unused");
+      try {
+        const response = await call(handler, "models/setDefault", {
+          provider: profileProvider,
+          modelId: "one",
+        });
+        expect(response.status).toBe(200);
+        expect(upsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+            create: expect.objectContaining({ credentialId: offered.id, modelId: "one" }),
+          }),
+        );
+        tx.userModelCredential.findMany.mockResolvedValue([stale, connection("host")]);
+        const missing = await call(handler, "models/setDefault", {
+          provider: profileProvider,
+          modelId: "one",
+        });
+        expect(missing.status).toBe(400);
+        expect(upsert).toHaveBeenCalledTimes(1);
+        // A mounted volume alone does not turn the only login into a personal profile.
+        tx.userModelCredential.findMany.mockResolvedValue([connection("host")]);
+        Object.assign(tx.userModelPreference, { findMany: async () => [] });
+        const selectHost = () =>
+          call(handler, "models/setDefault", { provider: profileProvider, modelId: "one" });
+        expect((await selectHost()).status).toBe(200);
+        expect(upsert).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            create: expect.objectContaining({ credentialId: "host", modelId: "one" }),
+          }),
+        );
+        people.mockResolvedValue(2);
+        expect((await selectHost()).status).toBe(400);
+        people.mockResolvedValue(1);
+        hostEligible.mockReturnValue(false);
+        expect((await selectHost()).status).toBe(400);
+        expect(upsert).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("claims a recoverable profile and records the outcome inside the credential transaction", async () => {
+    const { deps, tx } = persistDeps();
+    const cancelIn = vi.fn();
+    const invalidate = vi.fn(() => {
+      throw new Error("cache unavailable");
+    });
+    Object.assign(deps, { jobs: { cancelIn }, providerCatalog: { invalidate } });
+    const complete = vi.fn();
+    const saved = await credentials.persistModelCredential(
+      deps,
+      actor,
+      {
+        provider: profileProvider,
+        credentialId: null,
+        makeDefault: false,
+        modelId: "one",
+        plaintext: JSON.stringify({
+          kind: "cli",
+          profileId: retiredProfile,
+          enabledModelIds: ["one"],
+        }),
+        claimCliProfileId: retiredProfile,
+        completeCliSignIn: complete,
+      },
+      {} as never,
+    );
+    expect(invalidate).toHaveBeenCalledOnce();
+    expect(complete).toHaveBeenCalledWith(tx, saved);
+    expect(cancelIn).toHaveBeenCalledWith(tx, expect.any(String));
+    expect(deps.secrets.put).toHaveBeenCalledWith(expect.any(String), expect.anything(), {
+      recordId: `cli-profile-${retiredProfile}`,
+    });
+  });
+
+  it.skipIf(process.platform !== "linux")(
+    "protects a webhook's host connection during a same-model personal reconnect",
+    async () => {
+      const { deps, tx } = persistDeps();
+      const host = {
+        id: "host",
+        secretId: "host-key",
+        userId: actor.userId,
+        provider: profileProvider,
+        label: "fixture",
+      };
+      const update = vi.fn().mockResolvedValue(host);
+      const findFirst = vi
+        .fn()
+        .mockImplementation(async ({ where }) =>
+          where.AND?.OR?.some(
+            (choice: { modelProvider?: string }) => choice.modelProvider === profileProvider,
+          )
+            ? { id: "active" }
+            : null,
+        );
+      Object.assign(deps, { jobs: { cancelIn: vi.fn() } });
+      Object.assign(tx, {
+        $queryRaw: vi.fn().mockResolvedValue([]),
+        routine: { findFirst, findMany: async () => [] },
+        bot: { findMany: async () => [] },
+        userVoiceCredential: { count: async () => 0 },
+      });
+      Object.assign(tx.userModelCredential, {
+        findFirst: async () => host,
+        update,
+        count: async () => 0,
+      });
+      Object.assign(tx.secret, {
+        findFirst: async () => ({ ciphertext: "snapshot" }),
+        create: async () => ({ id: "new" }),
+        deleteMany: vi.fn(),
+      });
+      const save = (credentialId: string | null = host.id) =>
+        credentials.persistModelCredential(
+          deps,
+          actor,
+          {
+            provider: profileProvider,
+            credentialId,
+            modelId: "one",
+            makeDefault: false,
+            expectedSecret: credentialId
+              ? { id: host.secretId, ciphertext: "snapshot" }
+              : undefined,
+            plaintext: JSON.stringify({
+              kind: "cli",
+              profileId: retiredProfile,
+              enabledModelIds: ["one"],
+            }),
+            claimCliProfileId: retiredProfile,
+          },
+          {} as never,
+        );
+      vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/fixture");
+      try {
+        await expect(save()).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        // Adding a separate login can also take over an unpinned routine on the same provider.
+        await expect(save(null)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        expect(tx.userModelCredential.create).not.toHaveBeenCalled();
+        expect(update).not.toHaveBeenCalled();
+        expect(findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              active: true,
+              userId: actor.userId,
+              bot: { archivedAt: null },
+              OR: expect.arrayContaining([{ webhookEnabled: true }]),
+              AND: {
+                OR: expect.arrayContaining([
+                  { modelProvider: null, bot: { modelCredentialId: host.id } },
+                  { modelProvider: profileProvider },
+                ]),
+              },
+              space: expect.objectContaining({ memberships: { some: { userId: actor.userId } } }),
+            }),
+          }),
+        );
+        findFirst.mockResolvedValueOnce(null);
+        await expect(save()).resolves.toMatchObject({ id: host.id });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("protects a shared bot pinned after sign-in began but before the replacement commits", async () => {
+    const { deps, tx } = persistDeps();
+    const login = {
+      id: "login",
+      provider: profileProvider,
+      secretId: "previous",
+      userId: actor.userId,
+      label: "fixture",
+    };
+    const update = vi.fn().mockResolvedValue(login);
+    const empty = { findMany: async () => [] };
+    // The initial view has no pin. A teammate selects the previous model before the write.
+    Object.assign(deps.prisma, { bot: empty, routine: empty });
+    Object.assign(deps, { jobs: { cancelIn: vi.fn(), enqueueIn: vi.fn() } });
+    Object.assign(tx, {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      bot: {
+        findMany: async () => [
+          { name: "Shared", spaceId: actor.spaceId, modelId: "old", modelCredentialId: login.id },
+        ],
+      },
+      routine: empty,
+      userVoiceCredential: { count: async () => 0 },
+    });
+    Object.assign(tx.userModelCredential, {
+      findFirst: async () => login,
+      update,
+      count: async () => 0,
+    });
+    Object.assign(tx.secret, {
+      findFirst: async () => ({ ciphertext: "snapshot" }),
+      create: async () => ({ id: "new" }),
+      deleteMany: vi.fn(),
+    });
+    await expect(
+      credentials.persistModelCredential(
+        deps,
+        actor,
+        {
+          provider: profileProvider,
+          credentialId: login.id,
+          modelId: "new",
+          makeDefault: false,
+          expectedSecret: { id: login.secretId, ciphertext: "snapshot" },
+          plaintext: JSON.stringify({
+            kind: "cli",
+            profileId: "replacement",
+            enabledModelIds: ["new"],
+          }),
+          claimCliProfileId: "replacement",
+          retireCliProfileId: retiredProfile,
+        },
+        {} as never,
+      ),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(update).not.toHaveBeenCalled();
+    expect(deps.jobs.enqueueIn).not.toHaveBeenCalled();
+  });
+
+  it("keeps the current login identity when selecting another offered CLI model", async () => {
+    const { deps, upsert, tx } = persistDeps();
+    const existing = {
+      id: "connection",
+      provider: profileProvider,
+      userId: actor.userId,
+      label: "fixture",
+      secretId: "original",
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+    };
+    vi.mocked(deps.prisma.userModelCredential.findFirst).mockResolvedValue(existing as never);
+    const update = vi.fn().mockResolvedValue(existing);
+    Object.assign(deps.prisma.userModelCredential, { update });
+    const findFirst = vi.fn().mockResolvedValue({ ciphertext: "same" });
+    Object.assign(tx.secret, { findFirst });
+    await credentials.persistModelCredential(
+      deps,
+      actor,
+      {
+        provider: profileProvider,
+        credentialId: existing.id,
+        expectedSecret: { id: existing.secretId, ciphertext: "same" },
+        plaintext: JSON.stringify({
+          kind: "cli",
+          profileId: retiredProfile,
+          enabledModelIds: ["one", "two"],
+        }),
+        modelId: "two",
+        makeDefault: false,
+      },
+      {} as never,
+    );
+    expect(deps.secrets.put).not.toHaveBeenCalled();
+    expect(tx.secret.create).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({
+      where: { id: existing.id },
+      data: { secretId: existing.secretId },
+    });
+    expect(upsert).toHaveBeenCalledWith(
+      expect.objectContaining({ update: expect.objectContaining({ modelId: "two" }) }),
+    );
+    expect(findFirst).toHaveBeenCalled();
+
+    const replacement = "00000000-0000-4000-8000-000000000003";
+    await credentials.prepareModelCredential(
+      deps,
+      actor,
+      {
+        provider: profileProvider,
+        credentialId: existing.id,
+        expectedSecret: { id: existing.secretId, ciphertext: "same" },
+        plaintext: JSON.stringify({
+          kind: "cli",
+          profileId: replacement,
+          enabledModelIds: ["two"],
+        }),
+        claimCliProfileId: replacement,
+        modelId: "two",
+      },
+      {} as never,
+    );
+    expect(deps.secrets.put).toHaveBeenCalledOnce();
+  });
+
+  it.skipIf(process.platform !== "linux").each(["refused", "saved"])(
+    "discards only an uncommitted personal sign-in (%s)",
+    async (outcome) => {
+      const provider = profileProvider;
+      const { deps, tx, handler, publishSpaceChange } = persistDeps();
+      vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/fixture");
+      const discard = vi.fn(async () => undefined);
+      const login = vi.spyOn(adapters, "signInOwnerCli").mockResolvedValue({
+        profileId: "00000000-0000-4000-8000-000000000001",
+        models: [{ id: "model", label: "Fixture" }],
+        claim: vi.fn(),
+        discard,
+      });
+      const message = "Pick a model that the active trigger can use.";
+      const persist = vi.spyOn(credentials, "persistModelCredential");
+      if (outcome === "refused") persist.mockRejectedValue(new ClientError("BAD_REQUEST", message));
+      else {
+        Object.assign(deps, { jobs: { cancelIn: vi.fn() } });
+        Object.assign(tx, { $queryRaw: async () => [], routine: { findFirst: async () => null } });
+        publishSpaceChange.mockImplementationOnce(() => {
+          throw new Error("offline");
+        });
+      }
+      try {
+        const begin = vi.fn().mockResolvedValue({
+          loginId: "login",
+          provider,
+          mode: "auth-url",
+          url: "https://example.test",
+          expiresInSeconds: 60,
+        });
+        Object.assign(deps.oauthLogins, { begin });
+        await call(handler, "models/beginOAuth", {
+          provider,
+          credentialId: null,
+          makeDefault: outcome === "refused",
+        });
+        const save = await begin.mock.calls[0]![0].cliLogin(vi.fn(), new AbortController().signal);
+        if (outcome === "refused") {
+          await expect(save()).rejects.toEqual(new ModelSignInError(message));
+          expect(discard).toHaveBeenCalledOnce();
+        } else {
+          const complete = vi.fn();
+          const saved = await save(complete);
+          expect(complete).toHaveBeenCalledWith(expect.anything(), saved);
+          expect(publishSpaceChange).toHaveBeenCalledOnce();
+          expect(discard).not.toHaveBeenCalled();
+        }
+      } finally {
+        persist.mockRestore();
+        login.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   const privateConnect = {
     provider: "openai-compatible",
@@ -976,6 +1373,57 @@ describe("model credential persistence", () => {
 });
 
 describe("model disconnect", () => {
+  it("advances the same account cleanup job when removal fails after deletion", async () => {
+    const enqueue = vi.fn().mockResolvedValue(undefined);
+    const cancel = vi.fn();
+    const hooks = accountDeletionHooks({
+      spaceDeletion: { jobs: { enqueue, cancel } },
+    } as unknown as Parameters<typeof accountDeletionHooks>[0]);
+    // The root must be absolute. This exercises the failure without accessing a real profile.
+    vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "unmounted-fixture");
+    try {
+      await hooks.afterDeleteUser("member");
+      expect(cancel).not.toHaveBeenCalled();
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith({
+        name: "cli.profile.cleanup",
+        replaceKey: "cli.owner.cleanup:member",
+        payload: { deletedUserId: "member" },
+        availableAt: expect.any(Date),
+      });
+      expect(enqueue.mock.calls[0]![0].availableAt.getTime()).toBeLessThanOrEqual(Date.now());
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("requires the account cleanup job before deleting an owner with a disabled mount", async () => {
+    const enqueue = vi.fn().mockRejectedValue(new Error("queue unavailable"));
+    const hooks = accountDeletionHooks({
+      spaceDeletion: {
+        jobs: { enqueue },
+        prisma: {
+          userModelCredential: {
+            findMany: async () => [{ provider: profileProvider, secretId: "fixture" }],
+          },
+          secret: { findFirst: async () => ({ ciphertext: "fake" }) },
+        },
+        secrets: { load: async () => JSON.stringify({ kind: "cli", profileId: retiredProfile }) },
+      },
+    } as unknown as Parameters<typeof accountDeletionHooks>[0]);
+    vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", undefined);
+    try {
+      await expect(hooks.beforeDeleteUser("member")).rejects.toThrow("queue unavailable");
+      expect(enqueue).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "cli.profile.cleanup",
+          payload: { deletedUserId: "member" },
+        }),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   const actor = {
     spaceId: "space-1",
     userId: "user-1",
@@ -990,10 +1438,103 @@ describe("model disconnect", () => {
     secretId: `${id}-secret`,
   });
 
-  function disconnectDeps() {
+  it.each([null, "corrupt"])(
+    "recovers the exact retired login from a scoped record key with %s ciphertext",
+    async (ciphertext) => {
+      const secretId = `cli-profile-${retiredProfile}`;
+      const enqueueIn = vi.fn();
+      const deps = {
+        secrets: {
+          load: async () => {
+            throw new Error("damaged");
+          },
+        },
+        jobs: { enqueueIn },
+        prisma: { secret: { findFirst: async () => (ciphertext ? { ciphertext } : null) } },
+      } as unknown as RouterDeps;
+      const tx = {
+        $queryRaw: vi.fn(async () => [{ bypass: null }]),
+        bot: { findFirst: async () => null },
+        secret: { findMany: async () => (ciphertext ? [{ id: secretId, ciphertext }] : []) },
+      } as unknown as Parameters<typeof credentials.prepareCliDisconnect>[1];
+      const existing = [
+        { id: "login", secretId },
+        { id: "other", secretId: "cli-profile-invalid" },
+      ];
+      const jobs = await credentials.prepareCliDisconnect(
+        deps,
+        tx,
+        actor,
+        profileProvider,
+        existing,
+      );
+      expect(jobs.map((job) => job.payload)).toEqual([
+        { provider: profileProvider, userId: actor.userId, profileId: retiredProfile },
+      ]);
+      expect(
+        (await credentials.prepareModelReconnectSettings(deps, actor, { secretId })).oldProfileId,
+      ).toBe(retiredProfile);
+    },
+  );
+
+  it.each([undefined, "/fixture"])(
+    "records retired profiles despite damaged secrets with root %s",
+    async (root) => {
+      const provider = profileProvider;
+      const existing = ["broken", "malformed", "invalid", "host", "good"].map(connection);
+      const enqueueIn = vi.fn();
+      const load = vi.fn(async (_: string, id: string) => {
+        if (id === "broken-secret") throw new Error("corrupt");
+        if (id === "invalid-secret") return JSON.stringify({ kind: "cli", profileId: "invalid" });
+        if (id === "host-secret") return JSON.stringify({ kind: "cli" });
+        return JSON.stringify({
+          kind: "cli",
+          profileId: id === "good-secret" ? retiredProfile : 5,
+        });
+      });
+      const deps = { jobs: { enqueueIn }, secrets: { load } } as unknown as RouterDeps;
+      const findFirst = vi.fn().mockResolvedValue(null);
+      const tx = {
+        $queryRaw: vi.fn(async () => [{ bypass: null }]),
+        bot: { findFirst },
+        secret: {
+          findMany: async () =>
+            existing.map(({ secretId }) => ({ id: secretId, ciphertext: "fake" })),
+        },
+      } as unknown as Parameters<typeof credentials.prepareCliDisconnect>[1];
+      const disconnect = () =>
+        credentials.prepareCliDisconnect(deps, tx, actor, provider, existing);
+      try {
+        vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", root);
+        await expect(disconnect()).resolves.toHaveLength(1);
+        expect(enqueueIn).toHaveBeenCalledWith(
+          tx,
+          expect.objectContaining({
+            payload: { provider, userId: actor.userId, profileId: retiredProfile },
+          }),
+        );
+        expect(findFirst).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              modelCredentialId: { in: ["broken", "malformed", "invalid", "good"] },
+            }),
+          }),
+        );
+        load.mockRejectedValueOnce(new SecretStoreUnavailableError());
+        await expect(disconnect()).rejects.toBeInstanceOf(SecretStoreUnavailableError);
+        expect(enqueueIn).toHaveBeenCalledOnce();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  function disconnectDeps(personalMain = false) {
     const connections = [connection("personal"), connection("work")];
     const tx = {
       $queryRaw: vi.fn(async () => [{ bypass: null }]),
+      routine: { findMany: vi.fn().mockResolvedValue([{ spaceId: actor.spaceId }]) },
+      spacePolicy: { findUnique: vi.fn().mockResolvedValue(null) },
       userModelRoleChoice: { deleteMany: vi.fn(async () => ({ count: 1 })) },
       spaceModelRoleChoice: { deleteMany: vi.fn(async () => ({ count: 1 })) },
       userModelCredential: {
@@ -1006,7 +1547,10 @@ describe("model disconnect", () => {
     };
     const cancelProvider = vi.fn(async () => undefined);
     const deps = {
-      prisma: { $transaction: vi.fn(async (fn: (client: typeof tx) => unknown) => fn(tx)) },
+      prisma: withModelRoles(
+        { $transaction: vi.fn(async (fn: (client: typeof tx) => unknown) => fn(tx)) },
+        personalMain ? [mainRole(actor, profileProvider, "fixture")] : [],
+      ),
       oauthLogins: { cancelProvider },
       env: {
         defaultProvider: "fake",
@@ -1017,7 +1561,7 @@ describe("model disconnect", () => {
         agentRuntime: "pi",
       },
     } as unknown as RouterDeps;
-    const handler = new RPCHandler(createRouter(deps));
+    const handler = appHandler(deps);
     const call = async (body: unknown) =>
       handle(
         handler,
@@ -1030,6 +1574,34 @@ describe("model disconnect", () => {
       );
     return { tx, cancelProvider, call };
   }
+
+  it.skipIf(process.platform !== "linux")(
+    "protects an inbound bot override only when disconnecting its last usable connection",
+    async () => {
+      const { tx, call } = disconnectDeps(true);
+      vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/fixture");
+      try {
+        const provider = connection("work").provider;
+        expect((await call({ provider })).status).toBe(400);
+        expect(tx.userModelCredential.deleteMany).not.toHaveBeenCalled();
+        expect(tx.routine.findMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: expect.objectContaining({
+              active: true,
+              modelProvider: null,
+              userId: actor.userId,
+              bot: { archivedAt: null, modelProvider: { in: [provider] } },
+            }),
+          }),
+        );
+        expect((await call({ provider, credentialId: "work" })).status).toBe(200);
+        expect(tx.routine.findMany).toHaveBeenCalledOnce();
+        expect((await disconnectDeps().call({ provider })).status).toBe(200);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it("removes one connection and its rows, keeping the other account's", async () => {
     const { tx, cancelProvider, call } = disconnectDeps();

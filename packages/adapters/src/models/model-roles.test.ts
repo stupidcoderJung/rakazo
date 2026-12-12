@@ -1,10 +1,16 @@
+import { NO_SPACE_POLICY } from "@rakazo/contracts";
 import type { PrismaClient } from "@rakazo/db";
+import { saveSpacePolicy } from "@rakazo/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentModelDefaults, MemberMainModel } from "./model-roles.js";
 import {
+  assertInboundBotModel,
+  assertInheritedInboundModel,
+  assertUnlockedInboundModels,
   deploymentModelRole,
   effectiveApprovalModel,
   effectiveModelRole,
+  inboundRoutineModelRefusal,
   missingCliConnection,
   resolveMemberMainModel,
   selectConfiguredModel,
@@ -63,6 +69,126 @@ function roleClient(rows: RoleRow[]) {
     },
   } as unknown as PrismaClient;
 }
+
+it.skipIf(process.platform !== "linux")(
+  "refuses to remove a Space lock that keeps another member’s inbound routine on a regular model",
+  async () => {
+    vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/fixture");
+    let locked = true;
+    const rows = [{ userId: "member", modelProvider: null, bot: { modelProvider: null } }];
+    const tx = {
+      $queryRaw: async () => [],
+      spaceMember: { findUnique: async () => ({ role: "owner" }) },
+      spacePolicy: {
+        findUnique: async () =>
+          locked
+            ? {
+                modelProvider: "regular",
+                modelId: "shared",
+                membersCreateBots: true,
+                restrictTools: false,
+              }
+            : null,
+        deleteMany: async () => {
+          locked = false;
+        },
+      },
+      routine: { findMany: async () => rows },
+      spaceSettingOverride: { findUnique: async () => null },
+      userModelRoleChoice: {
+        findMany: async () => [
+          { role: "main", provider: "antigravity-cli", modelId: "chosen", position: 0 },
+        ],
+      },
+      space: { findUnique: async () => null },
+      user: { findUnique: async () => null },
+      auditEvent: { createMany: async () => ({ count: 1 }) },
+    };
+    const prisma = {
+      $transaction: async (work: (db: typeof tx) => Promise<void>) => work(tx),
+    } as unknown as PrismaClient;
+    try {
+      await expect(
+        saveSpacePolicy(prisma, scope, NO_SPACE_POLICY, assertUnlockedInboundModels),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      locked = true;
+      rows.length = 0;
+      await expect(
+        saveSpacePolicy(prisma, scope, NO_SPACE_POLICY, assertUnlockedInboundModels),
+      ).resolves.toEqual(NO_SPACE_POLICY);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "checks active inbound followers when setting or clearing a bot pin",
+  async () => {
+    vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/fixture");
+    const personal = "antigravity-cli";
+    const target = { botId: "bot", spaceId: scope.spaceId };
+    let following = true;
+    const connected = new Set([scope.userId]);
+    const owner = "member";
+    const organization = vi.fn().mockResolvedValue(null);
+    const tx = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      routine: {
+        findMany: async () => (following ? [{ userId: owner }] : []),
+        findFirst: async () => ({ id: "active" }),
+      },
+      userModelCredential: {
+        findMany: async ({ where }: { where: { userId: string } }) =>
+          connected.has(where.userId) ? [{ provider: "other" }] : [],
+      },
+      spacePolicy: { findUnique: async () => null },
+      spaceMember: { findUnique: organization },
+      spaceSettingOverride: { findUnique: vi.fn().mockResolvedValue(null) },
+      userModelRoleChoice: {
+        findMany: async ({ where }: { where: { userId: string } }) => [
+          {
+            role: "main",
+            provider: where.userId === owner ? personal : "other",
+            modelId: "chosen",
+            position: 0,
+          },
+        ],
+      },
+    } as unknown as PrismaClient;
+    try {
+      // Another member's bot setting cannot supply this owner's connection.
+      expect(await inboundRoutineModelRefusal(tx, scope, "other")).toBeUndefined();
+      await expect(assertInboundBotModel(tx, target, "other")).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+      connected.add(owner);
+      await expect(assertInboundBotModel(tx, target, "other")).resolves.toBeUndefined();
+      expect(await inboundRoutineModelRefusal(tx, scope, "other")).toBeUndefined();
+      await expect(assertInboundBotModel(tx, target, personal)).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+      await expect(assertInboundBotModel(tx, target, null)).rejects.toThrow(
+        "Choose a different model",
+      );
+      const member = { ...scope, userId: owner };
+      await expect(assertInheritedInboundModel(tx, member)).rejects.toMatchObject({
+        code: "BAD_REQUEST",
+      });
+      organization.mockResolvedValue({
+        organizationModelConnectionId: "shared",
+        organizationModelProvider: "other",
+        organizationModelId: "shared",
+      });
+      await expect(assertInboundBotModel(tx, target, null)).resolves.toBeUndefined();
+      await expect(assertInheritedInboundModel(tx, member)).resolves.toBeUndefined();
+      following = false;
+      await expect(assertInboundBotModel(tx, target, personal)).resolves.toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
 
 describe("configured model selection", () => {
   it.each<{

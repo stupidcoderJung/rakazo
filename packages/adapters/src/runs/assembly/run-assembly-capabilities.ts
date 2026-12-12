@@ -208,7 +208,12 @@ export async function startTurnModel(
   const registerRunSecrets = (values: string[]) => runSecrets.push(...values);
   const backups = runModelBackups(
     deps,
-    { ...run, modelPinned: run.modelPinned || modelLocked },
+    {
+      ...run,
+      trigger: parts.records.conversationRun.trigger,
+      messagingAuthorId: parts.records.messagingAuthorId,
+      modelPinned: run.modelPinned || modelLocked,
+    },
     defaults,
     scripted,
     registerRunSecrets,

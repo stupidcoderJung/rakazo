@@ -2528,6 +2528,7 @@ describe("schedule tools with events", () => {
       vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/fixture");
       try {
         Object.assign(deps.prisma, {
+          spacePolicy: { findUnique: async () => null },
           spaceMember: { findUnique: async () => null },
           spaceSettingOverride: { findUnique: async () => null },
           userModelRoleChoice: {
@@ -2752,6 +2753,74 @@ describe("schedule tools with events", () => {
     } as unknown as Parameters<typeof updateScheduleFromTool>[0];
     return { updateDeps, updateMany };
   };
+
+  it.skipIf(process.platform !== "linux")(
+    "can clear the last trigger while keeping a personal model on a timed routine",
+    async () => {
+      const row = {
+        ...deployRoutine,
+        crons: ["0 9 * * *"],
+        nextRunAt: new Date("2035-01-01T09:00:00Z"),
+        modelProvider: "antigravity-cli",
+        modelId: "fixture",
+      };
+      const { updateDeps, updateMany } = routineUpdateDeps(row);
+      vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/fixture");
+      try {
+        const result = await updateScheduleFromTool(updateDeps, {
+          ...owner,
+          routineId: row.id,
+          schedule: {},
+          on: {},
+        });
+        expect(result).toMatchObject({ ok: true });
+        expect(updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({
+              webhookEnabled: false,
+              githubEnabled: false,
+              messageProvider: null,
+              emailSenders: null,
+            }),
+          }),
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("cannot resume a webhook after the owner changed its model", async () => {
+    const row = {
+      ...deployRoutine,
+      active: false,
+      modelProvider: "fixture",
+      updatedAt: new Date("2026-01-01T00:00:00Z"),
+    };
+    const { updateDeps } = routineUpdateDeps(row);
+    const current = {
+      ...row,
+      modelProvider: "antigravity-cli",
+      updatedAt: new Date("2026-01-02T00:00:00Z"),
+    };
+    Object.assign(updateDeps.prisma.routine, {
+      updateMany: async ({ where }: { where: Partial<typeof row> }) => {
+        if (where.updatedAt && where.updatedAt !== current.updatedAt) return { count: 0 };
+        if (where.modelProvider && where.modelProvider !== current.modelProvider)
+          return { count: 0 };
+        current.active = true;
+        return { count: 1 };
+      },
+    });
+    const result = await updateScheduleFromTool(updateDeps, {
+      ...owner,
+      routineId: row.id,
+      schedule: {},
+      active: true,
+    });
+    expect(current.active).toBe(false);
+    expect(result).toHaveProperty("error");
+  });
 
   it("replaces a routine's events on update and keeps a routine with a trigger", async () => {
     const { updateDeps, updateMany } = routineUpdateDeps(deployRoutine);

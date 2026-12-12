@@ -3,6 +3,7 @@ import { currentDbContext } from "@rakazo/db";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const adapters = vi.hoisted(() => ({
+  validateConnectedModelChoice: vi.fn(async () => undefined),
   postRoutineNotice: vi.fn(async (_deps: unknown, _input: Record<string, unknown>) => true),
 }));
 vi.mock("@rakazo/adapters", async (importOriginal) => ({
@@ -41,7 +42,12 @@ const routine = {
   updatedAt: new Date("2026-09-01T00:00:00.000Z"),
 };
 
-function client(saved: Record<string, unknown> = routine, mainModel = () => "other") {
+function client(
+  saved: Record<string, unknown> = routine,
+  mainModel = () => "other",
+  lockedProvider: string | null = null,
+  initiallyLocked = false,
+) {
   const write = vi.fn(async ({ data }: { data: Record<string, unknown> }) => ({
     ...saved,
     ...Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)),
@@ -49,9 +55,16 @@ function client(saved: Record<string, unknown> = routine, mainModel = () => "oth
   return createRouterClient(
     createRouter({
       prisma: {
+        $transaction: (work: (tx: unknown) => Promise<unknown>) =>
+          work({
+            $queryRaw: async () => [{ modelProvider: lockedProvider }],
+            spacePolicy: { findUnique: async () => null },
+            routine: { create: write, update: write },
+          }),
         bot: {
           findFirst: vi.fn(async () => ({
             id: "bot-1",
+            userId: actor.userId,
             thread: { id: "bot-thread" },
             computer: null,
           })),
@@ -62,6 +75,10 @@ function client(saved: Record<string, unknown> = routine, mainModel = () => "oth
           update: write,
           delete: vi.fn(async () => saved),
           count: vi.fn(async () => 0),
+        },
+        spacePolicy: {
+          findUnique: async () =>
+            initiallyLocked ? { modelProvider: "regular", modelId: "chosen" } : null,
         },
         spaceMember: {
           findMany: vi.fn(async () => [
@@ -77,6 +94,7 @@ function client(saved: Record<string, unknown> = routine, mainModel = () => "oth
           }),
         },
       },
+      billing: { modelCreditsEnabled: false },
       env: { sandboxProvider: "fake" },
       events: { append: vi.fn(async () => undefined) },
       jobs: { enqueue: vi.fn(async () => undefined), cancel: vi.fn(async () => undefined) },
@@ -111,6 +129,25 @@ describe("routine rows from the routines API", () => {
   });
 
   it.skipIf(process.platform !== "linux")(
+    "rechecks the bot at the write when its model changed during resume",
+    async () => {
+      vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/fixture");
+      try {
+        const saved = { ...routine, active: false, webhookEnabled: true };
+        await expect(
+          client(saved, () => "other", "antigravity-cli").routines.update({
+            routineId: saved.id,
+            active: true,
+          }),
+        ).rejects.toThrow("Choose a different model");
+        expect(adapters.postRoutineNotice).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== "linux")(
     "checks the routine owner's settings when another member resumes it",
     async () => {
       vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/fixture");
@@ -127,6 +164,34 @@ describe("routine rows from the routines API", () => {
           }).routines.update({ routineId: saved.id, active: true });
         await expect(resume("antigravity-cli")).rejects.toThrow("Choose a different model");
         await expect(resume("other")).resolves.toMatchObject({ active: true });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== "linux").each(["create", "resume"])(
+    "rejects an explicit personal trigger if the Space unlocks before %s",
+    async (action) => {
+      vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/fixture");
+      try {
+        const model = { modelProvider: "antigravity-cli", modelId: "sample" };
+        const saved = { ...routine, ...model, active: false, webhookEnabled: true };
+        const api = client(saved, () => "other", null, true);
+        const save =
+          action === "create"
+            ? api.routines.create({
+                botId: saved.botId,
+                name: saved.name,
+                prompt: saved.prompt,
+                crons: saved.crons,
+                active: true,
+                webhookEnabled: true,
+                ...model,
+              })
+            : api.routines.update({ routineId: saved.id, active: true });
+        await expect(save).rejects.toThrow("Choose a different model");
+        expect(adapters.postRoutineNotice).not.toHaveBeenCalled();
       } finally {
         vi.unstubAllEnvs();
       }

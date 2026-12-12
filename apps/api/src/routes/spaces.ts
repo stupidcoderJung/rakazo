@@ -1,4 +1,5 @@
 import { ORPCError } from "@orpc/server";
+import { assertInheritedInboundModel, assertUnlockedInboundModels } from "@rakazo/adapters";
 import { spaceInvitationEmail } from "@rakazo/auth";
 import type { Actor, SpaceNavigation } from "@rakazo/contracts";
 import type { createGroupRepos, createRepos, PrismaClient } from "@rakazo/db";
@@ -80,6 +81,7 @@ export function spacesRoutes(ctx: RouterContext) {
           context.actor,
           input.setting,
           input.enabled,
+          assertInheritedInboundModel,
         );
         await deps.events.publishSpaceChange?.(
           accountPreferencesChangesScope(context.actor.userId),
@@ -100,7 +102,7 @@ export function spacesRoutes(ctx: RouterContext) {
           await spacePolicyOwnTools(deps.prisma, actor, input),
           () => ctx.chatCatalog(actor),
         );
-        await saveSpacePolicy(deps.prisma, actor, policy);
+        await saveSpacePolicy(deps.prisma, actor, policy, assertUnlockedInboundModels);
         // Members' open chats read the policy for their limits.
         await deps.events.publishSpaceChange?.(actor.spaceId, "capabilities");
         return spacePolicyView(deps.prisma, context.actor);

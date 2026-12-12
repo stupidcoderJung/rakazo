@@ -254,7 +254,12 @@ Install the official `agy` binary in the API and worker images or mount it on th
 `PATH`. Use the same version in both. Mount private persistent storage at the same
 absolute path in both services and set `RAKAZO_CLI_PROFILE_ROOT` to that directory.
 The directory must belong to the API and worker OS user with mode `0700`. Mount it under a path whose components cannot be replaced by other local users. In Kubernetes
-use a persistent volume accessible to every replica that delivers filesystem rename events across those replicas, so disconnecting also cancels an active turn. Keep the volume mounted while disconnecting members or deleting accounts. Keep the volume out of bot computers
+use a persistent volume accessible to every replica that delivers filesystem rename events across those replicas, so disconnecting also cancels an active turn. Keep the volume mounted while disconnecting members or deleting accounts.
+Before upgrading or enabling sign-ins, create a private `.rakazo-cli-volume`
+directory (mode `0700`) inside the mounted profile root, including on existing
+volumes. Never create it under the unmounted path. Sign-ins, refreshes and turns
+require the marker. Cleanup retries until the verified volume returns. The CLI
+must be able to access its parent’s open volume through Linux `/proc`. Keep the volume out of bot computers
 and restrict access to backups, since the CLI stores Google sign-ins there.
 Leave model credit billing off. If a provider allowlist is configured, include `antigravity-cli`.
 
@@ -265,6 +270,13 @@ settings choose a model on that connection to use Antigravity. Choose a regular
 model connection to use Pi. Members using the same bot each need their own connection
 for its CLI model. After moving a Space to a different server, members must reconnect their CLI accounts there. A scheduled run uses its routine owner's connection and delegated
 work requires an identifiable originating run.
+
+Choose a regular model for webhook, GitHub, chat and email triggers. With member
+profiles enabled, a provider choice can resolve to a member's login even when
+an older server login remains. To keep using an eligible server login for a bot,
+select that connection explicitly. A missing personal model does not switch
+accounts automatically. Automatic team chat decisions also need a model that
+can run without a member's profile.
 
 ### Single-account host profile
 

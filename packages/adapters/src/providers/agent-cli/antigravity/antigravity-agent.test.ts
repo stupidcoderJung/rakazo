@@ -1,4 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -72,11 +80,11 @@ describe("antigravityAgent", () => {
     "keeps each member's profile and keyring separate",
     async () => {
       const root = useTestHome();
-      const homes = await Promise.all(
-        ["a", "b"].map((owner) => ownerCliHome(root, antigravityAgent.id, owner, "test-profile")),
-      );
-      expect(homes[0]).not.toBe(homes[1]);
-      for (const home of homes) {
+      mkdirSync(join(root, ".rakazo-cli-volume"), { mode: 0o700 });
+      await using first = await ownerCliHome(root, antigravityAgent.id, "a", "test-profile");
+      await using second = await ownerCliHome(root, antigravityAgent.id, "b", "test-profile");
+      expect(realpathSync(first.home)).not.toBe(realpathSync(second.home));
+      for (const { home } of [first, second]) {
         const agent = antigravityAgent.forOwnerHome!(home);
         const launch = await agent.launch({
           files: root,
