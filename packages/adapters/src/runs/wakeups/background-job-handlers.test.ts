@@ -73,6 +73,7 @@ it.skipIf(process.platform !== "linux")(
     vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", root);
     try {
       await mkdir(root, { mode: 0o700 });
+      await mkdir(join(root, ".rakazo-cli-volume"), { mode: 0o700 });
       await mkdir(retired, { recursive: true });
       await mkdir(legacy, { mode: 0o700 });
       await mkdir(current, { recursive: true });
@@ -82,13 +83,16 @@ it.skipIf(process.platform !== "linux")(
         held: true,
       });
       await expect(cleanup(account)).rejects.toMatchObject({ held: true });
-      // An unmount can expose the private but empty directory beneath the volume.
+      // The unmounted path can contain stale files. A cleanup must never mark it as trusted.
       await mkdir(root, { mode: 0o700 });
+      await mkdir(retired, { recursive: true });
       await expect(cleanup(profile)).rejects.toMatchObject({ held: true });
       await expect(cleanup(account)).rejects.toMatchObject({ held: true });
       await expect(
         cleanup({ ...profile, profileId: "legacy", afterOwnerDeletion: true }),
       ).rejects.toMatchObject({ held: true });
+      expect((await stat(retired)).isDirectory()).toBe(true);
+      await rename(root, join(work, "stale"));
       await rename(offline, root);
       await expect(
         cleanup({ ...profile, profileId: "legacy", afterOwnerDeletion: true }),
