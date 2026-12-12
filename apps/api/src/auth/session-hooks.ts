@@ -1,5 +1,6 @@
 import type { PrismaPushTokenStore, WorkActivities } from "@rakazo/adapters";
 import {
+  ownerCliCleanupJob,
   removeLegacyCliAccounts,
   removeOwnerCliAccounts,
   removePiUserSessions,
@@ -40,9 +41,8 @@ export function accountDeletionHooks(
       // Calendar cleanup and billing run under the Space claims, before content teardown.
       await deleteAccountContent({ ...spaceDeletion, events: deps.events, billing }, userId);
       // Legacy profile names need the credential records before the account is removed.
-      await logged(
-        "legacy CLI cleanup failed",
-        removeLegacyCliAccounts(userId, prisma, spaceDeletion.secrets),
+      await removeLegacyCliAccounts(userId, prisma, spaceDeletion.secrets, (provider, profileId) =>
+        spaceDeletion.jobs.enqueue(ownerCliCleanupJob(provider, userId, profileId)),
       );
       await removePiUserSessions(dataDir, userId);
       await logged("push token removal failed", pushTokens.remove(userId));

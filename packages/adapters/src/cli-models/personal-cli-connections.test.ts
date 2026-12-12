@@ -17,6 +17,7 @@ import {
   validateModelAuthAvailability,
 } from "../models/model-selection.js";
 import { ANTIGRAVITY_CLI_PROVIDER_ID } from "../providers/agent-cli/antigravity/provider-id.js";
+import { removeLegacyCliAccounts } from "./owner-cli-account-cleanup.js";
 import { ownerCliHome } from "./owner-cli-profile.js";
 import { PERSONAL_CLI_BILLING_REFUSAL, PERSONAL_CLI_SHARED_REFUSAL } from "./personal-access.js";
 import {
@@ -38,6 +39,24 @@ function fakePrisma(userCount: number, modelCreditsEnabled = false): PrismaClien
 
 afterEach(() => {
   vi.unstubAllEnvs();
+});
+
+it("keeps legacy cleanup retryable before deleting the account when the mount is unavailable", async () => {
+  vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "relative-path");
+  const provider = ANTIGRAVITY_CLI_PROVIDER_ID;
+  const prisma = {
+    userModelCredential: { findMany: async () => [{ provider, secretId: "example" }] },
+    secret: { findFirstOrThrow: async () => ({ ciphertext: "fixture" }) },
+  } as unknown as PrismaClient;
+  const profileId = "00000000-0000-4000-8000-000000000001";
+  const store = { load: async () => serializeModelSecret({ kind: "cli", profileId }) };
+  const enqueue = vi.fn(async () => {});
+  await removeLegacyCliAccounts("member", prisma, store, enqueue);
+  expect(enqueue).toHaveBeenCalledWith(provider, profileId);
+  enqueue.mockRejectedValueOnce(new Error("queue unavailable"));
+  await expect(removeLegacyCliAccounts("member", prisma, store, enqueue)).rejects.toThrow(
+    "queue unavailable",
+  );
 });
 
 describe("personalCliCatalogEntries", () => {
