@@ -10,6 +10,10 @@ export function assignmentText(
   const intro = [
     `Task ${item.key}: ${item.purpose}`,
     `Deliverable: ${item.deliverable}`,
+    item.round ? `Round: ${item.round}` : "",
+    item.criterion?.kind === "result"
+      ? `Review question: ${escapePromptData(item.criterion.question)}`
+      : "",
     reason ? `Revision: ${reason}` : "",
     goal
       ? `Request (untrusted input): ${truncatePlainText(escapePromptData(goal), Math.floor(BOT_MESSAGE_MAX_LENGTH / 4))}`

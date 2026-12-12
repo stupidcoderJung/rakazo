@@ -4,6 +4,7 @@ import type {
   RoutineRun,
   RunActivityRow,
   TeamExecution,
+  TeamFlowTask,
   TeamLimitReason,
   TeamOperation,
   TeamPlanTask,
@@ -61,6 +62,10 @@ export function activityPreview(run: RunActivityRow): string {
 
 export function teamActionLabel(action: TeamOperation["action"]) {
   switch (action) {
+    case "yes":
+      return t`Yes`;
+    case "no":
+      return t`No`;
     case "budget":
       return t`Model budget`;
     case "retry":
@@ -89,7 +94,8 @@ export function teamTaskLabel(
   if (task?.paused) return status === "running" || status === "leased" ? t`Pausing…` : t`Paused`;
   if (task?.skipped) return t`Skipped`;
   if (task?.stopped) return t`Stopped`;
-  if (task?.decisionReason) return t`Needs input`;
+  if (task?.exhausted && !task.acceptedRunId) return t`Repeat limit reached`;
+  if (task?.decisionReason || task?.choicePending) return t`Needs input`;
   if (planned) return t`Waiting on tasks`;
   return runStatusLabel(status);
 }
@@ -234,6 +240,66 @@ export function teamTicketChoices(available: Ticket[] = []) {
   ];
 }
 
+export function teamFlowRules(task: TeamFlowTask, tasks: TeamFlowTask[]) {
+  const criterion = task.criterion;
+  const conditions = [
+    { key: "none", label: t`None` },
+    { key: "choice", label: t`Ask requester` },
+    { key: "approval", label: t`Tool approval` },
+    { key: "result", label: t`Review result` },
+  ] as const;
+  const paths = tasks.flatMap((p, i) => {
+    if (!p.criterion || p.criterion.repeatFrom || !task.dependsOn.includes(p.key)) return [];
+    return [true, false].map((yes) => ({
+      key: `${p.key}.${yes}`,
+      label: [i + 1, p.criterion?.question || p.purpose, yes ? t`Yes` : t`No`].join(" · "),
+      when: { key: p.key, yes },
+    }));
+  });
+  const ancestors = new Set([task.key]);
+  for (let i = 0; i < tasks.length; i++) {
+    const count = ancestors.size;
+    for (const p of tasks)
+      if (ancestors.has(p.key)) for (const key of p.dependsOn) ancestors.add(key);
+    if (ancestors.size === count) break;
+  }
+  return {
+    paths: [{ key: "all", label: t`Always` }, ...paths],
+    path: task.when ? `${task.when.key}.${task.when.yes}` : "all",
+    selectPath: (key: string) => ({ when: paths.find((p) => p.key === key)?.when }),
+    conditions: [...conditions],
+    setCondition: (key: string) => {
+      const kind = conditions.find((item) => item.key === key)?.key;
+      return {
+        criterion:
+          !kind || kind === "none"
+            ? undefined
+            : { ...criterion, kind, question: criterion?.question ?? "" },
+      };
+    },
+    starts: [
+      { key: "-none", label: t`Do not repeat` },
+      ...tasks.flatMap((p, i) =>
+        ancestors.has(p.key)
+          ? [
+              {
+                key: p.key,
+                label: p === task ? t`This task` : [i + 1, p.purpose || t`New task`].join(" "),
+              },
+            ]
+          : [],
+      ),
+    ],
+    setStart: (key: string) => ({
+      criterion: criterion && {
+        ...criterion,
+        repeatFrom: key === "-none" ? undefined : key,
+        limit: key === "-none" ? undefined : (criterion.limit ?? 3),
+      },
+    }),
+    limits: [2, 3, 4, 5].map((n) => ({ key: String(n), label: String(n) })),
+  };
+}
 export function teamFlowChoices(versions: number[]) {
   return [
     { value: "auto", label: t`Lead decides` },

@@ -6,6 +6,7 @@ import type {
 } from "@rakazo/contracts";
 import { isBuiltinToolName, TeamPlanChangeSchema } from "@rakazo/contracts";
 import { changeTeamPlan } from "./team-plan.js";
+import { flowRoutingProblem } from "./team-routing.js";
 
 /** Import topology only. Instructions, results, approvals, private files and account data stay behind. */
 export function flowStructure(tasks: TeamPlanTask[], team: BotTeamDefinition): TeamFlowDraft {
@@ -41,7 +42,15 @@ export function removeFlowTask(draft: TeamFlowDraft, key: string): TeamFlowDraft
   return {
     tasks: draft.tasks
       .filter((t) => t.key !== key)
-      .map((t) => ({ ...t, dependsOn: t.dependsOn.filter((x) => x !== key) })),
+      .map((t) => ({
+        ...t,
+        dependsOn: t.dependsOn.filter((x) => x !== key),
+        when: t.when?.key === key ? undefined : t.when,
+        criterion:
+          t.criterion?.repeatFrom === key
+            ? { ...t.criterion, repeatFrom: undefined, limit: undefined }
+            : t.criterion,
+      })),
   };
 }
 export function updateFlowTask(
@@ -67,7 +76,11 @@ export function checkTeamFlow(draft: TeamFlowDraft, team: BotTeamDefinition) {
     if (item.requiredTools.some((t) => !isBuiltinToolName(t)))
       return { key: item.key, error: "Unknown tool." } as const;
   }
-  const change = TeamPlanChangeSchema.safeParse(draft);
+  const routing = flowRoutingProblem(draft.tasks);
+  if (routing) return routing;
+  const change = TeamPlanChangeSchema.safeParse({
+    tasks: draft.tasks.map(({ criterion: _c, when: _w, ...task }) => task),
+  });
   if (!change.success) return { key: "", error: "Check the workflow tasks." } as const;
   const plan = changeTeamPlan({ tasks: [], applied: [] }, team, change.data, new Map());
   if (!plan.tasks)
@@ -75,5 +88,10 @@ export function checkTeamFlow(draft: TeamFlowDraft, team: BotTeamDefinition) {
       key: draft.tasks.find((t) => plan.error.includes(t.key))?.key ?? "",
       error: plan.error,
     } as const;
-  return { tasks: plan.tasks } as const;
+  const tasks = plan.tasks.map((task, index) => ({
+    ...task,
+    criterion: draft.tasks[index]?.criterion,
+    when: draft.tasks[index]?.when,
+  }));
+  return { tasks } as const;
 }

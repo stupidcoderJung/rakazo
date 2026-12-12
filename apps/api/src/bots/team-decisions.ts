@@ -152,7 +152,10 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
         const task = operation.key ? plan.tasks.find((t) => t.key === operation.key) : undefined;
         if (
           operation.key &&
-          (!task || task.stopped || task.skipped || (pause && task.acceptedRunId))
+          (!task ||
+            task.stopped ||
+            task.skipped ||
+            (pause && (task.acceptedRunId || task.choicePending || task.exhausted)))
         )
           conflict("Choose a pending task.");
         if (pause === Boolean(task ? task.paused : row.pausedAt))
@@ -210,6 +213,24 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
               });
           if (lead.status === "completed") await release();
         }
+      } else if (operation.action === "yes" || operation.action === "no") {
+        const task = plan.tasks.find((t) => t.key === operation.key);
+        const latest = task?.attempts.at(-1);
+        if (
+          !task?.choicePending ||
+          !latest ||
+          task.stopped ||
+          task.paused ||
+          task.skipped ||
+          task.replacementPending
+        )
+          conflict("This path is not awaiting a choice.");
+        const result = await completedTeamResults(tx, id, run, [task]);
+        if (!result.has(latest.runId)) conflict("The result is unavailable.");
+        delete task.choicePending;
+        task.acceptedRunId = latest.runId;
+        task.outcome = operation.action === "yes";
+        await release();
       } else if (operation.action === "confirm") {
         if (
           !plan.tasks.length ||
@@ -221,6 +242,9 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
       } else {
         const task = plan.tasks.find((t) => t.key === operation.key);
         if (!task || task.skipped) conflict("That task is unavailable.");
+        if (task.choicePending) conflict("Choose the next path first.");
+        if (task.exhausted && operation.action !== "accept" && operation.action !== "skip")
+          conflict("The repeat limit has been reached.");
         const latest = task.replacementPending ? undefined : task.attempts.at(-1);
         const current = runs.find((r) => r.id === latest?.runId);
         if (latest && !current) conflict("The original task is unavailable.");
@@ -276,12 +300,17 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
               conflict("Wait for the previous attempt to stop.");
             task.retryOf = current.id;
           }
+          if (affected.some((t) => t.exhausted)) conflict("The repeat limit has been reached.");
           if (operation.action === "change") {
             task.botId = operation.botId;
             task.purpose = operation.purpose;
           }
           for (const target of affected) {
-            if (target.skipped) continue;
+            if (target.skipped && !target.pathSkipped) continue;
+            delete target.skipped;
+            delete target.pathSkipped;
+            delete target.outcome;
+            delete target.choicePending;
             delete target.acceptedRunId;
             delete target.decisionReason;
             delete target.stopped;
@@ -326,7 +355,9 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
           pausedAt: row.pausedAt,
           budgetCents: row.budgetCents,
           limitReason: row.limitReason,
-          needsDecision: plan.tasks.some((t) => !!t.paused || !!t.stopped || !!t.decisionReason),
+          needsDecision: plan.tasks.some(
+            (t) => !!t.paused || !!t.stopped || !!t.decisionReason || !!t.choicePending,
+          ),
         },
         select: { id: true },
       });

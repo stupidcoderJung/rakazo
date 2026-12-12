@@ -490,6 +490,61 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
         { sealed: boolean }[]
       >`SELECT jsonb_exists(plan,'$sealed') AS sealed FROM bot_team_flows WHERE "teamId"=${id}`;
       expect(sealed.map((r) => r.sealed)).toEqual([true, true, true]);
+      // A choice with a missing value must not imply approval or dispatch either branch.
+      const paths = [
+        { ...tasks[0], criterion: { kind: "choice", question: "Include a photo?" } },
+        { ...tasks[1], dependsOn: ["article"], when: { key: "article", yes: true } },
+        { ...tasks[1], key: "title", dependsOn: ["article"], when: { key: "article", yes: false } },
+        { ...tasks[2], dependsOn: ["title", "cover"] },
+      ];
+      await call("botTeams/saveWorkflow", { ...publish, revision: 3, draft: { tasks: paths } });
+      const fork = await call("botTeams/start", {
+        ...flowRequest,
+        clientNonce: randomUUID(),
+        workflowVersion: 3,
+      });
+      const asking = await inspect(fork.executionId);
+      expect(asking.tasks[0].choicePending).toBe(true);
+      expect(asking.deliveries).toBe(1);
+      const answer = { action: "no", key: "article" };
+      const answerNonce = randomUUID();
+      await decide(asking, answer, answerNonce);
+      await decide(asking, answer, answerNonce);
+      const joined = await inspect(fork.executionId);
+      expect(joined.status).toBe("completed");
+      expect(joined.tasks[1]).toMatchObject({ skipped: true, pathSkipped: true, attempts: [] });
+      expect(joined.tasks[2].attempts).toHaveLength(1);
+      expect(joined.tasks[3].attempts[0].inputs).toEqual([
+        expect.objectContaining({ key: "title" }),
+      ]);
+      expect(joined.deliveries).toBe(3);
+      const repeat = [
+        {
+          ...tasks[0],
+          criterion: { kind: "choice", question: "Ready?", repeatFrom: "article", limit: 3 },
+        },
+      ];
+      await call("botTeams/saveWorkflow", { ...publish, revision: 4, draft: { tasks: repeat } });
+      const cycle = await call("botTeams/start", {
+        ...flowRequest,
+        clientNonce: randomUUID(),
+        workflowVersion: 4,
+      });
+      let view = await inspect(cycle.executionId);
+      for (let i = 1; i <= 3; i++) {
+        expect(view.tasks[0]).toMatchObject({ round: i, choicePending: true });
+        await decide(view, answer);
+        view = await inspect(cycle.executionId);
+      }
+      expect(view.tasks[0]).toMatchObject({ exhausted: true, decisionReason: "Ready?" });
+      expect(view.deliveries).toBe(3);
+      await call(
+        "botTeams/decide",
+        { id: view.id, revision: view.revision, operation: answer, clientNonce: randomUUID() },
+        409,
+      );
+      await decide(view, { action: "accept", key: "article" });
+      expect((await inspect(view.id)).status).toBe("completed");
       unavailableTool = true;
       const missing = await call("botTeams/start", {
         id,
@@ -553,5 +608,5 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       await rm(dataDir, { recursive: true, force: true });
     }
   },
-  120_000,
+  180_000,
 );

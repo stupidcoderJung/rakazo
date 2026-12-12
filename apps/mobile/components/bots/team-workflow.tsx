@@ -16,6 +16,7 @@ import {
   removeFlowTask,
   updateFlowTask,
 } from "@rakazo/core";
+import { teamFlowRules } from "@rakazo/i18n/activity";
 import { useState } from "react";
 import { Alert } from "react-native";
 import { errorText } from "../../lib/api/user-error";
@@ -113,6 +114,8 @@ export function FlowEditor({
         const patch = (data: Partial<TeamFlowTask>) =>
           setDraft(updateFlowTask(draft, task.key, data));
         const expanded = selected === task.key;
+        const rules = teamFlowRules(task, draft.tasks);
+        const condition = task.criterion;
         return (
           <SettingsGroup key={task.key}>
             <SettingsRow
@@ -172,10 +175,59 @@ export function FlowEditor({
                           key={p.key}
                           label={`${j + 1} ${p.purpose || t`New task`}`}
                           value={task.dependsOn.includes(p.key)}
-                          onChange={() => patch({ dependsOn: flowDependencies(task, p.key) })}
+                          onChange={() =>
+                            patch({
+                              dependsOn: flowDependencies(task, p.key),
+                              when: task.when?.key === p.key ? undefined : task.when,
+                            })
+                          }
                         />,
                       ],
                 )}
+                {rules.paths.length > 1 || task.when ? (
+                  <MenuPicker
+                    label={t`Run when`}
+                    disabled={disabled}
+                    choices={rules.paths}
+                    value={rules.path}
+                    onChange={(v) => patch(rules.selectPath(v))}
+                  />
+                ) : null}
+                <MenuPicker
+                  label={t`Condition`}
+                  disabled={disabled}
+                  choices={rules.conditions}
+                  value={condition?.kind ?? "none"}
+                  onChange={(v) => patch(rules.setCondition(v))}
+                />
+                {condition ? (
+                  <>
+                    <SettingsInputRow
+                      accessibilityLabel={t`Question`}
+                      placeholder={t`Question`}
+                      editable={!disabled}
+                      maxLength={300}
+                      value={condition.question}
+                      onChangeText={(question) => patch({ criterion: { ...condition, question } })}
+                    />
+                    <MenuPicker
+                      label={t`If no, repeat from`}
+                      disabled={disabled}
+                      choices={rules.starts}
+                      value={condition.repeatFrom ?? "-none"}
+                      onChange={(v) => patch(rules.setStart(v))}
+                    />
+                    {condition.repeatFrom ? (
+                      <MenuPicker
+                        label={t`Maximum rounds`}
+                        disabled={disabled}
+                        choices={rules.limits}
+                        value={String(condition.limit)}
+                        onChange={(v) => patch({ criterion: { ...condition, limit: Number(v) } })}
+                      />
+                    ) : null}
+                  </>
+                ) : null}
                 <SettingsRow
                   title={t`Remove task`}
                   disabled={disabled}

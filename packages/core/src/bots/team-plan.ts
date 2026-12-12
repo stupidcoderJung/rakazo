@@ -8,6 +8,8 @@ import type {
 } from "@rakazo/contracts";
 import { TEAM_ASSIGNMENT_LIMIT, TEAM_REVISION_LIMIT, TeamBudget } from "@rakazo/contracts";
 
+import { routeTeamTasks } from "./team-routing.js";
+
 function planProblem(team: BotTeamDefinition, tasks: TeamPlanTask[]) {
   if (tasks.length > TEAM_ASSIGNMENT_LIMIT) return "The plan has too many tasks.";
   const members = new Set(team.members.slice(1).map((m) => m.botId));
@@ -43,6 +45,7 @@ export function changeTeamPlan(
   team: BotTeamDefinition,
   change: TeamPlanChange,
   results: ReadonlyMap<string, string>,
+  approvals: ReadonlyMap<string, boolean> = new Map(),
 ) {
   const tasks: TeamPlanTask[] = [
     ...current.tasks.map((t) => ({ ...t, attempts: [...t.attempts] })),
@@ -59,6 +62,7 @@ export function changeTeamPlan(
       item.skipped ||
       item.stopped ||
       item.replacementPending ||
+      item.choicePending ||
       item.decisionReason ||
       item.acceptedRunId ||
       revisions.has(item.key) ||
@@ -69,8 +73,18 @@ export function changeTeamPlan(
       return {
         error: `No current completed result for ${review.key} attempt ${review.attempt}.`,
       } as const;
-    if (review.decision === "accept") item.acceptedRunId = runId;
-    else {
+    if (
+      review.outcome !== undefined &&
+      (item.criterion?.kind !== "result" || review.decision !== "accept")
+    )
+      return { error: "Only structured result conditions take a review outcome." } as const;
+    if (review.decision === "accept") {
+      item.acceptedRunId = runId;
+      if (item.criterion?.kind === "result") item.outcome = review.outcome;
+      if (item.criterion?.kind === "approval") item.outcome = approvals.get(runId);
+    } else {
+      if (item.criterion?.repeatFrom)
+        return { error: "Use the repeat condition to review this task." } as const;
       if (!review.reason) return { error: `Give the revision reason for ${review.key}.` } as const;
       if (review.attempt > TEAM_REVISION_LIMIT) {
         item.decisionReason = review.reason;
@@ -79,6 +93,7 @@ export function changeTeamPlan(
       revisions.set(item.key, review.reason);
     }
   }
+  routeTeamTasks(tasks);
   const ready = tasks.filter(
     (t) =>
       revisions.has(t.key) ||
@@ -153,12 +168,17 @@ export function taskOptions(run: TeamExecution, task: TeamPlanTask) {
   if (run.pausedAt) return actions;
   if (task.paused) {
     actions.push("resume");
-    if (!task.acceptedRunId) actions.push("stop");
+    if (!task.acceptedRunId && !task.choicePending && !task.exhausted) actions.push("stop");
     return actions;
   }
+  if (task.choicePending) return actions;
   if (!task.stopped && !task.acceptedRunId && !task.decisionReason && current?.status !== "failed")
     actions.push("pause", "stop");
   if (current?.outcomeUnknown) return actions;
+  if (task.exhausted) {
+    if (!task.acceptedRunId) actions.push("accept", "skip");
+    return actions;
+  }
   if (task.decisionReason) actions.push("accept");
   if (!task.acceptedRunId) actions.push("skip");
   if (task.stopped || current?.status === "failed" || current?.status === "cancelled")

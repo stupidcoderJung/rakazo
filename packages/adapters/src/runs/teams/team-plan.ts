@@ -26,7 +26,9 @@ export async function completedResults(
   id: string,
   lead: Run,
   tasks: TeamPlanTask[],
+  approvals?: Map<string, boolean>,
 ) {
+  const seen = new Set<string>();
   const latest = tasks.flatMap((t) => t.attempts.slice(-1).map((a) => a.runId));
   const results = new Map<string, string>();
   if (!latest.length) return results;
@@ -50,6 +52,17 @@ export async function completedResults(
   for (const message of messages) {
     if (!message.runId || threads.get(message.runId) !== message.threadId) continue;
     for (const block of storedMessageBlocks(message)) {
+      // Only an unambiguous, answered approval on this attempt can select a path.
+      // This never authorizes another action or shares the approval contents.
+      if (approvals && block.kind === "ask" && block.approvalEffectId) {
+        if (seen.has(message.runId)) approvals.delete(message.runId);
+        else if (block.status === "answered" && !block.expired && !block.dismissed) {
+          if (block.answer === "allow" || block.answer === "always")
+            approvals.set(message.runId, true);
+          if (block.answer === "deny") approvals.set(message.runId, false);
+        }
+        seen.add(message.runId);
+      }
       if (
         block.kind === "bot_message_sent" &&
         block.toBotId === lead.botId &&
@@ -123,7 +136,8 @@ export async function applyTeamPlan(
       if (plan.confirmedAt)
         throw new ClientError("CONFLICT", "The requester already confirmed the result.");
       const after: (() => Promise<void>)[] = [];
-      const results = await completedResults(tx, id, run, plan.tasks);
+      const approvals = new Map<string, boolean>();
+      const results = await completedResults(tx, id, run, plan.tasks, approvals);
       if (plan.workflowVersion && change.tasks.length)
         throw new ClientError(
           "BAD_REQUEST",
@@ -139,7 +153,7 @@ export async function applyTeamPlan(
         !plan.applied.includes(effect) &&
         (start || change.tasks.length || change.reviews.length)
       ) {
-        const next = changeTeamPlan(plan, team, change, results);
+        const next = changeTeamPlan(plan, team, change, results, approvals);
         if (!next.tasks) throw new ClientError("BAD_REQUEST", next.error);
         await releaseTeamTasks(
           deps,
@@ -157,13 +171,19 @@ export async function applyTeamPlan(
         // Only the lead turn that accepted the last result announces completion.
         if (plan.tasks.every((t) => t.acceptedRunId || t.skipped)) plan.closingRunId = run.id;
         else delete plan.closingRunId;
-        if (change.reviews.some((r) => plan.tasks.some((t) => t.key === r.key && t.decisionReason)))
+        if (
+          change.reviews.some((r) =>
+            plan.tasks.some((t) => t.key === r.key && (t.decisionReason || t.choicePending)),
+          )
+        )
           plan.decisionRunId = run.id;
         await tx.botTeamExecution.update({
           where: { id },
           data: {
             plan,
-            needsDecision: plan.tasks.some((t) => !!t.decisionReason || !!t.stopped || !!t.paused),
+            needsDecision: plan.tasks.some(
+              (t) => !!t.decisionReason || !!t.choicePending || !!t.stopped || !!t.paused,
+            ),
           },
           select: { id: true },
         });
@@ -179,9 +199,12 @@ export async function applyTeamPlan(
           deliverable: t.deliverable,
           dependsOn: t.dependsOn,
           attempt: t.attempts.length,
+          criterion: t.criterion,
+          round: t.round,
+          outcome: t.outcome,
           status: t.stopped
             ? "stopped"
-            : t.decisionReason
+            : t.decisionReason || t.choicePending
               ? "awaiting_requester"
               : t.replacementPending
                 ? "pending"
@@ -271,6 +294,7 @@ export async function releaseTeamTasks(
     delete task.replacementPending;
     task.attempts.push({
       runId: sent.runId,
+      ...(task.round ? { round: task.round } : {}),
       ...(task.retryOf ? { retryOf: task.retryOf } : {}),
       ...(ranges.length ? { inputs: ranges } : {}),
       ...(reason ? { reason } : {}),

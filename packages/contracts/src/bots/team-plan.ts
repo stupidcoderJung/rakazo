@@ -19,6 +19,14 @@ export const TeamUsageSchema = z.object({
 export type TeamUsage = z.infer<typeof TeamUsageSchema>;
 const key = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/);
 const instruction = z.string().trim().min(1).max(1600).refine(hasNoNulByte);
+const criterion = z.object({
+  kind: z.enum(["choice", "result", "approval"]),
+  question: z.string().max(300).refine(hasNoNulByte),
+  repeatFrom: key.optional(),
+  limit: z.number().int().min(2).max(5).optional(),
+});
+const route = z.object({ key, yes: z.boolean() });
+const routing = { criterion: criterion.optional(), when: route.optional() };
 const task = z.strictObject({
   key,
   botId: Id,
@@ -35,6 +43,7 @@ export const TeamFlowDraft = z.object({
       task.extend({
         purpose: draftText,
         deliverable: draftText,
+        ...routing,
         botId: z.union([Id, z.literal("")]),
       }),
     )
@@ -60,6 +69,7 @@ const review = z.strictObject({
   key,
   attempt: z.number().int().min(1).max(TEAM_ASSIGNMENT_LIMIT),
   decision: z.enum(["accept", "revise"]),
+  outcome: z.boolean().optional(),
   reason: instruction.optional(),
 });
 
@@ -77,6 +87,8 @@ const operation = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("stop"), key }),
   z.strictObject({ action: z.literal("skip"), key }),
   z.strictObject({ action: z.literal("accept"), key }),
+  z.strictObject({ action: z.literal("yes"), key }),
+  z.strictObject({ action: z.literal("no"), key }),
   z.strictObject({ action: z.literal("retry"), key }),
   z.strictObject({ action: z.literal("change"), key, botId: Id, purpose: instruction }),
   z.strictObject({ action: z.literal("confirm") }),
@@ -102,6 +114,12 @@ export const TeamPlanSchema = z.object({
   tasks: z
     .array(
       task.extend({
+        ...routing,
+        choicePending: z.boolean().optional(),
+        outcome: z.boolean().optional(),
+        pathSkipped: z.boolean().optional(),
+        round: z.number().int().positive().optional(),
+        exhausted: z.boolean().optional(),
         required: z.boolean().optional(),
         decisionReason: instruction.optional(),
         stopped: z.boolean().optional(),
@@ -113,6 +131,8 @@ export const TeamPlanSchema = z.object({
           .array(
             z.object({
               runId: Id,
+              round: z.number().int().positive().optional(),
+              outcome: z.boolean().optional(),
               retryOf: Id.optional(),
               reason: instruction.optional(),
               // Offsets into the delivered instruction, not copies of prior results.

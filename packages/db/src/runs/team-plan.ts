@@ -34,7 +34,9 @@ export function teamRequestStatus(
     ? working || waiting
       ? "stopping"
       : "cancelled"
-    : row.pausedAt || row.needsDecision || plan.tasks.some((t) => t.stopped || t.decisionReason)
+    : row.pausedAt ||
+        row.needsDecision ||
+        plan.tasks.some((t) => t.stopped || t.decisionReason || t.choicePending)
       ? "waiting"
       : working
         ? "working"

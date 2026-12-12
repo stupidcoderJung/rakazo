@@ -101,6 +101,33 @@ export function TeamActions({
     .map((b) => ({ key: b.id, label: b.name }));
   return (
     <>
+      {task.round ? <SettingsRow title={t`Round ${task.round}`} /> : null}
+      {task.choicePending && task.criterion ? (
+        <>
+          <SettingsRow
+            title={task.criterion.question}
+            detail={
+              task.criterion.kind === "approval"
+                ? t`This only selects a path. No action is approved.`
+                : undefined
+            }
+          />
+          {(["yes", "no"] as const).map((action) => (
+            <SettingsRow
+              key={action}
+              title={teamActionLabel(action)}
+              disabled={
+                busy ||
+                !!run.pausedAt ||
+                !!task.paused ||
+                run.status === "cancelled" ||
+                run.status === "stopping"
+              }
+              onPress={() => save.run({ action, key: task.key })}
+            />
+          ))}
+        </>
+      ) : null}
       {task.decisionReason ? <SettingsRow title={task.decisionReason} /> : null}
       {editing ? (
         <>

@@ -67,6 +67,36 @@ export function TeamActions({ run, task, bots, offline }: Props) {
   }
   return (
     <>
+      {task?.round ? (
+        <span className="text-body-sm text-muted-foreground">{t`Round ${task.round}`}</span>
+      ) : null}
+      {task?.choicePending && task.criterion ? (
+        <div className="grid gap-2">
+          <p className="whitespace-pre-wrap break-words">{task.criterion.question}</p>
+          {task.criterion.kind === "approval" ? (
+            <span className="text-body-sm text-muted-foreground">{t`This only selects a path. No action is approved.`}</span>
+          ) : null}
+          <div className="flex gap-2">
+            {(["yes", "no"] as const).map((action) => (
+              <Button
+                variant="outline"
+                size="sm"
+                key={action}
+                disabled={
+                  busy ||
+                  !!run.pausedAt ||
+                  !!task.paused ||
+                  run.status === "cancelled" ||
+                  run.status === "stopping"
+                }
+                onClick={() => save.run({ action, key: task.key })}
+              >
+                {teamActionLabel(action)}
+              </Button>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {task?.decisionReason ? (
         <p className="whitespace-pre-wrap break-words text-body-sm">{task.decisionReason}</p>
       ) : null}

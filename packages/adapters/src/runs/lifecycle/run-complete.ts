@@ -279,7 +279,8 @@ async function teamTurnNotice({ run, deps, source }: RunContext) {
   });
   if (!row) return "quiet";
   const plan = readTeamPlan(row);
-  if (plan.decisionRunId === run.id && plan.tasks.some((t) => t.decisionReason)) return "help";
+  if (plan.decisionRunId === run.id && plan.tasks.some((t) => t.decisionReason || t.choicePending))
+    return "help";
   if (plan.tasks.length) return plan.closingRunId === run.id ? "completion" : "quiet";
   return !row.deliveries || source.peerMessage?.repliesToRequest ? "completion" : "quiet";
 }

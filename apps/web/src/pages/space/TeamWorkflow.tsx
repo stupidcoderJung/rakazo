@@ -16,7 +16,7 @@ import {
   removeFlowTask,
   updateFlowTask,
 } from "@rakazo/core";
-import { teamFlowChoices } from "@rakazo/i18n/activity";
+import { teamFlowChoices, teamFlowRules } from "@rakazo/i18n/activity";
 import {
   Button,
   Checkbox,
@@ -317,7 +317,10 @@ function Editor({
                           checked={task.dependsOn.includes(parent.key)}
                           disabled={busy}
                           onCheckedChange={() =>
-                            patch({ dependsOn: flowDependencies(task, parent.key) })
+                            patch({
+                              dependsOn: flowDependencies(task, parent.key),
+                              when: task.when?.key === parent.key ? undefined : task.when,
+                            })
                           }
                         />
                         <span className="truncate">
@@ -327,6 +330,7 @@ function Editor({
                     ))}
                 </>
               ) : null}
+              <Rules task={task} tasks={draft.tasks} patch={patch} busy={busy} />
               <Disclosure
                 summary={t`Required tools`}
                 summaryClassName="text-body-sm text-muted-foreground"
@@ -359,5 +363,78 @@ function Editor({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function Rules({
+  task,
+  tasks,
+  patch,
+  busy,
+}: {
+  task: TeamFlowTask;
+  tasks: TeamFlowTask[];
+  patch: (value: Partial<TeamFlowTask>) => void;
+  busy: boolean;
+}) {
+  const { t } = useLingui();
+  const rules = teamFlowRules(task, tasks);
+  const condition = task.criterion;
+  function select(
+    label: string,
+    choices: { key: string; label: string }[],
+    value: string,
+    onChange: (key: string) => void,
+  ) {
+    return (
+      <div className="grid min-w-0 gap-1">
+        <span className="text-muted-foreground text-body-sm">{label}</span>
+        <OptionSelect
+          className="w-full min-w-0"
+          aria-label={label}
+          disabled={busy}
+          options={choices.map((c) => ({ value: c.key, label: c.label }))}
+          value={value}
+          onValueChange={onChange}
+        />
+      </div>
+    );
+  }
+  return (
+    <>
+      {rules.paths.length > 1 || task.when
+        ? select(t`Run when`, rules.paths, rules.path, (v) => patch(rules.selectPath(v)))
+        : null}
+      <Disclosure
+        summary={t`Conditions and repeats`}
+        summaryClassName="text-body-sm text-muted-foreground"
+      >
+        <div className="grid min-w-0 gap-2 pt-2">
+          {select(t`Condition`, rules.conditions, condition?.kind ?? "none", (v) =>
+            patch(rules.setCondition(v)),
+          )}
+          {condition ? (
+            <>
+              <Input
+                aria-label={t`Question`}
+                placeholder={t`Question`}
+                disabled={busy}
+                maxLength={300}
+                value={condition.question}
+                onChange={(e) => patch({ criterion: { ...condition, question: e.target.value } })}
+              />
+              {select(t`If no, repeat from`, rules.starts, condition.repeatFrom ?? "-none", (v) =>
+                patch(rules.setStart(v)),
+              )}
+              {condition.repeatFrom
+                ? select(t`Maximum rounds`, rules.limits, String(condition.limit), (v) =>
+                    patch({ criterion: { ...condition, limit: Number(v) } }),
+                  )
+                : null}
+            </>
+          ) : null}
+        </div>
+      </Disclosure>
+    </>
   );
 }
