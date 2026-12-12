@@ -136,8 +136,8 @@ export async function readThreadHistory(hold: RunHold, parts: { records: RunReco
           ...(transcript ? { transcript } : {}),
         };
       }),
-      summary: thread.historyCompactionSummary,
-      historyCompactedUpToSeq: thread.historyCompactedUpToSeq,
+      summary: run.teamStep ? null : thread.historyCompactionSummary,
+      historyCompactedUpToSeq: run.teamStep ? null : thread.historyCompactedUpToSeq,
     },
     nonOwnerChatRun,
     run.sourceMessageId,
@@ -188,7 +188,7 @@ export async function loadTurnContext(
   } = parts.records;
   // Memory, the scratchpad and tickets hold text other runs and members wrote, which a routine
   // with its owner's computer never reads.
-  const savedContextHidden = nonOwnerChatRun || ownerComputerRoutine;
+  const savedContextHidden = nonOwnerChatRun || ownerComputerRoutine || Boolean(run.teamStep);
   const { context, discoveredPromise, memoryScope, semanticMemory } = parts.connected;
   const { compactedHistory, threadContext } = parts.thread;
   let history = compactedHistory.history.map(
@@ -263,7 +263,7 @@ export async function loadTurnContext(
   const compacted = thread.historyCompactedUpToSeq != null;
   const recallPromise =
     threadContext.includeSemanticRecall &&
-    !ownerComputerRoutine &&
+    !savedContextHidden &&
     semanticMemory &&
     memoryScope &&
     capabilities?.recallOnRequestOnly !== true &&

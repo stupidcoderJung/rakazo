@@ -367,7 +367,7 @@ export interface RunProviders {
 export interface RunContext {
   deps: ExecutorDeps;
   providers: RunProviders;
-  run: Run;
+  run: Run & { teamStep?: RunTeamStep };
   runId: string;
   workerId: string;
   fence: number;
@@ -767,3 +767,5 @@ export function chatResourceScope(owner: {
     AND: [{ OR: [{ memberUserId: null }, ...(memberUserId ? [{ memberUserId }] : [])] }],
   };
 }
+
+import type { RunTeamStep } from "../../messaging/team-delivery.js";

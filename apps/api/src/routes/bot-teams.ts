@@ -9,6 +9,14 @@ import { BotTeamDefinitionSchema } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
 import { isSpaceOwner, readJsonColumn } from "@rakazo/db";
+import {
+  readTeamExecution,
+  stopTeamExecution,
+  teamActivity,
+  teamHistory,
+} from "../bots/team-executions.js";
+import { requireTeam } from "../bots/team-start.js";
+import { sendAsUser } from "../threads/thread-send.js";
 import type { RouterContext } from "./context.js";
 
 type TeamRow = Prisma.BotTeamGetPayload<object>;
@@ -39,7 +47,7 @@ async function checkRoster(
     throw new ClientError("BAD_REQUEST", "Choose active bots from this space.");
 }
 
-export function botTeamsRoutes({ deps, botTeamsEnabled }: RouterContext) {
+export function botTeamsRoutes({ deps, botTeamsEnabled, authed }: RouterContext) {
   const api = botTeamsEnabled.botTeams;
   const db = deps.prisma;
   function edit(actor: Actor, input: UpdateBotTeamInput | ArchiveBotTeamInput) {
@@ -79,15 +87,62 @@ export function botTeamsRoutes({ deps, botTeamsEnabled }: RouterContext) {
   }
   return {
     botTeams: {
+      history: api.history.handler(({ context, input }) => teamHistory(db, context.actor, input)),
+      execution: authed.botTeams.execution.handler(({ context, input }) =>
+        readTeamExecution(db, context.actor, input.id),
+      ),
+      stop: authed.botTeams.stop.handler(({ context, input }) =>
+        stopTeamExecution(deps, context.actor, input.id),
+      ),
+      start: api.start.handler(async ({ context, input }) => {
+        const { actor } = context;
+        const clientNonce = `team:${actor.userId}:${input.id}:${input.clientNonce}`;
+        const execution = { teamId: input.id, spaceId: actor.spaceId, userId: actor.userId };
+        // A reply lost before a roster change must still resolve to the original lead.
+        const prior = await db.botTeamStep.findFirst({
+          where: { execution, parentRunId: null, run: { sourceMessage: { clientNonce } } },
+          select: {
+            id: true,
+            executionId: true,
+            run: { select: { taskId: true, sourceMessage: { select: { seq: true } } } },
+          },
+        });
+        if (prior?.run.sourceMessage)
+          return {
+            taskId: prior.run.taskId,
+            runId: prior.id,
+            seq: prior.run.sourceMessage.seq,
+            executionId: prior.executionId,
+          };
+        const team = await requireTeam(db, actor, input);
+        const sent = await sendAsUser(deps, actor, {
+          botId: team.members[0]!.botId,
+          team: { id: input.id, version: input.version },
+          text: input.text,
+          artifactIds: input.artifactIds,
+          imageHandling: "confirm",
+          clientNonce,
+        });
+        const step = await db.botTeamStep.findFirst({
+          where: { execution, id: sent.runId },
+          select: { executionId: true },
+        });
+        if (!step) throw new ClientError("CONFLICT", "This message is not a team request.");
+        return { ...sent, executionId: step.executionId };
+      }),
       list: api.list.handler(async ({ context: { actor } }) => {
-        const [owner, rows] = await Promise.all([
+        const [owner, rows, activity] = await Promise.all([
           isSpaceOwner(db, actor),
           db.botTeam.findMany({
             where: { spaceId: actor.spaceId },
             orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
           }),
+          teamActivity(db, actor),
         ]);
-        return rows.map((row) => teamDto(row, actor, owner));
+        return rows.map((row) => ({
+          ...teamDto(row, actor, owner),
+          ...(activity.has(row.id) ? { activity: activity.get(row.id) } : {}),
+        }));
       }),
       create: api.create.handler(({ context: { actor }, input }) =>
         db.$transaction(async (tx) => {

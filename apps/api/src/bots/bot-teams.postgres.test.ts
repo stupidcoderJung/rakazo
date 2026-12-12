@@ -19,7 +19,11 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
     const outside = { ...actor, spaceId: randomUUID() };
     const { prisma, pool } = createDb(process.env.DATABASE_URL!);
     const db = asSystem(prisma);
-    const router = createRouter({ prisma, env: {} } as unknown as RouterDeps);
+    const router = createRouter({
+      prisma,
+      env: {},
+      events: { notify: async () => {} },
+    } as unknown as RouterDeps);
     const client = (who: Actor) => createRouterClient(router, { context: { actor: who } }).botTeams;
     const bot = (name: string, spaceId = actor.spaceId) =>
       db.bot.create({ data: { name, spaceId, userId: actor.userId, color: "blue" } });
@@ -68,13 +72,55 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
         return a;
       });
       const { id, version } = created;
+      const thread = await db.thread.create({
+        data: { spaceId: actor.spaceId, userId: actor.userId, botId: lead.id },
+      });
+      async function queued() {
+        const data = {
+          spaceId: actor.spaceId,
+          userId: actor.userId,
+          botId: lead.id,
+          threadId: thread.id,
+          status: "queued",
+        };
+        const task = await db.task.create({ data: { ...data, prompt: "Draft" } });
+        return db.run.create({ data: { ...data, taskId: task.id, trigger: "user" } });
+      }
+      const root = await queued();
+      const unrelated = await queued();
+      const execution = await db.botTeamExecution.create({
+        data: {
+          teamId: id,
+          spaceId: actor.spaceId,
+          userId: actor.userId,
+          version,
+          definition: team,
+          steps: { create: { id: root.id } },
+        },
+      });
+      const selection = { id: execution.id };
+      await runAsTenant(actor, async () => {
+        expect(await api.list()).toMatchObject([{ id, activity: "working" }]);
+        expect(await api.history({ teamId: id })).toMatchObject([
+          { ...selection, status: "working" },
+        ]);
+      });
       await runAsTenant(other, async () => {
+        expect(await client(other).history({ teamId: id })).toEqual([]);
+        await expect(client(other).execution(selection)).rejects.toMatchObject({
+          code: "NOT_FOUND",
+        });
+        await expect(client(other).stop(selection)).rejects.toMatchObject({ code: "NOT_FOUND" });
         expect(await client(other).list()).toMatchObject([{ id, canEdit: false }]);
         await expect(client(other).archive({ id, version, archived: true })).rejects.toMatchObject({
           code: "FORBIDDEN",
         });
       });
       await runAsTenant(outside, async () => {
+        await expect(client(outside).execution(selection)).rejects.toMatchObject({
+          code: "NOT_FOUND",
+        });
+        await expect(client(outside).stop(selection)).rejects.toMatchObject({ code: "NOT_FOUND" });
         expect(await client(outside).list()).toEqual([]);
         await expect(
           client(outside).update({ id, version, definition: team }),
@@ -103,6 +149,15 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
         });
         await db.user.update({ where: { id: actor.userId }, data: { labs: [] } });
         await expect(api.list()).rejects.toMatchObject({ code: "NOT_FOUND" });
+        expect(await api.stop(selection)).toEqual({ stopped: true });
+        expect(await api.stop(selection)).toEqual({ stopped: true });
+        expect(await api.execution(selection)).toMatchObject({
+          status: "cancelled",
+          steps: [{ id: root.id, status: "cancelled" }],
+        });
+        expect((await db.run.findUniqueOrThrow({ where: { id: unrelated.id } })).status).toBe(
+          "queued",
+        );
         expect(await db.botTeam.count({ where: { id } })).toBe(1);
       });
     } finally {

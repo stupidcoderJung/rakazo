@@ -13,6 +13,7 @@ import {
 import { useIsFocused } from "expo-router";
 import { useState } from "react";
 import { Alert } from "react-native";
+import { TeamRequests } from "../../components/bots/team-requests";
 import { FormModalSheet } from "../../components/native/form-modal-sheet";
 import {
   SettingsGroup,
@@ -43,8 +44,11 @@ function TeamList() {
   const teams = useScreenQuery(rpcQuery("botTeams/list"));
   const roster = useScreenQuery(rpcQuery("bots/list"));
   const [editing, setEditing] = useState<BotTeam | "new" | null>(null);
+  const [view, setView] = useState<string>();
+  const viewed = teams.data?.find((team) => team.id === view);
   const [archived, setArchived] = useState(false);
   useSpaceChanges("botTeams", () => refreshRpcQueries("botTeams/list"), active);
+  useSpaceChanges("runs", () => refreshRpcQueries("botTeams/list"), active);
   const bots = roster.data ?? [];
   const visible = (teams.data ?? []).filter((team) => team.archived === archived);
   if (teams.error || roster.error)
@@ -85,8 +89,15 @@ function TeamList() {
                 key={team.id}
                 title={team.definition.name}
                 detail={lead ? t`${lead.name} leads` : t`Lead unavailable`}
+                value={
+                  team.activity === "waiting"
+                    ? t`Needs input`
+                    : team.activity === "working"
+                      ? t`Running`
+                      : undefined
+                }
                 chevron="right"
-                onPress={() => setEditing(team)}
+                onPress={() => setView(team.id)}
               />
             );
           })}
@@ -102,6 +113,18 @@ function TeamList() {
           }
         />
       )}
+      {viewed ? (
+        <TeamRequests
+          key={viewed.id}
+          team={viewed}
+          bots={bots}
+          onClose={() => setView(undefined)}
+          onEdit={() => {
+            setView(undefined);
+            setEditing(viewed);
+          }}
+        />
+      ) : null}
       {editing ? (
         <TeamSheet
           team={editing === "new" ? undefined : editing}

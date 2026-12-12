@@ -1,4 +1,4 @@
-import type { BotTeamDefinition } from "@rakazo/contracts";
+import type { BotMessageIntent, BotTeamDefinition } from "@rakazo/contracts";
 
 export function newTeamDefinition(): BotTeamDefinition {
   return { name: "", members: [], peerLinks: [] };
@@ -41,6 +41,18 @@ export function setTeamRole(draft: BotTeamDefinition, botId: string, role: strin
 
 export function hasPeerLink(draft: BotTeamDefinition, a: string, b: string) {
   return draft.peerLinks.some((pair) => pair.includes(a) && pair.includes(b));
+}
+
+/** A direct line permits questions and sharing material, never assigning a new task. */
+export function teamRecipients(team: BotTeamDefinition, sender: string, intent: BotMessageIntent) {
+  const [lead, ...peers] = team.members;
+  if (!lead) return [];
+  if (lead.botId === sender) return peers.map((m) => m.botId);
+  if (intent === "request" || !peers.some((m) => m.botId === sender)) return [];
+  return [
+    lead.botId,
+    ...team.peerLinks.flatMap(([a, b]) => (a === sender ? [b] : b === sender ? [a] : [])),
+  ];
 }
 
 export function setPeerLink(

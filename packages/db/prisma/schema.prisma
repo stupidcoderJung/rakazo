@@ -1686,6 +1686,7 @@ model TaskCallback {
 }
 
 model Run {
+  teamStep             BotTeamStep?
   id                   String            @id @default(cuid())
   spaceId              String
   space                Space             @relation(fields: [spaceId], references: [id], onDelete: Cascade)
@@ -3511,6 +3512,7 @@ model IntegrationProviderConfig {
 }
 
 model BotTeam {
+  executions      BotTeamExecution[]
   id              String   @id @default(cuid())
   spaceId         String
   space           Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
@@ -3526,6 +3528,36 @@ model BotTeam {
   @@unique([spaceId, createdByUserId, clientNonce])
   @@index([spaceId, archivedAt, updatedAt])
   @@map("bot_teams")
+}
+
+model BotTeamExecution {
+  id              String     @id @default(cuid())
+  teamId          String
+  team            BotTeam    @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  spaceId         String
+  userId          String
+  version         Int
+  definition      Json
+  deliveries      Int        @default(0)
+  stoppedAt       DateTime?
+  createdAt       DateTime   @default(now())
+  steps           BotTeamStep[]
+
+  @@index([spaceId, userId, teamId, createdAt])
+  @@map("bot_team_executions")
+}
+
+model BotTeamStep {
+  /// A run can belong to only one execution.
+  id              String   @id
+  run             Run      @relation(fields: [id], references: [id], onDelete: Cascade)
+  executionId     String
+  execution       BotTeamExecution @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  parentRunId     String?
+  createdAt       DateTime @default(now())
+
+  @@index([executionId, createdAt])
+  @@map("bot_team_steps")
 }
 
 model Board {

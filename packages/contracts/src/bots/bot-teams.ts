@@ -1,6 +1,10 @@
 import { oc } from "@orpc/contract";
 import * as z from "zod";
-import { hasNoNulByte, Id, NO_NUL_MESSAGE } from "../ids.js";
+import { hasNoNulByte, Id, IsoDate, NO_NUL_MESSAGE, RunStatus } from "../ids.js";
+import { ATTACHMENT_COUNT_CEILING } from "../threads/attachments.js";
+import { BotMessageIntent } from "../threads/message-blocks.js";
+import { THREAD_MESSAGE_TEXT_MAX_LENGTH } from "../threads/thread.js";
+import { threadSendOutput } from "../threads/thread-send.js";
 
 export const TEAM_NAME_LIMIT = 100;
 export const TEAM_ROLE_LIMIT = 300;
@@ -41,6 +45,7 @@ const BotTeamSchema = revision.extend({
   definition: BotTeamDefinitionSchema,
   archived: z.boolean(),
   canEdit: z.boolean(),
+  activity: z.enum(["waiting", "working"]).optional(),
 });
 export type BotTeam = z.infer<typeof BotTeamSchema>;
 const CreateBotTeamInput = z.object({
@@ -53,7 +58,50 @@ export const ArchiveBotTeamInput = revision.extend({ archived: z.boolean() });
 export type UpdateBotTeamInput = z.infer<typeof UpdateBotTeamInput>;
 export type ArchiveBotTeamInput = z.infer<typeof ArchiveBotTeamInput>;
 
+const teamStep = z.object({
+  id: Id,
+  botId: Id,
+  parentRunId: Id.nullable(),
+  status: RunStatus,
+  intent: BotMessageIntent.optional(),
+  instruction: z.string(),
+  result: z.string(),
+  createdAt: IsoDate,
+  startedAt: IsoDate.nullable(),
+  completedAt: IsoDate.nullable(),
+  attempts: z.number().int(),
+  replyToMessageId: Id.nullable(),
+  sourceMessageId: Id.nullable(),
+});
+const summary = z.object({
+  id: Id,
+  teamId: Id,
+  version: z.number().int(),
+  createdAt: IsoDate,
+  goal: z.string(),
+  status: z.enum(["working", "waiting", "failed", "stopping", "cancelled", "completed"]),
+});
+const execution = summary.extend({ steps: z.array(teamStep) });
+export type TeamExecution = z.infer<typeof execution>;
+export type TeamStep = z.infer<typeof teamStep>;
 export const botTeamsRpc = {
+  history: oc.input(z.object({ teamId: Id, before: Id.optional() })).output(z.array(summary)),
+  execution: oc.input(z.object({ id: Id })).output(execution),
+  stop: oc.input(z.object({ id: Id })).output(z.object({ stopped: z.boolean() })),
+  start: oc
+    .input(
+      revision.extend({
+        text: z
+          .string()
+          .trim()
+          .min(1)
+          .max(THREAD_MESSAGE_TEXT_MAX_LENGTH)
+          .refine(hasNoNulByte, NO_NUL_MESSAGE),
+        clientNonce: CreateBotTeamInput.shape.clientNonce,
+        artifactIds: z.array(Id).max(ATTACHMENT_COUNT_CEILING).optional(),
+      }),
+    )
+    .output(threadSendOutput.extend({ executionId: Id })),
   list: oc.output(z.array(BotTeamSchema)),
   create: oc.input(CreateBotTeamInput).output(BotTeamSchema),
   update: oc.input(UpdateBotTeamInput).output(BotTeamSchema),

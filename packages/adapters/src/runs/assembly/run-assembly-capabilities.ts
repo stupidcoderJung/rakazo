@@ -40,6 +40,7 @@ import { grantedPhones } from "../../devices/registry/paired-phones.js";
 import { PHONE_APP_USAGE_TOOL } from "../../devices/tools/phone-app-usage.tool-definition.js";
 import type { RunMediaSources } from "../../media/media-sources.js";
 import { teamChatRunCapabilities } from "../../messaging/team-chat/team-chat-tools.js";
+import { recipientScope } from "../../messaging/team-delivery.js";
 import { approvedModelCreditOffering } from "../../model-credits/offerings.js";
 import { resolveDeploymentModel } from "../../models/deployment-model.js";
 import {
@@ -801,6 +802,7 @@ export async function selectRunTools(
             spaceId: run.spaceId,
             archivedAt: null,
             id: { not: bot.id },
+            ...recipientScope(run.teamStep?.execution, bot.id, "question"),
             thread: { isNot: null },
           },
           select: { id: true, name: true, description: true },
@@ -808,24 +810,27 @@ export async function selectRunTools(
           take: BOT_DIRECTORY_LIMIT,
         });
   // Another group the bot belongs to, which post_to_group can post into.
-  const otherGroups = await deps.prisma.chatGroup.findMany({
-    where: {
-      spaceId: run.spaceId,
-      archivedAt: null,
-      thread: { isNot: null },
-      members: { some: { botId: bot.id } },
-      ...(conversationThread.groupId ? { id: { not: conversationThread.groupId } } : {}),
-    },
-    select: { id: true },
-    take: 1,
-  });
+  const otherGroups = run.teamStep
+    ? []
+    : await deps.prisma.chatGroup.findMany({
+        where: {
+          spaceId: run.spaceId,
+          archivedAt: null,
+          thread: { isNot: null },
+          members: { some: { botId: bot.id } },
+          ...(conversationThread.groupId ? { id: { not: conversationThread.groupId } } : {}),
+        },
+        select: { id: true },
+        take: 1,
+      });
   const builtins = [
     ...selectBuiltinToolsForRun({
       ticketBoardEnabled,
       calendarEnabled,
       collectionsEnabled,
       ...(await phoneCallToolAccess(deps, run, parts)),
-      historyRetrievalEnabled: contextStrategy !== "current" && !unknownChannelSourceId,
+      historyRetrievalEnabled:
+        !run.teamStep && contextStrategy !== "current" && !unknownChannelSourceId,
       historyMyChats: myChatsAllowed,
       ownPromptOnly: ownerComputerRoutine,
       routineItemsEnabled: Boolean(parts.records.routineItems),
@@ -859,8 +864,8 @@ export async function selectRunTools(
       disabledBuiltinTools: groupReplyOptional
         ? [...(bot.disabledBuiltinTools ?? []), "handoff_to_bot"]
         : bot.disabledBuiltinTools,
-      fleetManagement: bot.fleetManagement,
-      createBotsAllowed: await mayCreateBots(deps.prisma, run),
+      fleetManagement: !run.teamStep && bot.fleetManagement,
+      createBotsAllowed: !run.teamStep && (await mayCreateBots(deps.prisma, run)),
       hasTeammates: teammates.length > 0,
       hasGroups: otherGroups.length > 0,
       privateChat: Boolean(privateMemberUserId),
@@ -872,12 +877,15 @@ export async function selectRunTools(
       emailClaimable: Boolean(deps.inboundEmailDomain) && !emailName && run.userId === bot.userId,
       emailSend: Boolean(deps.email),
     }).filter(
-      (tool) => tool.name !== "run_subagent" || backgroundHelpersAllowed({ trigger: run.trigger }),
+      (tool) =>
+        !(run.teamStep && ["handoff_to_bot", "run_subagent"].includes(tool.name)) &&
+        (tool.name !== "run_subagent" || backgroundHelpersAllowed({ trigger: run.trigger })),
     ),
     // Cross-owner agent connections only exist for chat-linked bots. The chat link is its
     // creator's, and a connected agent's messages run as them, so only their runs may
     // open, approve or use one.
-    ...(run.userId === bot.userId &&
+    ...(!run.teamStep &&
+    run.userId === bot.userId &&
     !ownerComputerRoutine &&
     !privateMemberUserId &&
     offersAgentConnectionTools({

@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { ATTACHMENT_MAX_COUNT } from "@rakazo/contracts";
+import { ATTACHMENT_MAX_COUNT, BotMessageIntent } from "@rakazo/contracts";
 import {
   BOT_MESSAGE_MAX_LENGTH,
   BOT_MESSAGE_TOO_LONG,
@@ -21,6 +21,7 @@ import {
   resolveBotWorkspacePath,
 } from "../../computers/screens/computer-support.js";
 import { messageBot, unresolvedBotError } from "../../messaging/bot-messages.js";
+import { recipientScope } from "../../messaging/team-delivery.js";
 import { startBackgroundHelper } from "../../tasks/background-helpers.js";
 import type { RunContext } from "../assembly/run-context.js";
 import {
@@ -64,11 +65,16 @@ async function prepareSentFiles(
   const paths = filePaths(call);
   if ("error" in paths) return paths;
   if (!paths.length) return { files: [], sharedPaths: [] };
-  const target = await findRecipient(ctx, recipient);
+  const scope = recipientScope(
+    ctx.run.teamStep?.execution,
+    ctx.run.botId,
+    BotMessageIntent.catch("request").parse(call.args.intent),
+  );
+  const target = await findRecipient(ctx, recipient, scope);
   if (!target) {
     if (recipient.groupId) return { error: "no bot found with that id or name. Nothing was sent." };
     const candidates = await ctx.deps.prisma.bot.findMany({
-      where: { spaceId: ctx.run.spaceId, archivedAt: null },
+      where: { spaceId: ctx.run.spaceId, archivedAt: null, ...scope },
       select: { id: true, name: true, thread: { select: { id: true } } },
     });
     return { error: `${unresolvedBotError(candidates, ctx.bot.id)}. Nothing was sent.` };
@@ -149,6 +155,7 @@ function withRecipient(prepared: { error: string } | SentFiles, recipientId: str
 async function findRecipient(
   ctx: RunContext,
   recipient: { botId?: string; name?: string; groupId?: string },
+  scope: ReturnType<typeof recipientScope>,
 ) {
   const { run, deps, bot } = ctx;
   const candidates = await deps.prisma.bot.findMany({
@@ -156,6 +163,7 @@ async function findRecipient(
       spaceId: run.spaceId,
       userId: run.userId,
       archivedAt: null,
+      ...scope,
       ...(recipient.groupId ? { groupMembers: { some: { groupId: recipient.groupId } } } : {}),
     },
     select: {
@@ -376,7 +384,7 @@ export const messagingTools: ToolHandlers = {
             ? String(args.confirm_name)
             : undefined,
         message: delivered.message,
-        intent: args.intent as "request" | "result" | "question" | "status" | "fyi" | undefined,
+        intent: BotMessageIntent.catch("request").parse(args.intent),
         deliveryKey: effectKey,
         files: stored.files,
         hasSharedFiles: stored.sharedPaths.length > 0,

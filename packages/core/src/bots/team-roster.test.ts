@@ -7,6 +7,7 @@ import {
   setTeamLead,
   setTeammate,
   setTeamRole,
+  teamRecipients,
 } from "./team-roster.js";
 
 it("keeps roles scoped to a team and revokes links when a peer leaves or takes the lead", () => {
@@ -24,4 +25,18 @@ it("keeps roles scoped to a team and revokes links when a peer leaves or takes t
     BotTeamDefinitionSchema.safeParse({ ...next, members: [...next.members, ...next.members] })
       .success,
   ).toBe(false);
+});
+
+it("allows a lead to delegate and limits peers to the selected lines for material and questions", () => {
+  const team = {
+    name: "Editorial",
+    members: ["lead", "a", "b", "c"].map((botId) => ({ botId, role: "" })),
+    peerLinks: [["a", "b"] as [string, string]],
+  };
+  expect(teamRecipients(team, "lead", "request")).toEqual(["a", "b", "c"]);
+  expect(teamRecipients(team, "a", "question")).toEqual(["lead", "b"]);
+  expect(teamRecipients(team, "b", "result")).toEqual(["lead", "a"]);
+  expect(teamRecipients(team, "a", "request")).toEqual([]);
+  expect(teamRecipients(team, "c", "status")).toEqual(["lead"]);
+  expect(teamRecipients(team, "other", "result")).toEqual([]);
 });

@@ -37,7 +37,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Archive, ArchiveRestore, ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Notice } from "../../components/Notice";
 import { WindowChrome } from "../../components/WindowChrome";
 import { desktopBridge } from "../../lib/platform/desktop";
@@ -46,6 +46,7 @@ import { selectedSpaceId } from "../../lib/query/rpc";
 import { spaceChanged } from "../../lib/query/space-changes";
 import { errorText } from "../../lib/query/user-error";
 import { useAppRail } from "../shell/app-rail";
+import { TeamWorkspace } from "./TeamWorkspace";
 
 export function BotTeamsPage() {
   return <TeamList key={selectedSpaceId()} />;
@@ -59,6 +60,8 @@ function TeamList() {
   const teams = useQuery(queries.botTeams.list.queryOptions());
   const bots = useQuery(queries.bots.list.queryOptions());
   const [archived, setArchived] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const selected = teams.data?.find((team) => team.id === params.get("team"));
   const [editing, setEditing] = useState<BotTeam | "new" | null>(null);
   const [offline, setOffline] = useState(false);
   useEffect(
@@ -66,10 +69,15 @@ function TeamList() {
       followStream(
         (signal) => queries.notifications.subscribe.call(undefined, { signal }),
         (frame) => {
-          if (frame.type !== "botTeams") return;
+          if (frame.type === "roster") {
+            void spaceChanged("runs", queryClient);
+            void spaceChanged("botTeams", queryClient);
+          }
           setOffline(false);
-          void spaceChanged("botTeams", queryClient);
+          if (frame.type === "botTeams" || frame.type === "runs")
+            void spaceChanged(frame.type, queryClient);
         },
+        undefined,
         () => setOffline(true),
       ),
     [queries, queryClient],
@@ -89,21 +97,25 @@ function TeamList() {
       <header className="app-drag flex items-center gap-2 border-b px-3 py-3 sm:px-4">
         {desktopBridge() ? <WindowChrome className={rail ? "md:hidden" : undefined} /> : null}
         <Link
-          to="/app"
+          to={selected ? "/app/bot-teams" : "/app"}
           aria-label={t`Back`}
           className={buttonVariants({
             variant: "ghost",
             size: "icon",
-            className: `app-no-drag text-muted-foreground ${rail ? "md:hidden" : ""}`,
+            className: `app-no-drag text-muted-foreground ${rail && !selected ? "md:hidden" : ""}`,
           })}
         >
           <ChevronLeft />
         </Link>
-        <SectionHeading as="h2" variant="title" className="flex-1">
-          <Trans>Bot teams</Trans>
+        <SectionHeading as="h2" variant="title" className="min-w-0 flex-1 truncate">
+          {selected?.definition.name ?? t`Bot teams`}
         </SectionHeading>
         <div className="app-no-drag flex items-center gap-2">
-          {hasArchive || archived ? (
+          {selected ? (
+            <Button variant="outline" onClick={() => setEditing(selected)}>
+              {selected.canEdit ? t`Edit team` : t`Members`}
+            </Button>
+          ) : hasArchive || archived ? (
             <OptionSelect
               aria-label={t`Show teams`}
               value={archived ? "archived" : "active"}
@@ -114,15 +126,28 @@ function TeamList() {
               onValueChange={(value) => setArchived(value === "archived")}
             />
           ) : null}
-          {visible.length > 0 && activeBots.length >= 2 && !archived && !error ? create : null}
+          {!selected && visible.length > 0 && activeBots.length >= 2 && !archived && !error
+            ? create
+            : null}
         </div>
       </header>
-      <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col overflow-y-auto p-4">
+      <div
+        className={`mx-auto flex w-full ${selected ? "max-w-5xl" : "max-w-2xl"} flex-1 flex-col overflow-y-auto p-4`}
+      >
         {offline ? <Notice tone="warning">{t`Reconnecting…`}</Notice> : null}
         {error ? (
           <Notice tone="error">{errorText(error)}</Notice>
         ) : teams.isPending || bots.isPending ? (
           <Spinner className="m-auto" />
+        ) : selected ? (
+          <TeamWorkspace
+            key={selected.id}
+            team={selected}
+            bots={activeBots}
+            offline={offline}
+            executionId={params.get("run")}
+            select={(run) => setParams(run ? { team: selected.id, run } : { team: selected.id })}
+          />
         ) : visible.length === 0 ? (
           <Empty>
             <EmptyHeader>
@@ -149,7 +174,7 @@ function TeamList() {
                   <Button
                     variant="ghost"
                     className="h-auto w-full justify-start py-3 text-start"
-                    onClick={() => setEditing(team)}
+                    onClick={() => setParams({ team: team.id })}
                   >
                     <span className="flex min-w-0 flex-1 flex-col gap-1">
                       <span className="truncate">{team.definition.name}</span>
@@ -157,6 +182,11 @@ function TeamList() {
                         {lead ? t`${lead.name} leads` : t`Lead unavailable`}
                       </span>
                     </span>
+                    {team.activity === "waiting"
+                      ? t`Needs input`
+                      : team.activity === "working"
+                        ? t`Running`
+                        : null}
                     <ChevronRight className="text-muted-foreground" />
                   </Button>
                 </li>
@@ -171,6 +201,7 @@ function TeamList() {
           bots={activeBots}
           offline={offline}
           onClose={() => setEditing(null)}
+          onArchive={() => setParams({})}
         />
       ) : null}
     </div>
@@ -178,12 +209,14 @@ function TeamList() {
 }
 
 function TeamEditor({
+  onArchive,
   team,
   bots,
   onClose,
   offline,
 }: {
   team?: BotTeam;
+  onArchive: () => void;
   bots: ListedBot[];
   onClose: () => void;
   offline: boolean;
@@ -204,7 +237,10 @@ function TeamEditor({
     },
     stale: [queries.botTeams.list.key()],
     failed: t`Could not save team`,
-    onSaved: onClose,
+    onSaved: (_, action) => {
+      onClose();
+      if (action === "archive") onArchive();
+    },
     closesScreen: true,
   });
   const readOnly = team?.canEdit === false;

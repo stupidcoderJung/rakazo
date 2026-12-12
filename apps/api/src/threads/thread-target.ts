@@ -56,6 +56,7 @@ import {
   withTransactionRetry,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
+import { attachTeamRequest, checkTeamConversation } from "../bots/team-start.js";
 import {
   buildSendPrompt,
   buildUserMessageBlocks,
@@ -266,6 +267,7 @@ export async function cancelSupersededQueuedRuns(
       botId: { in: input.botIds },
       status: "queued",
       OR: [{ trigger: "user", sourceMessage: { role: "user" } }, { trigger: "reaction" }],
+      teamStep: null,
       id: { notIn: input.keepRunIds },
     },
     select: { id: true },
@@ -531,6 +533,7 @@ export async function sendThreadMessage(
   actor: Actor,
   target: ThreadTarget,
   input: {
+    team?: { id: string; version: number };
     text?: string;
     artifactIds?: string[];
     imageHandling?: "confirm" | "file";
@@ -701,9 +704,11 @@ export async function sendThreadMessage(
             modelId: true,
             modelPinned: true,
             thinkingLevel: true,
+            teamStep: { select: { id: true } },
             routine: { select: { inChat: true } },
           },
         });
+        checkTeamConversation(input.team, activeRuns);
         if (input.imageHandling === "confirm") {
           await assertImageRecipients(tx, actor, target, text, attachmentBlocks, {
             botId: target.botId,
@@ -812,13 +817,14 @@ export async function sendThreadMessage(
         if (active) {
           // Another person's message waits for a run of its own, which acts with their accounts,
           // and is never shown as part of theirs.
-          const ownRunId = active.userId === actor.userId ? active.id : null;
+          // An ordinary chat turn waits for its own run, outside the team's scope.
+          const ownRunId = !active.teamStep && active.userId === actor.userId ? active.id : null;
           await tx.steeringMessage.create({
             data: {
               messageId: message.id,
               botId: target.botId,
               userId: actor.userId,
-              runId: steersMessageFrom(active, actor) ? active.id : null,
+              runId: !active.teamStep && steersMessageFrom(active, actor) ? active.id : null,
             },
           });
           if (ownRunId) {
@@ -876,6 +882,7 @@ export async function sendThreadMessage(
             sourceMessageId: message.id,
           },
         });
+        if (input.team) await attachTeamRequest(tx, actor, input.team, run);
         await tx.message.update({ where: { id: message.id }, data: { runId: run.id } });
         await cancelSupersededQueuedRuns(tx, {
           threadId: target.threadId,

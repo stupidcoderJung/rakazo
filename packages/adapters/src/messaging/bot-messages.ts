@@ -36,6 +36,8 @@ import { runLeaseFor } from "../runs/assembly/run-messages.js";
 import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
 import { wakeRun } from "../runs/wakeups/wake-run.js";
 import { findOpenRequestTo, requestBehindInitialFyi } from "./peer-request-history.js";
+import type { RunTeamStep } from "./team-delivery.js";
+import { claimTeamDelivery, recipientScope } from "./team-delivery.js";
 
 /**
  * The hop the current run sits at, read back from the message that woke this
@@ -176,6 +178,7 @@ export async function messageBot(
     threadId: string;
     botId: string;
     userId: string;
+    teamStep?: RunTeamStep;
     sourceMessageId?: string | null;
   },
   sender: { id: string; name: string },
@@ -204,7 +207,11 @@ export async function messageBot(
   const hop = nextBotMessageHop(sourceContext?.hop);
 
   const candidates = await deps.prisma.bot.findMany({
-    where: { spaceId: run.spaceId, archivedAt: null },
+    where: {
+      spaceId: run.spaceId,
+      archivedAt: null,
+      ...recipientScope(run.teamStep?.execution, run.botId, intent),
+    },
     select: { id: true, name: true, conversationMode: true, thread: { select: { id: true } } },
   });
   const target = resolveBotAddress(candidates, {
@@ -318,7 +325,7 @@ export async function messageBot(
                   ? "waiting_input"
                   : "running",
           },
-          select: { id: true },
+          select: { id: true, teamStep: { select: { execution: true, parentRunId: true } } },
         });
         if (!senderStillRunning)
           return { ok: false as const, error: "source run is no longer active" };
@@ -342,6 +349,11 @@ export async function messageBot(
             error: `${target.name} changed how it keeps chats; try again`,
           };
 
+        const execution = senderStillRunning.teamStep?.execution;
+        if (execution) {
+          const error = await claimTeamDelivery(tx, execution, run, target.id, intent);
+          if (error) return { ok: false as const, error };
+        }
         // Echo into the sender's chat in the same transaction so a failed notify
         // cannot leave one side delivered and the other blank.
         const outbound = await createThreadMessageInTransaction(tx, {
@@ -358,14 +370,20 @@ export async function messageBot(
         // The peer may have cleared its chat since sending the update that woke this run.
         const peerReply = proposedReplyTo
           ? await tx.message.findUnique({
-              where: { id: proposedReplyTo, threadId: targetThreadId },
+              where: {
+                id: proposedReplyTo,
+                threadId: targetThreadId,
+                ...(senderStillRunning.teamStep
+                  ? { runId: senderStillRunning.teamStep.parentRunId }
+                  : {}),
+              },
               select: { id: true, runId: true },
             })
           : null;
         const replyToPeer = peerReply?.id;
         // Prefer the request evidenced by the incoming update's own exchange.
         const peerRun =
-          returningUpdate && peerReply?.runId
+          !execution && returningUpdate && peerReply?.runId
             ? await tx.run.findFirst({
                 where: {
                   id: peerReply.runId,
@@ -401,6 +419,7 @@ export async function messageBot(
               })
             : "unrelated";
         const openRequest =
+          !execution &&
           linkedRequest === "unrelated" &&
           !repliesToRequest &&
           (intent === "result" || intent === "status")
@@ -469,6 +488,10 @@ export async function messageBot(
             select: { id: true },
           });
           nextRunId = nextRun.id;
+          if (execution)
+            await tx.botTeamStep.create({
+              data: { id: nextRun.id, executionId: execution.id, parentRunId: run.id },
+            });
           await tx.message.update({ where: { id: inbound.id }, data: { runId: nextRunId } });
         }
         const inboundEvent = await appendEventInTransaction(tx, {
@@ -528,6 +551,7 @@ export async function messageBot(
   await deps.events.notify(run.threadId, committed.senderEventSeq);
   if (committed.runId) {
     await wakeRun(deps.jobs, committed.runId);
+    if (run.teamStep) await deps.events.publishSpaceChange?.(run.spaceId, "runs");
   } else {
     getLogger().info("bot_message.reply_loop_stopped", { runId: run.id, hop });
   }

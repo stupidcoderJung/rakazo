@@ -68,6 +68,7 @@ export async function findContinuableRun(
   const run = await deps.prisma.run.findUnique({
     where: { id: runId },
     include: {
+      teamStep: { select: { execution: true } },
       routine: {
         select: { name: true, inChat: true, rememberItems: true, computerPromptHash: true },
       },

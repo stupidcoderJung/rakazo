@@ -38,4 +38,17 @@ test("turns on bot teams independently and saves a lead and teammate", async ({
   await page.reload();
   await expect(page.getByRole("button", { name: /Editorial.*Chief/ })).toBeVisible();
   await captureScreenshot(page, testInfo, "bot-teams");
+  await page.getByRole("button", { name: /Editorial.*Chief/ }).click();
+  await page
+    .getByLabel("Team request")
+    .fill("Message the bot named Writer saying draft the newsletter");
+  await page.getByRole("button", { name: "Start", exact: true }).click();
+  const flow = page.getByRole("region", { name: "Task graph" });
+  await expect(flow.getByText("Review", { exact: true })).toBeVisible({ timeout: 30000 });
+  await flow.getByRole("button", { name: /Writer.*draft the newsletter/ }).click();
+  await captureScreenshot(page, testInfo, "bot-team-flow");
+  await page.getByRole("button", { name: "List", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Graph", exact: true })).toBeVisible();
+  await page.reload();
+  await expect(flow.getByText("Review", { exact: true })).toBeVisible();
 });

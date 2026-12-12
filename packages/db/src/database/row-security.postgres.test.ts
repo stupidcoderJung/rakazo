@@ -389,7 +389,7 @@ describePostgres("row-level security (PostgreSQL)", () => {
         },
       });
       keep("task", task);
-      keep(
+      const run = keep(
         "run",
         await o.run.create({
           data: {
@@ -474,11 +474,27 @@ describePostgres("row-level security (PostgreSQL)", () => {
         }),
       );
       const board = keep("board", await o.board.create({ data: { spaceId: t.spaceId } }));
-      keep(
+      const team = keep(
         "botTeam",
         await o.botTeam.create({
           data: { spaceId: t.spaceId, createdByUserId: t.userId, clientNonce: tag, definition: {} },
         }),
+      );
+      const execution = keep(
+        "botTeamExecution",
+        await o.botTeamExecution.create({
+          data: {
+            spaceId: t.spaceId,
+            userId: t.userId,
+            teamId: team.id,
+            version: 1,
+            definition: {},
+          },
+        }),
+      );
+      keep(
+        "botTeamStep",
+        await o.botTeamStep.create({ data: { id: run.id, executionId: execution.id } }),
       );
       const ticket = keep(
         "ticket",

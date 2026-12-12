@@ -280,7 +280,7 @@ export async function loadRunRecords(
             earlierResults: historyReach === "recent" ? ROUTINE_EARLIER_RESULTS : 0,
           }
         : undefined,
-      { includeToolHistory: mayReplayToolHistory },
+      { includeToolHistory: mayReplayToolHistory, teamExecutionId: run.teamStep?.execution.id },
     ),
     run.trigger === "bot_message"
       ? loadBotMessageContext(deps.prisma, run.sourceMessageId)

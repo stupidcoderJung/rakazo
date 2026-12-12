@@ -1,0 +1,570 @@
+import { Trans, useLingui } from "@lingui/react/macro";
+import type { BotTeam, ListedBot, TeamExecution, TeamStep } from "@rakazo/contracts";
+import { ATTACHMENT_MAX_COUNT, THREAD_MESSAGE_TEXT_MAX_LENGTH } from "@rakazo/contracts";
+import type { TeamNode } from "@rakazo/core";
+import { currentTeamStep, inferAttachmentMimeType, newClientId, teamGraph } from "@rakazo/core";
+import { formatRelativeTime, runStatusLabel } from "@rakazo/i18n/activity";
+import {
+  BotAvatar,
+  Button,
+  buttonVariants,
+  SectionHeading,
+  Spinner,
+  Textarea,
+} from "@rakazo/ui-web";
+import { useQuery } from "@tanstack/react-query";
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  Check,
+  ChevronRight,
+  GitFork,
+  List,
+  Maximize,
+  Minus,
+  Paperclip,
+  Plus,
+  Square,
+  X,
+} from "lucide-react";
+import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { Notice } from "../../components/Notice";
+import { prepareImage } from "../../lib/composer/prepare-image";
+import { uploadArtifactFile } from "../../lib/pages/artifact-open";
+import { useSave, useSpaceQueries } from "../../lib/query/query";
+import { selectedSpaceId } from "../../lib/query/rpc";
+import { errorText } from "../../lib/query/user-error";
+
+type Props = {
+  team: BotTeam;
+  bots: ListedBot[];
+  offline: boolean;
+  executionId: string | null;
+  select: (id: string | null) => void;
+};
+function statusLabel(status: TeamExecution["status"], t: ReturnType<typeof useLingui>["t"]) {
+  switch (status) {
+    case "working":
+      return t`Running`;
+    case "waiting":
+      return t`Needs input`;
+    case "stopping":
+      return t`Stopping…`;
+    default:
+      return runStatusLabel(status);
+  }
+}
+
+export function TeamWorkspace(props: Props) {
+  return props.executionId ? (
+    <Execution key={props.executionId} {...props} id={props.executionId} />
+  ) : (
+    <Requests {...props} />
+  );
+}
+
+function Requests({ team, bots, offline, select }: Props) {
+  const { t, i18n } = useLingui();
+  const queries = useSpaceQueries();
+  const [before, setBefore] = useState<string>();
+  const [text, setText] = useState("");
+  const [nonce, setNonce] = useState(newClientId);
+  const [files, setFiles] = useState<{ file: File; id: string }[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
+  const history = useQuery(
+    queries.botTeams.history.queryOptions({ input: { teamId: team.id, before } }),
+  );
+  const lead = bots.find((b) => b.id === team.definition.members[0]?.botId);
+  const spaceId = selectedSpaceId();
+  const start = useSave({
+    save: async (_, rpc) => {
+      const botId = team.definition.members[0]!.botId;
+      const artifactIds = await Promise.all(
+        files.map(async ({ file, id }) => {
+          const mimeType = inferAttachmentMimeType(file.name, file.type);
+          if (!mimeType) throw new Error(t`Unsupported file type: ${file.name}`);
+          const saved = await uploadArtifactFile(
+            { botId },
+            await prepareImage(file),
+            { name: file.name, mimeType, clientNonce: `attachment:${botId}:${id}` },
+            spaceId,
+          );
+          return saved.id;
+        }),
+      );
+      return rpc.botTeams.start({
+        id: team.id,
+        version: team.version,
+        clientNonce: nonce,
+        text,
+        artifactIds,
+      });
+    },
+    failed: t`Could not start request`,
+    onSaved: (result) => select(result.executionId),
+    stale: [queries.botTeams.history.key(), queries.botTeams.list.key()],
+  });
+  const disabled = offline || start.pending || !lead;
+  return (
+    <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 py-3">
+      {!team.archived ? (
+        lead ? (
+          <form
+            className="flex flex-col gap-2 rounded-xl border bg-card p-3 focus-within:border-ring"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!disabled && text.trim()) start.run();
+            }}
+          >
+            <Textarea
+              className="min-h-20 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+              aria-label={t`Team request`}
+              placeholder={t`Ask ${lead.name} to lead a task…`}
+              value={text}
+              maxLength={THREAD_MESSAGE_TEXT_MAX_LENGTH}
+              disabled={start.pending}
+              onChange={(event) => {
+                setText(event.target.value);
+                setNonce(newClientId());
+              }}
+            />
+            {files.map(({ id, file }) => (
+              <Button
+                key={id}
+                type="button"
+                variant="secondary"
+                className="max-w-full self-start"
+                disabled={start.pending}
+                aria-label={t`Remove ${file.name}`}
+                onClick={() => {
+                  setFiles(files.filter((f) => f.id !== id));
+                  setNonce(newClientId());
+                }}
+              >
+                <span className="truncate">{file.name}</span>
+                <X />
+              </Button>
+            ))}
+            <div className="flex items-center justify-between">
+              <input
+                type="file"
+                hidden
+                multiple
+                ref={picker}
+                onChange={(event) => {
+                  const added = Array.from(event.currentTarget.files ?? []).map((file) => ({
+                    file,
+                    id: newClientId(),
+                  }));
+                  event.currentTarget.value = "";
+                  setFiles([...files, ...added]);
+                  setNonce(newClientId());
+                }}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={t`Attach files`}
+                onClick={() => picker.current?.click()}
+                disabled={disabled || files.length >= ATTACHMENT_MAX_COUNT}
+              >
+                <Paperclip />
+              </Button>
+              <Button
+                type="submit"
+                disabled={disabled || !text.trim() || files.length > ATTACHMENT_MAX_COUNT}
+              >
+                {start.pending ? <Spinner /> : <ArrowUp />}
+                <Trans>Start</Trans>
+              </Button>
+            </div>
+            {files.length > ATTACHMENT_MAX_COUNT ? (
+              <Notice tone="warning">{t`Choose up to ${ATTACHMENT_MAX_COUNT} files.`}</Notice>
+            ) : null}
+          </form>
+        ) : (
+          <Notice tone="warning">{t`Lead unavailable`}</Notice>
+        )
+      ) : null}
+      {history.error ? (
+        <Notice tone="error">{errorText(history.error)}</Notice>
+      ) : history.isPending ? (
+        <Spinner />
+      ) : null}
+      {history.data?.length || before ? (
+        <section className="flex flex-col gap-2">
+          <SectionHeading as="h2">
+            <Trans>Requests</Trans>
+          </SectionHeading>
+          <ul className="divide-y">
+            {history.data?.map((item) => (
+              <li key={item.id}>
+                <Button
+                  variant="ghost"
+                  className="h-auto w-full justify-start py-3 text-start"
+                  onClick={() => select(item.id)}
+                >
+                  <span className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="truncate">{item.goal || t`Request unavailable`}</span>
+                    <span className="text-body-sm font-normal text-muted-foreground">
+                      {formatRelativeTime(item.createdAt, i18n.locale)}
+                    </span>
+                  </span>
+                  {statusLabel(item.status, t)}
+                  <ChevronRight />
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <div className="flex gap-2">
+            {before ? (
+              <Button variant="ghost" onClick={() => setBefore(undefined)}>
+                <Trans>Latest</Trans>
+              </Button>
+            ) : null}
+            {history.data?.length === 30 ? (
+              <Button variant="ghost" onClick={() => setBefore(history.data?.at(-1)?.id)}>
+                <Trans>Older</Trans>
+              </Button>
+            ) : null}
+          </div>
+        </section>
+      ) : (
+        <div className="flex flex-col gap-3">
+          {team.definition.members.map(({ botId, role }, index) => {
+            const bot = bots.find((b) => b.id === botId);
+            return (
+              <div key={botId} className="flex items-center gap-3 px-2">
+                {bot ? (
+                  <BotAvatar
+                    identity={bot.id}
+                    color={bot.color}
+                    avatarSet={bot.avatarSet}
+                    size={32}
+                  />
+                ) : null}
+                <div className="min-w-0">
+                  <div className="truncate font-medium">{bot?.name ?? t`Unavailable`}</div>
+                  {role ? (
+                    <div className="break-words text-body-sm text-muted-foreground">{role}</div>
+                  ) : null}
+                </div>
+                {index === 0 ? (
+                  <span className="ms-auto text-body-sm text-muted-foreground">{t`Lead`}</span>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Execution({ id, team, select, bots, offline }: Props & { id: string }) {
+  const { t } = useLingui();
+  const queries = useSpaceQueries();
+  const query = useQuery(queries.botTeams.execution.queryOptions({ input: { id } }));
+  const [confirm, setConfirm] = useState(false);
+  const stop = useSave({
+    save: (_, rpc) => rpc.botTeams.stop({ id }),
+    onSaved: () => setConfirm(false),
+    failed: t`Could not stop request`,
+    stale: [
+      queries.botTeams.execution.key(),
+      queries.botTeams.history.key(),
+      queries.botTeams.list.key(),
+    ],
+  });
+  const run = query.data;
+  const disconnected = offline || !!query.error || query.fetchStatus === "paused";
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center gap-2">
+        <Button variant="ghost" onClick={() => select(null)}>
+          <ArrowLeft />
+          <Trans>Requests</Trans>
+        </Button>
+        {run && run.teamId === team.id ? (
+          <>
+            <span aria-live="polite" className="ms-auto text-body-sm text-muted-foreground">
+              {statusLabel(stop.pending ? "stopping" : run.status, t)}
+            </span>
+            {run.status === "working" || run.status === "waiting" ? (
+              <Button
+                variant="outline"
+                onClick={() => setConfirm(true)}
+                disabled={disconnected || stop.pending}
+              >
+                <Square />
+                <Trans>Stop</Trans>
+              </Button>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+      {query.error ? <Notice tone="error">{errorText(query.error)}</Notice> : null}
+      {query.isPending ? (
+        <Spinner />
+      ) : run?.teamId === team.id ? (
+        <TeamFlow run={run} bots={bots} />
+      ) : null}
+      {confirm ? (
+        <ConfirmDialog
+          title={t`Stop this request?`}
+          description={t`Work already done and external actions may remain.`}
+          confirmLabel={t`Stop`}
+          busy={stop.pending}
+          confirmDisabled={disconnected}
+          onCancel={() => setConfirm(false)}
+          onConfirm={() => stop.run()}
+        />
+      ) : null}
+    </div>
+  );
+}
+function TeamFlow({ run, bots }: { run: TeamExecution; bots: ListedBot[] }) {
+  const { t, i18n } = useLingui();
+  const [selected, setSelected] = useState<string>();
+  const [list, setList] = useState(false);
+  const [zoom, setZoom] = useState(1);
+  const area = useRef<HTMLElement>(null);
+  const graph = teamGraph(run.steps);
+  const node =
+    graph.find((n) => n.step.id === selected) ??
+    graph.find((n) => currentTeamStep(n).status.startsWith("waiting")) ??
+    graph.at(-1);
+  const byBot = new Map(bots.map((bot) => [bot.id, bot]));
+  const name = (step: TeamStep) => byBot.get(step.botId)?.name ?? t`Unavailable`;
+  const title = (step: TeamStep) =>
+    step.intent === "result"
+      ? t`Review`
+      : step.parentRunId
+        ? step.instruction || t`Task`
+        : t`Request`;
+  const levels = new Map<number, TeamNode[]>();
+  for (const item of graph) {
+    const row = levels.get(item.level) ?? [];
+    row.push(item);
+    levels.set(item.level, row);
+  }
+  const width = Math.max(1, ...Array.from(levels.values(), (items) => items.length)) * 228;
+  const height = levels.size * 152;
+  const cells = graph.map((n) => {
+    const row = levels.get(n.level)!;
+    return {
+      node: n,
+      x: width / 2 + 228 * (row.indexOf(n) - (row.length - 1) / 2),
+      y: n.level * 152 + 12,
+    };
+  });
+  const positions = new Map(cells.map((c) => [c.node.step.id, c]));
+  const active = node ? currentTeamStep(node) : undefined;
+  function card(n: TeamNode) {
+    const bot = byBot.get(n.step.botId);
+    const state = currentTeamStep(n).status;
+    return (
+      <Button
+        key={n.step.id}
+        variant="outline"
+        aria-pressed={node === n}
+        onClick={() => setSelected(n.step.id)}
+        className={`flex h-auto min-h-24 w-full flex-col items-stretch gap-1 px-3 text-start font-normal ${node === n ? "border-foreground bg-muted" : ""}`}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          {bot ? (
+            <BotAvatar identity={bot.id} color={bot.color} avatarSet={bot.avatarSet} size={22} />
+          ) : null}
+          <span className="truncate font-medium">{name(n.step)}</span>
+        </span>
+        <span className="truncate">{title(n.step)}</span>
+        <span className="flex items-center gap-1 text-body-sm text-muted-foreground">
+          {state === "completed" ? <Check /> : state === "running" ? <Spinner /> : null}
+          {runStatusLabel(state)}
+        </span>
+      </Button>
+    );
+  }
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-1">
+        <SectionHeading as="h2" variant="title" className="me-auto min-w-0 flex-1 truncate">
+          {run.goal || t`Request unavailable`}
+        </SectionHeading>
+        {!list ? (
+          <>
+            <Button
+              size="icon"
+              variant="ghost"
+              disabled={zoom <= 0.5}
+              aria-label={t`Zoom out`}
+              onClick={() => setZoom(Math.max(0.5, zoom - 0.2))}
+            >
+              <Minus />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              disabled={zoom >= 2}
+              aria-label={t`Zoom in`}
+              onClick={() => setZoom(Math.min(2, zoom + 0.2))}
+            >
+              <Plus />
+            </Button>
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label={t`Fit to view`}
+              onClick={() => {
+                const view = area.current;
+                if (view)
+                  setZoom(
+                    Math.min(1, (view.clientWidth - 8) / width, (view.clientHeight - 8) / height),
+                  );
+              }}
+            >
+              <Maximize />
+            </Button>
+          </>
+        ) : null}
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label={list ? t`Graph` : t`List`}
+          onClick={() => setList(!list)}
+        >
+          {list ? <GitFork /> : <List />}
+        </Button>
+      </div>
+      <div className="grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+        {list ? (
+          <ol className="flex flex-col gap-2">
+            {graph.map((n) => (
+              <li key={n.step.id}>
+                {n.parentId && positions.get(n.parentId) ? (
+                  <Button variant="ghost" size="sm" onClick={() => setSelected(n.parentId!)}>
+                    <ArrowUp />
+                    {name(positions.get(n.parentId)!.node.step)}
+                  </Button>
+                ) : null}
+                {card(n)}
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <section
+            ref={area}
+            className="min-h-64 overflow-auto rounded-xl border bg-muted/40 lg:h-[min(62vh,40rem)]"
+            aria-label={t`Task graph`}
+          >
+            <div
+              className="relative mx-auto"
+              style={{ width: width * zoom, height: height * zoom }}
+            >
+              <div
+                className="absolute left-0 top-0 origin-top-left"
+                style={{ width, height, transform: `scale(${zoom})` }}
+              >
+                <svg
+                  aria-hidden="true"
+                  width={width}
+                  height={height}
+                  className="absolute inset-0 text-muted-foreground"
+                >
+                  {cells.map(({ node: n, x, y }) => {
+                    const from = n.parentId ? positions.get(n.parentId) : null;
+                    return from ? (
+                      <path
+                        key={n.step.id}
+                        fill="none"
+                        stroke="currentColor"
+                        d={`M ${from.x} ${from.y + 96} V ${y - 32} H ${x} V ${y - 6}`}
+                      />
+                    ) : null;
+                  })}
+                </svg>
+                {cells.map(({ node: n, x, y }) => (
+                  <div
+                    key={n.step.id}
+                    className="absolute"
+                    style={{ top: y, left: x - 104, width: 208 }}
+                  >
+                    {n.parentId ? (
+                      <Button
+                        size="icon"
+                        variant="outline"
+                        className="absolute -top-10 left-1/2 -translate-x-1/2 rounded-full bg-background dark:bg-background"
+                        aria-label={t`Messages to ${name(n.step)}`}
+                        onClick={() => setSelected(n.step.id)}
+                      >
+                        <ArrowDown />
+                      </Button>
+                    ) : null}
+                    {card(n)}
+                  </div>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+        {node && active ? (
+          <section
+            aria-live="polite"
+            className="flex min-w-0 flex-col items-start gap-4 rounded-xl border bg-card p-4"
+          >
+            <div>
+              <SectionHeading as="h3">{name(node.step)}</SectionHeading>
+              <span className="text-body-sm text-muted-foreground">
+                {runStatusLabel(active.status)}
+              </span>
+            </div>
+            {node.parentId && positions.get(node.parentId) ? (
+              <Button
+                variant="link"
+                className="h-auto p-0"
+                onClick={() => setSelected(node.parentId!)}
+              >
+                <ArrowUp />
+                {name(positions.get(node.parentId)!.node.step)}
+              </Button>
+            ) : null}
+            {node.messages.map((step) => (
+              <div key={step.id} className="flex w-full flex-col gap-2">
+                {step !== node.step ? <span className="font-medium">{name(step)}</span> : null}
+                {step.instruction ? (
+                  <p className="whitespace-pre-wrap break-words text-body-sm">{step.instruction}</p>
+                ) : null}
+                {step.result ? (
+                  <p className="whitespace-pre-wrap break-words border-t pt-2 text-body-sm">
+                    {step.result}
+                  </p>
+                ) : null}
+                <span className="text-body-sm text-muted-foreground">
+                  <time dateTime={step.startedAt ?? step.createdAt}>
+                    {new Date(step.startedAt ?? step.createdAt).toLocaleString(i18n.locale)}
+                  </time>
+                  {step.completedAt ? (
+                    <span> – {new Date(step.completedAt).toLocaleTimeString(i18n.locale)}</span>
+                  ) : null}
+                </span>
+              </div>
+            ))}
+            {byBot.has(active.botId) ? (
+              <Link
+                className={buttonVariants({ variant: "outline" })}
+                to={`/app/${encodeURIComponent(active.botId)}`}
+              >
+                {active.status.startsWith("waiting") ? t`Respond in chat` : t`Open chat`}
+                <ChevronRight />
+              </Link>
+            ) : null}
+          </section>
+        ) : null}
+      </div>
+    </>
+  );
+}
