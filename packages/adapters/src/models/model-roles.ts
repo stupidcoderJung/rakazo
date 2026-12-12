@@ -14,12 +14,17 @@ import {
   organizationForMember,
   organizationModelConnectionIn,
   runAsSystem,
+  runAsTenant,
 } from "@rakazo/db";
 import {
   isAutoReviewCheckerConfigured,
   resolveAutoReviewChecker,
 } from "../approvals/auto-review.js";
-import { hasOwnerCliProfiles } from "../cli-models/agent-clis.js";
+import {
+  hasOwnerCliProfiles,
+  inboundModelRefusal,
+  ownerCliProfilesEnabled,
+} from "../cli-models/agent-clis.js";
 import {
   approvedModelCreditOffering,
   cheapestModelCreditOffering,
@@ -220,6 +225,21 @@ export async function memberOrganizationMainModel(
     };
   }
   return null;
+}
+
+/** Check the same Space and account precedence as a turn without loading any secrets. */
+export async function inboundRoutineModelRefusal(
+  prisma: PrismaClient,
+  scope: { userId: string; spaceId: string },
+  provider?: string | null,
+) {
+  if (provider || !ownerCliProfilesEnabled()) return inboundModelRefusal(provider);
+  // Another member can resume a shared routine. Its owner's settings are private to that tenant.
+  return runAsTenant(scope, async () => {
+    if (await memberOrganizationMainModel(prisma, scope)) return;
+    const { primary } = await appliedModelRole(prisma, scope, "main");
+    if (!primary?.creditOfferingId) return inboundModelRefusal(primary?.provider);
+  });
 }
 
 /** The member's main model and the connection that serves it, resolved as validation does. */
