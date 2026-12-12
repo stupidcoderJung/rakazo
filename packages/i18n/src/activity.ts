@@ -9,11 +9,12 @@ import type {
   TeamOperation,
   TeamPlanTask,
   TeamRoutine,
+  TeamTemplate,
   TeamUsage,
   Ticket,
 } from "@rakazo/contracts";
 import { TEAM_ASSIGNMENT_LIMIT, TEAM_CALL_LIMIT, TEAM_PROCESSING_MS } from "@rakazo/contracts";
-import { formatCron, formatShortHistoryDate, routineRunLateness } from "@rakazo/core";
+import { formatCron, formatShortHistoryDate, routineRunLateness, templateRole } from "@rakazo/core";
 import { activityBrowserRouteMessage, activityPreviewText } from "./activity-preview.js";
 import { cronLabels } from "./cron.js";
 import { runStatusMessages } from "./run-status.js";
@@ -320,4 +321,36 @@ export function teamFlowChoices(versions: number[]) {
     { value: "auto", label: t`Lead decides` },
     ...versions.map((version) => ({ value: String(version), label: t`Workflow v${version}` })),
   ];
+}
+
+export function teamTemplateLabels(template: TeamTemplate) {
+  const role = (i: number) => {
+    const number = i + 1;
+    return [i === 0 ? t`Lead` : t`Role ${number}`, template.roles[i]?.role]
+      .filter(Boolean)
+      .join(" · ");
+  };
+  const roles = template.roles.map(({ manager }, i) => ({
+    label: role(i),
+    manager: manager === undefined ? "" : role(manager),
+  }));
+  const peers = template.peers.map(([a, b]) => [role(a), role(b)].join(" ↔ "));
+  const tasks = template.flow.tasks;
+  const index = (key: string) => tasks.findIndex((t) => t.key === key) + 1;
+  const steps = tasks.map((task, i) => {
+    const who = role(templateRole(template, task.botId));
+    const rules = teamFlowRules(task, tasks);
+    const from = task.criterion?.repeatFrom;
+    const detail = [
+      task.dependsOn.length ? `${task.dependsOn.map(index).join(", ")} → ${i + 1}` : "",
+      task.when ? `${index(task.when.key)} · ${task.when.yes ? t`Yes` : t`No`}` : "",
+      rules.conditions.find((c) => c.key === task.criterion?.kind)?.label,
+      from ? `↻ ${index(from)}–${i + 1} × ${task.criterion?.limit}` : "",
+      ...task.requiredTools,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return { key: task.key, label: `${i + 1}. ${who}`, detail };
+  });
+  return { roles, peers, steps };
 }

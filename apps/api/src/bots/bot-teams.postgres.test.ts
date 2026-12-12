@@ -138,6 +138,92 @@ describe.skipIf(!process.env.VERIFY_DATABASE || !process.env.DATABASE_URL)("bot 
         ).rejects.toMatchObject({ code: "NOT_FOUND" });
       });
       await runAsTenant(actor, async () => {
+        const draft = {
+          tasks: [
+            {
+              key: "hidden",
+              purpose: "private work",
+              deliverable: "private results",
+              botId: writer.id,
+              useGoal: true,
+              dependsOn: [],
+              requiredTools: ["message_bot"],
+            },
+          ],
+        };
+        await api.saveWorkflow({ teamId: id, publish: true, revision: 0, draft });
+        const save = {
+          id,
+          version,
+          name: "Editorial pattern",
+          workflowVersion: 1,
+          clientNonce: randomUUID(),
+        };
+        await expect(client(other).saveTemplate(save)).rejects.toMatchObject({ code: "FORBIDDEN" });
+        const [template, duplicate] = await Promise.all([
+          api.saveTemplate(save),
+          api.saveTemplate(save),
+        ]);
+        expect(template.id).toEqual(duplicate.id);
+        for (const text of [lead.id, writer.id, "hidden", "private", "useGoal", "acceptFrom"])
+          expect(JSON.stringify(template)).not.toContain(text);
+        expect(await client(other).templates()).toEqual([template]);
+        const copy = {
+          name: "Second",
+          clientNonce: randomUUID(),
+          templateId: template.id,
+          botIds: [writer.id, lead.id],
+        };
+        await runAsTenant(outside, async () => {
+          expect(await client(outside).templates()).toEqual([]);
+          await expect(client(outside).fromTemplate(copy)).rejects.toMatchObject({
+            code: "NOT_FOUND",
+          });
+        });
+        for (const botIds of [
+          [lead.id, lead.id],
+          [lead.id, foreign.id],
+        ])
+          await expect(api.fromTemplate({ ...copy, botIds })).rejects.toMatchObject({
+            code: "BAD_REQUEST",
+          });
+        await db.bot.update({
+          where: { id: lead.id },
+          data: { disabledBuiltinTools: ["message_bot"] },
+        });
+        await expect(api.fromTemplate(copy)).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        await db.bot.update({ where: { id: lead.id }, data: { disabledBuiltinTools: [] } });
+        const [second, replay, third] = await Promise.all([
+          api.fromTemplate(copy),
+          api.fromTemplate(copy),
+          api.fromTemplate({ ...copy, clientNonce: randomUUID() }),
+        ]);
+        expect(second.id).toBe(replay.id);
+        expect(third.id).not.toBe(second.id);
+        const copied = await api.workflow({ teamId: second.id });
+        expect(copied).toMatchObject({
+          revision: 1,
+          versions: [],
+          draft: {
+            tasks: [
+              {
+                key: "step1",
+                botId: lead.id,
+                purpose: "",
+                deliverable: "",
+                requiredTools: ["message_bot"],
+              },
+            ],
+          },
+        });
+        await expect(
+          api.saveWorkflow({ teamId: second.id, publish: true, revision: 1, draft: copied.draft! }),
+        ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+        await api.update({ id: second.id, version: second.version, definition: team });
+        expect((await api.list()).find((r) => r.id === third.id)?.definition).toEqual(
+          third.definition,
+        );
+        expect(await api.templates()).toEqual([template]);
         const card = await db.message.create({
           data: {
             role: "bot",

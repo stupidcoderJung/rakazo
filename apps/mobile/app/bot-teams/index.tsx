@@ -17,6 +17,7 @@ import { useIsFocused, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
 import { Alert } from "react-native";
 import { TeamRequests } from "../../components/bots/team-requests";
+import { TemplateSheet } from "../../components/bots/team-template";
 import { FormModalSheet } from "../../components/native/form-modal-sheet";
 import {
   SettingsGroup,
@@ -185,6 +186,13 @@ function TeamSheet({
   const peers = draft.members.slice(1);
   const valid = BotTeamDefinitionSchema.safeParse(draft).success && !missing.length;
   const dirty = !team || JSON.stringify(team.definition) !== JSON.stringify(draft);
+  const templates = useScreenQuery(rpcQuery("botTeams/templates"), { enabled: !team });
+  useSpaceChanges("botTeams", () => refreshRpcQueries("botTeams/templates"), !team);
+  const [template, showTemplate] = useState(false);
+  if (template)
+    return (
+      <TemplateSheet team={team} templates={templates.data ?? []} bots={bots} close={onClose} />
+    );
   const roleInput = (member: BotTeamDefinition["members"][number]) => {
     const name = byId.get(member.botId)?.name;
     if (!name || (readOnly && !member.role)) return null;
@@ -214,6 +222,14 @@ function TeamSheet({
       onConfirm={readOnly ? undefined : () => save.run("save")}
     >
       <SettingsGroup>
+        {!disabled &&
+        ((!team && templates.data?.length && !draft.name && !draft.members.length) ||
+          (team && !dirty && !team.archived)) ? (
+          <SettingsRow
+            title={team ? t`Save as template` : t`Use template`}
+            onPress={() => showTemplate(true)}
+          />
+        ) : null}
         {!readOnly ? (
           <SettingsInputRow
             accessibilityLabel={t`Team name`}

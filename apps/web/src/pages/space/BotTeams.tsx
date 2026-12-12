@@ -50,6 +50,7 @@ import { spaceChanged } from "../../lib/query/space-changes";
 import { errorText } from "../../lib/query/user-error";
 import { useEventListener } from "../../lib/use-event-listener";
 import { useAppRail } from "../shell/app-rail";
+import { TeamTemplateDialog } from "./TeamTemplate";
 import { TeamExecutionView, TeamWorkspace } from "./TeamWorkspace";
 
 export function BotTeamsPage() {
@@ -298,6 +299,18 @@ function TeamEditor({
   const valid = BotTeamDefinitionSchema.safeParse(draft).success && !missing.length;
   const dirty = !team || JSON.stringify(draft) !== JSON.stringify(team.definition);
   const [dragId, setDragId] = useState<string>();
+  const templates = useQuery(queries.botTeams.templates.queryOptions({ enabled: !team }));
+  const [template, showTemplate] = useState(false);
+  if (template)
+    return (
+      <TeamTemplateDialog
+        team={team}
+        bots={bots}
+        templates={templates.data ?? []}
+        offline={offline}
+        close={onClose}
+      />
+    );
   if (choosing)
     return (
       <Dialog
@@ -340,6 +353,13 @@ function TeamEditor({
           </DialogTitle>
         </DialogHeader>
         <div className="-mx-1 flex min-h-0 flex-col gap-4 overflow-y-auto px-1 py-1">
+          {!disabled &&
+          ((!team && templates.data?.length && !draft.name && !draft.members.length) ||
+            (team && !dirty && !team.archived)) ? (
+            <Button className="self-start" variant="outline" onClick={() => showTemplate(true)}>
+              {team ? t`Save as template` : t`Use template`}
+            </Button>
+          ) : null}
           {readOnly ? null : (
             <Field>
               <FieldLabel htmlFor="team-name">

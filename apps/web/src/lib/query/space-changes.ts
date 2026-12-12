@@ -14,6 +14,7 @@ type Procedure = {
 const READS: Record<ReadChangeKind, readonly Procedure[]> = {
   browserRouting: [["bots", "browserEgress"]],
   botTeams: [
+    ["botTeams", "templates"],
     ["botTeams", "workflow"],
     ["botTeams", "schedules"],
     ["botTeams", "list"],

@@ -9,6 +9,7 @@ import { threadSendOutput } from "../threads/thread-send.js";
 import {
   TeamBudget,
   TeamDecisionSchema,
+  TeamFlowDraft,
   TeamFlowSave,
   TeamFlowState,
   TeamLimitReason,
@@ -201,7 +202,39 @@ const teamRoutine = z.object({
   schedule: TeamSchedule.nullable(),
 });
 export type TeamRoutine = z.infer<typeof teamRoutine>;
+const index = z.number().int().min(0).max(99);
+export const TeamTemplate = z.object({
+  roles: z
+    .array(z.object({ role: member.shape.role, manager: index.optional() }))
+    .min(2)
+    .max(100),
+  peers: z.array(z.tuple([index, index])).max(4950),
+  flow: TeamFlowDraft,
+});
+export type TeamTemplate = z.infer<typeof TeamTemplate>;
+const storedTemplate = z.object({
+  name: BotTeamDefinitionSchema.shape.name,
+  template: TeamTemplate,
+});
+export const TemplateRecord = storedTemplate.extend({ id: Id });
+export type TemplateRecord = z.infer<typeof TemplateRecord>;
+export const SaveTemplate = revision.extend({
+  name: storedTemplate.shape.name,
+  clientNonce: CreateBotTeamInput.shape.clientNonce,
+  workflowVersion: z.number().int().positive().optional(),
+});
+export type SaveTemplate = z.infer<typeof SaveTemplate>;
+export const UseTemplate = z.object({
+  templateId: Id,
+  name: storedTemplate.shape.name,
+  clientNonce: CreateBotTeamInput.shape.clientNonce,
+  botIds: z.array(Id).min(2).max(100),
+});
+export type UseTemplate = z.infer<typeof UseTemplate>;
 export const botTeamsRpc = {
+  templates: oc.output(z.array(TemplateRecord)),
+  saveTemplate: oc.input(SaveTemplate).output(TemplateRecord),
+  fromTemplate: oc.input(UseTemplate).output(BotTeamSchema),
   schedules: oc.input(z.object({ teamId: Id })).output(z.array(teamRoutine)),
   schedule: oc.input(TeamScheduleEdit).output(z.object({ saved: z.boolean() })),
   decide: oc.input(TeamDecisionSchema).output(z.object({ revision: z.number().int() })),

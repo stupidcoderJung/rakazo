@@ -26,6 +26,7 @@ interface TableSpec {
     | "meetingSession"
     | "phoneCall"
     | "nativeCalendarRequest"
+    | "botTeamTemplate"
     | "botTeamFlow"
     | "botTeamExecution"
     | "routineItem"
@@ -59,6 +60,16 @@ const TABLES: TableSpec[] = [
       Prisma.sql`SELECT id,jsonb_build_array(plan) AS values,"spaceId","userId" AS owner FROM bot_team_flows WHERE id>${cursor} AND plan IS NOT NULL ORDER BY id LIMIT ${limit}`,
     writePlaintext: (id, row) =>
       Prisma.sql`UPDATE bot_team_flows SET plan=${JSON.stringify(row.plan)}::jsonb WHERE id=${id}`,
+  },
+  {
+    model: "BotTeamTemplate",
+    delegate: "botTeamTemplate",
+    columns: ["plan"],
+    json: true,
+    scan: (cursor, limit) =>
+      Prisma.sql`SELECT id,jsonb_build_array(plan) AS values,"spaceId","userId" AS owner FROM bot_team_templates WHERE id>${cursor} AND plan IS NOT NULL ORDER BY id LIMIT ${limit}`,
+    writePlaintext: (id, row) =>
+      Prisma.sql`UPDATE bot_team_templates SET plan=${JSON.stringify(row.plan)}::jsonb WHERE id=${id}`,
   },
   {
     model: "BotTeamExecution",
@@ -563,6 +574,9 @@ export async function contentEncryptionStatus(
     UNION ALL
     SELECT 'bot_team_flows', count(*),count(*) FILTER (WHERE NOT jsonb_exists(plan,'$sealed'))
       FROM bot_team_flows WHERE plan IS NOT NULL
+    UNION ALL
+    SELECT 'bot_team_templates', count(*),count(*) FILTER (WHERE NOT jsonb_exists(plan,'$sealed'))
+      FROM bot_team_templates WHERE plan IS NOT NULL
     UNION ALL
     SELECT 'bot_team_executions', count(*),count(*) FILTER (WHERE NOT jsonb_exists(plan,'$sealed'))
       FROM bot_team_executions WHERE plan IS NOT NULL

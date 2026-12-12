@@ -493,6 +493,12 @@ describePostgres("row-level security (PostgreSQL)", () => {
           },
         }),
       );
+      keep(
+        "botTeamTemplate",
+        await o.botTeamTemplate.create({
+          data: { spaceId: t.spaceId, userId: t.userId, clientNonce: "example", plan: {} },
+        }),
+      );
       const execution = keep(
         "botTeamExecution",
         await o.botTeamExecution.create({

@@ -36,6 +36,7 @@ model AiDataDecline {
 }
 
 model User {
+  teamTemplates BotTeamTemplate[]
   createdBotTeams BotTeam[]
   botTemplateShares BotTemplateShare[]
   oauthClients OauthClient[]
@@ -969,6 +970,7 @@ model Member {
 }
 
 model Space {
+  teamTemplates BotTeamTemplate[]
   botTeams BotTeam[]
   meetingSessions MeetingSession[]
   meetingAllowanceUses MeetingAllowanceUse[]
@@ -3511,6 +3513,19 @@ model IntegrationProviderConfig {
   updatedAt  DateTime @updatedAt
 
   @@map("integration_provider_configs")
+}
+
+model BotTeamTemplate {
+  id          String @id @default(cuid())
+  userId      String
+  user        User @relation(fields:[userId],references:[id],onDelete:Cascade)
+  spaceId     String
+  space       Space @relation(fields:[spaceId],references:[id],onDelete:Cascade)
+  clientNonce String
+  plan        Json
+  createdAt   DateTime @default(now())
+  @@unique([spaceId,userId,clientNonce])
+  @@map("bot_team_templates")
 }
 
 model BotTeam {

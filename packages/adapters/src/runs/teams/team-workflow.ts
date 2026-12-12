@@ -24,14 +24,34 @@ export async function validateWorkflow(
   const checked = checkTeamFlow(draft, definition);
   if (!checked.tasks)
     throw new ClientError("BAD_REQUEST", [checked.key, checked.error].filter(Boolean).join(" "));
+  await checkWorkflowTools(tx, spaceId, definition, checked.tasks);
+  return checked.tasks;
+}
+
+export async function checkWorkflowTools(
+  tx: Prisma.TransactionClient,
+  spaceId: string,
+  definition: BotTeamDefinition,
+  tasks: TeamFlowDraft["tasks"],
+) {
   const bots = await tx.bot.findMany({
     where: { spaceId, archivedAt: null, id: { in: definition.members.map((m) => m.botId) } },
     select: { id: true, disabledBuiltinTools: true },
   });
-  const lead = bots.find((b) => b.id === definition.members[0]?.botId);
-  if (!lead || disabledBuiltinToolSet(lead.disabledBuiltinTools).has("message_bot"))
+  if (bots.length !== definition.members.length)
+    throw new ClientError("BAD_REQUEST", "Choose active bots from this space.");
+  const leads = new Set([
+    definition.members[0]!.botId,
+    ...definition.members.map((m) => m.managerId).filter(Boolean),
+  ]);
+  if (
+    bots.some(
+      (bot) =>
+        leads.has(bot.id) && disabledBuiltinToolSet(bot.disabledBuiltinTools).has("message_bot"),
+    )
+  )
     throw new ClientError("BAD_REQUEST", "The lead cannot delegate.");
-  for (const task of checked.tasks) {
+  for (const task of tasks) {
     const bot = bots.find((b) => b.id === task.botId);
     if (
       !bot ||
@@ -39,7 +59,6 @@ export async function validateWorkflow(
     )
       throw new ClientError("BAD_REQUEST", `Check the assignee and tools for ${task.key}.`);
   }
-  return checked.tasks;
 }
 
 export async function pinnedWorkflow(

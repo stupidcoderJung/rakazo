@@ -6,6 +6,7 @@ import {
   removeFlowTask,
   updateFlowTask,
 } from "./team-flow.js";
+import { instantiateTeam, teamTemplate } from "./team-template.js";
 
 const team = {
   name: "Newsletter",
@@ -50,4 +51,53 @@ it("identifies unreachable tasks and checks assignees before publication", () =>
   ]) {
     expect(checkTeamFlow(updateFlowTask(draft, "story", patch), team)).toHaveProperty("error");
   }
+});
+
+it("renumbers roles, reports and branches without transferring private labels or authorizations", () => {
+  const original = {
+    name: "Team",
+    acceptFrom: ["partner"],
+    members: [
+      { botId: "root", role: "" },
+      { botId: "assistant", role: "Lead" },
+      { botId: "contributor", managerId: "assistant", role: "" },
+      { botId: "checker", role: "Review" },
+    ],
+    peerLinks: [["assistant", "checker"] as [string, string]],
+  };
+  const branch = {
+    ...tasks[0]!,
+    botId: "assistant",
+    criterion: { kind: "choice" as const, question: "Private question" },
+  };
+  const template = teamTemplate(original, {
+    tasks: [
+      branch,
+      {
+        ...tasks[1]!,
+        botId: "checker",
+        dependsOn: [branch.key],
+        when: { key: branch.key, yes: true },
+      },
+    ],
+  })!;
+  const result = instantiateTeam(template, "Copy", ["a", "b", "c", "d"])!;
+  expect(result.definition).toEqual({
+    name: "Copy",
+    members: [
+      { botId: "a", role: "" },
+      { botId: "b", role: "Lead" },
+      { botId: "c", role: "", managerId: "b" },
+      { botId: "d", role: "Review" },
+    ],
+    peerLinks: [["b", "d"]],
+  });
+  expect(result.draft.tasks[0]?.criterion).toEqual({ kind: "choice", question: "" });
+  expect(result.draft.tasks[1]).toMatchObject({
+    botId: "d",
+    dependsOn: ["step1"],
+    when: { key: "step1", yes: true },
+  });
+  expect(teamTemplate(original, { tasks: [{ ...branch, botId: "contributor" }] })).toBeUndefined();
+  expect(instantiateTeam(template, "Copy", ["a", "b", "c"])).toBeUndefined();
 });

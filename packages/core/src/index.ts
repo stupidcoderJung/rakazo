@@ -47,6 +47,7 @@ export * from "./bots/team-flow.js";
 export * from "./bots/team-graph.js";
 export * from "./bots/team-plan.js";
 export * from "./bots/team-roster.js";
+export * from "./bots/team-template.js";
 export * from "./calendar/occurrences.js";
 export * from "./calls/auto-speak.js";
 export * from "./calls/barge-in.js";

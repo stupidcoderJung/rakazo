@@ -26,6 +26,7 @@ import {
 } from "../bots/team-executions.js";
 import { saveTeamSchedule, teamSchedules } from "../bots/team-schedules.js";
 import { requireTeam } from "../bots/team-start.js";
+import { insertTeam, listTemplates, saveTemplate, templateTeam } from "../bots/team-templates.js";
 import { saveTeamWorkflow, teamWorkflow } from "../bots/team-workflow.js";
 import { sendAsUser } from "../threads/thread-send.js";
 import type { RouterContext } from "./context.js";
@@ -233,20 +234,26 @@ export function botTeamsRoutes({ deps, botTeamsEnabled, authed, canUseWorkspace 
       }),
       create: api.create.handler(({ context: { actor }, input }) =>
         db.$transaction(async (tx) => {
-          const key = {
-            spaceId: actor.spaceId,
-            createdByUserId: actor.userId,
-            clientNonce: input.clientNonce,
-          };
           await checkRoster(tx, actor.spaceId, input.definition);
-          await tx.botTeam.createMany({
-            data: [{ ...key, definition: input.definition }],
-            skipDuplicates: true,
-          });
-          const row = await tx.botTeam.findUniqueOrThrow({
-            where: { spaceId_createdByUserId_clientNonce: key },
-          });
-          return teamDto(row, actor, true);
+          return teamDto(
+            await insertTeam(tx, actor, input.clientNonce, input.definition),
+            actor,
+            true,
+          );
+        }),
+      ),
+      templates: api.templates.handler(({ context }) => listTemplates(db, context.actor)),
+      saveTemplate: api.saveTemplate.handler(({ context, input }) =>
+        saveTemplate(db, context.actor, input),
+      ),
+      fromTemplate: api.fromTemplate.handler(({ context: { actor }, input }) =>
+        db.$transaction(async (tx) => {
+          const { definition, draft } = await templateTeam(tx, actor, input);
+          return teamDto(
+            await insertTeam(tx, actor, input.clientNonce, definition, draft),
+            actor,
+            true,
+          );
         }),
       ),
       update: api.update.handler(({ context, input }) => edit(context.actor, input)),
