@@ -45,6 +45,7 @@ import { useSave, useSpaceQueries } from "../../lib/query/query";
 import { selectedSpaceId } from "../../lib/query/rpc";
 import { spaceChanged } from "../../lib/query/space-changes";
 import { errorText } from "../../lib/query/user-error";
+import { useEventListener } from "../../lib/use-event-listener";
 import { useAppRail } from "../shell/app-rail";
 import { TeamExecutionView, TeamWorkspace } from "./TeamWorkspace";
 
@@ -66,46 +67,43 @@ function TeamList() {
   const selected = teams.data?.find((team) => team.id === params.get("team"));
   const [editing, setEditing] = useState<BotTeam | "new" | null>(null);
   const [offline, setOffline] = useState(true);
+  const [online, setOnline] = useState(() => navigator.onLine);
+  useEventListener(window, "online", () => setOnline(true));
+  useEventListener(window, "offline", () => {
+    setOffline(true);
+    setOnline(false);
+  });
   useEffect(() => {
+    if (!online) return;
     let generation = 0;
-    let close: (() => void) | undefined;
     const disconnect = () => {
       generation++;
       setOffline(true);
     };
-    function connect() {
-      close?.();
-      disconnect();
-      if (!navigator.onLine) return;
-      close = followStream(
-        (signal) => queries.notifications.subscribe.call(undefined, { signal }),
-        (frame) => {
-          if (frame.type === "roster") {
-            const opening = ++generation;
-            // Keep controls disabled until the authoritative reads from this connection finish.
-            void Promise.all([
-              spaceChanged("botTeams", queryClient),
-              spaceChanged("runs", queryClient),
-            ]).then(() => {
-              if (generation === opening) setOffline(false);
-            });
-          } else if (frame.type === "botTeams" || frame.type === "runs")
-            void spaceChanged(frame.type, queryClient);
-        },
-        undefined,
-        disconnect,
-      );
-    }
-    connect();
-    window.addEventListener("online", connect);
-    window.addEventListener("offline", connect);
+    disconnect();
+    const close = followStream(
+      (signal) => queries.notifications.subscribe.call(undefined, { signal }),
+      (frame) => {
+        if (frame.type === "roster") {
+          const opening = ++generation;
+          // Keep controls disabled until the authoritative reads from this connection finish.
+          void Promise.all([
+            spaceChanged("botTeams", queryClient),
+            spaceChanged("runs", queryClient),
+          ]).then(() => {
+            if (generation === opening) setOffline(false);
+          });
+        } else if (frame.type === "botTeams" || frame.type === "runs")
+          void spaceChanged(frame.type, queryClient);
+      },
+      undefined,
+      disconnect,
+    );
     return () => {
       generation++;
-      close?.();
-      window.removeEventListener("online", connect);
-      window.removeEventListener("offline", connect);
+      close();
     };
-  }, [queries, queryClient]);
+  }, [queries, queryClient, online]);
   const activeBots = bots.data ?? [];
   if (requestId)
     return (

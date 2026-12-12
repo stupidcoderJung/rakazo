@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { BackgroundJob } from "@rakazo/adapter-kit";
 import { TeamPlanChangeSchema } from "@rakazo/contracts";
+import { toolEffectIdempotencyKey } from "@rakazo/core/node/approval-effect-key";
 import {
   asSystem,
   createDb,
@@ -10,6 +11,7 @@ import {
 } from "@rakazo/db";
 import { expect, it } from "vitest";
 import { messageBot } from "../../messaging/bot-messages.js";
+import { priorTeamAction, teamToolAllowed } from "./team-effects.js";
 import { applyTeamPlan } from "./team-plan.js";
 
 it.skipIf(!process.env.DATABASE_URL || process.env.VERIFY_DATABASE !== "1")(
@@ -131,7 +133,11 @@ it.skipIf(!process.env.DATABASE_URL || process.env.VERIFY_DATABASE !== "1")(
       // The previous process committed, but died before acknowledging the call.
       await prisma.run.update({
         where: { id: run.id },
-        data: { leaseOwner: "replacement", leaseFence: 2 },
+        data: {
+          leaseOwner: "replacement",
+          leaseFence: 2,
+          leaseExpiresAt: new Date(Date.now() + 120000),
+        },
       });
       await expect(submit({ tasks: [item("late", writer.id)] })).rejects.toMatchObject({
         kind: "CONFLICT",
@@ -221,6 +227,47 @@ it.skipIf(!process.env.DATABASE_URL || process.env.VERIFY_DATABASE !== "1")(
           }),
         ]);
       }
+      const previousCall = { ticket: "example", body: "Ready" };
+      const saved = await prisma.externalEffect.create({
+        data: {
+          spaceId,
+          runId: previous,
+          kind: "ticket_comment",
+          request: previousCall,
+          status: "completed",
+          result: { id: "first-post" },
+          idempotencyKey: toolEffectIdempotencyKey(previous, "ticket_comment", previousCall),
+        },
+      });
+      const latest = await prisma.run.findUniqueOrThrow({
+        where: { id: accepted },
+        include: { teamStep: { include: { execution: true } } },
+      });
+      const receipt = (args: Record<string, unknown>, request: unknown = args) =>
+        priorTeamAction(prisma, latest, "ticket_comment", args, request, 0);
+      expect(await receipt(previousCall)).toBe("completed");
+      expect(await receipt({ ...previousCall, body: "Changed" })).toBe("changed");
+      expect(await receipt(previousCall, { ...previousCall, revision: 2 })).toBe("changed");
+      await prisma.externalEffect.update({
+        where: { id: saved.id },
+        data: { status: "uncertain" },
+      });
+      expect(await receipt(previousCall)).toBe("unknown");
+      await prisma.externalEffect.update({
+        where: { id: saved.id },
+        data: { status: "completed" },
+      });
+      await prisma.externalEffect.create({
+        data: {
+          spaceId,
+          runId: accepted,
+          kind: "ticket_comment",
+          idempotencyKey: toolEffectIdempotencyKey(accepted, "ticket_comment", { body: "check" }),
+          request: { body: "check" },
+          status: "uncertain",
+        },
+      });
+      expect(await receipt(previousCall)).toBe("unknown");
       const prior = await read();
       const extra = { tasks: [item("extra", writer.id)] };
       await prisma.bot.update({ where: { id: writer.id }, data: { archivedAt: new Date() } });
@@ -229,7 +276,11 @@ it.skipIf(!process.env.DATABASE_URL || process.env.VERIFY_DATABASE !== "1")(
       await prisma.bot.update({ where: { id: lead.id }, data: { archivedAt: new Date() } });
       await expect(submit(extra)).rejects.toMatchObject({ kind: "CONFLICT" });
       await prisma.bot.update({ where: { id: lead.id }, data: { archivedAt: null } });
+      const scoped = { ...run, teamStep: { execution } };
+      expect(await teamToolAllowed(prisma, scoped, "message_bot", "worker", 1)).toBe(false);
+      expect(await teamToolAllowed(prisma, scoped, "message_bot", "replacement", 2)).toBe(true);
       await prisma.spaceMember.delete({ where: { id: membership.id } });
+      expect(await teamToolAllowed(prisma, scoped, "message_bot", "replacement", 2)).toBe(false);
       await expect(submit(extra)).rejects.toMatchObject({ kind: "CONFLICT" });
       expect(await read()).toEqual(prior);
       await prisma.spaceMember.create({ data: membership });

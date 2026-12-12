@@ -37,6 +37,7 @@ import { strategicInitiativeToolAllowed } from "../../routines/strategic-initiat
 import type { RunContext } from "../assembly/run-context.js";
 import { markReadOutsideContent } from "../assembly/run-context.js";
 import { noteComputerTaskStep } from "../lifecycle/run-progress.js";
+import { teamToolAllowed } from "../teams/team-effects.js";
 import { logToolRefusal } from "../turn/tool-completion-audit.js";
 import { refusal, refusalCode } from "../turn/tool-refusal.js";
 import { auditToolCall } from "./run-tool-audit.js";
@@ -297,6 +298,11 @@ async function dispatchTool(
       ),
     );
   }
+  if (
+    ctx.run.teamStep &&
+    !(await teamToolAllowed(ctx.deps.prisma, ctx.run, name, ctx.workerId, ctx.fence))
+  )
+    return refuse(refusal("team_access_changed", "This team tool is no longer available."));
   if (ctx.tools.disabled.has(name)) {
     return refuse(refusal("tool_disabled", "This tool is disabled for this bot."));
   }

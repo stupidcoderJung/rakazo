@@ -295,11 +295,11 @@ export async function readTeamExecution(
       ...(run.status === "waiting_input" ? actions.get(id) : {}),
       outcomeUnknown: run.effects.some(
         (e) =>
-          e.status === "uncertain" ||
+          ["uncertain", "media_submitting", "media_pending", "media_polling"].includes(e.status) ||
           (e.status === "executing" && !WORKING_RUN_STATUSES.some((s) => s === run.status)),
       ),
       completedEffects: run.effects.filter(
-        (e) => e.status === "completed" && e.kind !== "message_bot",
+        (e) => ["completed", "media_completed"].includes(e.status) && e.kind !== "message_bot",
       ).length,
       error: runFailureError({ type: `run.${run.status}`, payload: { error: run.error } }),
       timeline: run.attempts.map((a) => ({
@@ -322,23 +322,31 @@ export async function readTeamExecution(
   });
   const root = row.steps.find((s) => !s.parentRunId)?.run;
   const files = root ? incoming(root.sourceMessage, root.threadId).files : [];
-  const reusable = files.length
+  const artifactIds = [...new Set(steps.flatMap((s) => s.files.map((f) => f.id)))];
+  const allowed = artifactIds.length
     ? await db.artifact.findMany({
         where: {
           spaceId: actor.spaceId,
-          id: { in: files.map((f) => f.id) },
-          botId: root?.botId,
+          id: { in: artifactIds },
           groupId: null,
           OR: [{ memberUserId: null }, { memberUserId: actor.userId }],
         },
-        select: { id: true },
+        select: { id: true, botId: true },
       })
     : [];
+  const permitted = new Map(allowed.map((a) => [a.id, a.botId]));
+  for (const step of steps) {
+    step.files = step.files.filter((file) => permitted.has(file.id));
+    step.receivedFiles = step.receivedFiles.filter((file) => permitted.has(file.id));
+  }
   return {
     ...summary(row, steps.find((s) => !s.parentRunId)?.instruction ?? "", steps),
     sourceExecutionId: plan.sourceExecutionId,
     stoppedAt: row.stoppedAt?.toISOString(),
-    attachments: files.map((f) => ({ ...f, available: reusable.some((a) => a.id === f.id) })),
+    attachments: files.map((f) => ({
+      ...f,
+      available: permitted.has(f.id) && permitted.get(f.id) === root?.botId,
+    })),
     approvals,
     ...(!row.stoppedAt && steps.some((s) => s.outcomeUnknown) ? { status: "review" as const } : {}),
     steps,

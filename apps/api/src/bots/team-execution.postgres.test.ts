@@ -380,6 +380,31 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       expect(stopped.tasks[2].attempts).toHaveLength(0);
       const retry = { action: "retry", key: "cover" };
       const retryNonce = randomUUID();
+      const priorRunId = stopped.tasks[1].attempts[0].runId;
+      const external = await db.externalEffect.create({
+        data: {
+          spaceId: execution.spaceId,
+          runId: priorRunId,
+          kind: "ticket_comment",
+          request: { ticket: "example" },
+          status: "uncertain",
+          idempotencyKey: randomUUID(),
+        },
+      });
+      await call(
+        "botTeams/decide",
+        { id: stopped.id, revision: stopped.revision, operation: retry, clientNonce: retryNonce },
+        409,
+      );
+      const unknown = await inspect(stopped.id);
+      expect(unknown.steps).toContainEqual(
+        expect.objectContaining({ id: priorRunId, outcomeUnknown: true }),
+      );
+      expect(unknown.tasks[1].attempts).toHaveLength(1);
+      await db.externalEffect.update({
+        where: { id: external.id },
+        data: { status: "completed", result: { id: "verified" } },
+      });
       const retryResponses = await Promise.all([
         decide(stopped, retry, retryNonce),
         decide(stopped, retry, retryNonce),
@@ -387,6 +412,7 @@ it.skipIf(process.env.VERIFY_DATABASE !== "1" || !process.env.DATABASE_URL)(
       expect(retryResponses[0]).toEqual(retryResponses[1]);
       const retried = await inspect(waiting.executionId);
       expect(retried.tasks[1].attempts).toHaveLength(2);
+      expect(retried.tasks[1].attempts[1].retryOf).toBe(priorRunId);
       expect(retried.tasks[0]).toEqual(withQuestion.tasks[0]);
       expect(retried.tasks[2].attempts).toHaveLength(0);
       await decide(retried, { action: "skip", key: "cover" });

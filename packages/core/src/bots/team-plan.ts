@@ -161,12 +161,10 @@ export function taskOptions(run: TeamExecution, task: TeamPlanTask) {
   if (current?.outcomeUnknown) return actions;
   if (task.decisionReason) actions.push("accept");
   if (!task.acceptedRunId) actions.push("skip");
-  if (
-    (task.stopped || current?.status === "failed" || current?.status === "cancelled") &&
-    !current?.completedEffects
-  )
+  if (task.stopped || current?.status === "failed" || current?.status === "cancelled")
     actions.push("retry");
-  if (!current?.completedEffects) actions.push("change");
+  if (!run.steps.some((s) => s.completedEffects && task.attempts.some((a) => a.runId === s.id)))
+    actions.push("change");
   return actions;
 }
 

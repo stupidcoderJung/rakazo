@@ -77,10 +77,12 @@ export const TeamPlanSchema = z.object({
         paused: z.boolean().optional(),
         pendingReason: instruction.optional(),
         replacementPending: z.boolean().optional(),
+        retryOf: Id.optional(),
         attempts: z
           .array(
             z.object({
               runId: Id,
+              retryOf: Id.optional(),
               reason: instruction.optional(),
               // Offsets into the delivered instruction, not copies of prior results.
               inputs: z

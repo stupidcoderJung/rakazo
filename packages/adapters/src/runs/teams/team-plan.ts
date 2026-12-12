@@ -251,9 +251,11 @@ export async function releaseTeamTasks(
     delete task.replacementPending;
     task.attempts.push({
       runId: sent.runId,
+      ...(task.retryOf ? { retryOf: task.retryOf } : {}),
       ...(ranges.length ? { inputs: ranges } : {}),
       ...(reason ? { reason } : {}),
     });
+    delete task.retryOf;
   }
   plan.tasks = next.tasks;
 }

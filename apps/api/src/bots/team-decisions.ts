@@ -230,7 +230,9 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
         const targets = runs
           .filter((r) => ids.has(r.id))
           .sort((a, b) => a.threadId.localeCompare(b.threadId));
-        if (operation.action !== "stop" && targets.some(unverified))
+        const historyIds = related(affected.flatMap((t) => t.attempts.map((a) => a.runId)));
+        const history = runs.filter((r) => historyIds.has(r.id));
+        if (operation.action !== "stop" && history.some(unverified))
           conflict("Check the external action before continuing.");
         if (operation.action === "stop" || operation.action === "skip") {
           if (task.acceptedRunId || (task.stopped && operation.action === "stop"))
@@ -257,14 +259,23 @@ export async function decideTeamTask(deps: RouterDeps, actor: Actor, input: Team
           )
             conflict("Only failed or stopped tasks can be retried.");
           if (
-            targets.some((r) =>
-              r.effects.some(
-                (e) =>
-                  ["completed", "media_completed"].includes(e.status) && e.kind !== "message_bot",
-              ),
+            history.some(
+              (r) =>
+                (operation.action !== "retry" ||
+                  !task.attempts.some((a) => a.runId === r.id) ||
+                  r.botId !== task.botId) &&
+                r.effects.some(
+                  (e) =>
+                    ["completed", "media_completed"].includes(e.status) && e.kind !== "message_bot",
+                ),
             )
           )
             conflict("A previous action already completed. Review it before changing the task.");
+          if (operation.action === "retry" && current) {
+            if (!["cancelled", "failed", "completed"].includes(current.status))
+              conflict("Wait for the previous attempt to stop.");
+            task.retryOf = current.id;
+          }
           if (operation.action === "change") {
             task.botId = operation.botId;
             task.purpose = operation.purpose;
