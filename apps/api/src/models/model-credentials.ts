@@ -353,6 +353,7 @@ async function writeModelCredential(
   if (input.claimCliProfileId && !input.retireCliProfileId)
     await assertInboundCliReplacement(tx, actor.userId, existing?.id, input.provider);
   throwIfAborted(input.signal);
+  const savedSecret = parseModelSecret(input.plaintext);
   const secret =
     "reuse" in stored
       ? stored
@@ -362,7 +363,7 @@ async function writeModelCredential(
             userId: actor.userId,
             spaceId: null,
             kind: "model",
-            modelDisplay: modelDisplay(parseModelSecret(input.plaintext), stored.ciphertext),
+            modelDisplay: modelDisplay(savedSecret, stored.ciphertext),
             ciphertext: stored.ciphertext,
           },
         });
