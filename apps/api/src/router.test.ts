@@ -158,7 +158,7 @@ describe("account preferences", () => {
         },
         secret: {
           findMany: vi.fn(async () => [{ id: "secret", ciphertext: "ref" }]),
-          findFirstOrThrow: async () => ({ ciphertext: "ref" }),
+          findFirst: async () => ({ ciphertext: "ref" }),
         },
       });
       deps.secrets = {
