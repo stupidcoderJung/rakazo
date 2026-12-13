@@ -32,6 +32,7 @@ import type { ModelRoleConnectIntent } from "./ModelRoleSettings";
 import { ModelRoleSettings, useModelRole } from "./ModelRoleSettings";
 import { MediaModelSettings } from "./media-model-settings";
 import { ModelSettingsPanel } from "./model-settings-panel";
+import { ModelsInUse } from "./models-in-use";
 import { ProviderPage } from "./provider-page";
 import { ConnectionNameField, ProvidersSection } from "./providers-section";
 import { RefreshConnectionModels } from "./refresh-connection-models";
@@ -471,6 +472,12 @@ export function ModelSettingsOverlay({
               panel={connectionAt === "providers:add" ? panelFor(true) : null}
             />
           )}
+          <ModelsInUse
+            userId={me.userId}
+            spaceId={me.spaceId}
+            scope={scope}
+            providerLabel={providerLabel}
+          />
         </>
       ) : loading ? (
         <div className="grid place-items-center py-10">

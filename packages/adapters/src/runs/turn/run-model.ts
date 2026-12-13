@@ -43,6 +43,7 @@ import {
   cloudflareProviderEnv,
 } from "../../models/endpoints/cloudflare-ai-gateway.js";
 import { assertAllowedOpenAiCompatibleUrl } from "../../models/endpoints/openai-compatible-url.js";
+import { readModelCredential } from "../../models/model-credential-read.js";
 import {
   kickModelCredentialRefresh,
   persistRefreshedModelCredential,
@@ -292,7 +293,12 @@ export async function resolveOrganizationModelKey(
     throw new UnavailableModelForAuthError(
       "Choose an available organization model or switch to your saved model.",
     );
-  const plaintext = await deps.secretStore.load(row.ciphertext, row.secretId);
+  const plaintext = await readModelCredential(
+    deps.secretStore,
+    row.ciphertext,
+    row.secretId,
+    "run",
+  );
   const secret = parseModelSecret(plaintext);
   const redact = secretValuesToRedact(secret);
   registerSecrets?.(redact);
@@ -451,7 +457,7 @@ async function resolveModelKeyMaterial(
         cloudflareProviderEnv({ provider });
         return { apiKey: operatorModelKey(deps, provider), redact: [] };
       }
-      const plaintext = await deps.secretStore.load(row.ciphertext, row.id);
+      const plaintext = await readModelCredential(deps.secretStore, row.ciphertext, row.id, "run");
       registerSecrets?.(secretValuesToRedact(parseModelSecret(plaintext)));
       const retire = retireToReconnectMarker(
         deps.prisma,

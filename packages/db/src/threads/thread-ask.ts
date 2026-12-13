@@ -57,7 +57,7 @@ import { choiceAskCheckpoint, resumeChoiceLabel, resumePrompt } from "./ask-resu
 import { notifyCommittedEvent, notifyRealtime } from "./event-stream.js";
 import type { FinalizeRunResult } from "./events.js";
 import { appendEventInTransaction, transientRunEventsWhere } from "./events.js";
-import { changeMessageBlocks, readMessageBlocks } from "./message-blocks.js";
+import { changeMessageBlocks, isRunStatusEcho, readMessageBlocks } from "./message-blocks.js";
 import { createThreadMessageInTransaction, loadMessageAuthor } from "./messages.js";
 import { editOutgoingDraft } from "./outgoing-draft.js";
 import { createPendingSteeringRun, releaseUnreadHandovers } from "./thread-steering.js";
@@ -105,9 +105,7 @@ export interface AnswerRunInput {
   messageId: string;
   answeredByUserId: string;
   answer: string;
-  /** Identifies a spoken answer as part of a live voice call. */
   clientNonce?: string;
-  /** A login card's answer, one per requested field. */
   fields?: LoginFieldInput[];
   /** A login card's answer from apps that predate `fields`; `answer` carries its password. */
   username?: string;
@@ -119,14 +117,12 @@ export interface AnswerRunInput {
   expired?: boolean;
 }
 
-/** What a call whose approval card expired unanswered returns to the bot. */
 export const APPROVAL_EXPIRED_RESULT = {
   error:
     "Nobody answered the approval request in time, so this was not done. Don't retry in this run; mention it in your reply.",
   expired: true,
 } as const;
 
-/** What request_secret returns to the bot once the user dismissed its card. */
 const DISMISSED_SECRET_RESULT = { ok: false, dismissed: true } as const;
 const DISMISSED_SECRET_PROMPT = "The user dismissed this request.";
 
@@ -167,10 +163,8 @@ export function pendingAskIn(message: { id: string; blocks: unknown }) {
   return undefined;
 }
 
-/** How many of a run's newest bot messages a card lookup scans. */
 export const PENDING_ASK_SCAN = 50;
 
-/** True when typed text can answer the ask: a question, not an approval or a request for a secret. */
 export function isTextAnswerableAsk(ask: Extract<MessageBlock, { kind: "ask" }>) {
   return !isApprovalAskBlock(ask) && !isSecretAskBlock(ask);
 }
@@ -797,6 +791,7 @@ export async function eligibleWaitingTextAnswer(
     // Reactions are projected beneath their target, not new transcript messages, and an unquoted
     // message also passes over newer questions that wait on other members.
     let beforeSeq = input.beforeMessageSeq;
+    let canSkipWaitNotice = input.replyToMessageId === undefined;
     while (true) {
       const latest = await tx.message.findFirst({
         where: {
@@ -811,17 +806,23 @@ export async function eligibleWaitingTextAnswer(
           runId: true,
           blocks: true,
           replyToMessageId: true,
+          replyQuotes: true,
         },
       });
       if (!latest) return null;
-      // A row that lost entries held more than the one emoji a reaction is.
       const { blocks, intact } = readMessageBlocks(latest);
       if (latest.id === found.messageId) break;
+      // A delegated run echoes one status into its own chat after asking.
+      if (!intact) return null;
+      if (canSkipWaitNotice && isRunStatusEcho(latest, blocks, input.runId)) {
+        canSkipWaitNotice = false;
+        beforeSeq = latest.seq;
+        continue;
+      }
       const passedOver =
-        intact &&
-        (messageReaction({ ...latest, blocks }) ||
-          (input.replyToMessageId === undefined &&
-            (await waitsOnAnotherMember(tx, input, latest, blocks))));
+        messageReaction({ ...latest, blocks }) ||
+        (input.replyToMessageId === undefined &&
+          (await waitsOnAnotherMember(tx, input, latest, blocks)));
       if (!passedOver) return null;
       beforeSeq = latest.seq;
     }

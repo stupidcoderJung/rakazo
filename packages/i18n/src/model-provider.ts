@@ -43,3 +43,10 @@ export function modelRefreshNotice(affectedNames: string[]) {
     ? t`Choose another model for ${ph({ names: affectedNames.join(", ") })}.`
     : t`Saved.`;
 }
+
+export function modelApiKeyAdvice(): string {
+  return i18n._({
+    id: "Use a dedicated API key and set a spending limit with your provider if available.",
+    message: "Use a dedicated API key and set a spending limit with your provider if available.",
+  });
+}

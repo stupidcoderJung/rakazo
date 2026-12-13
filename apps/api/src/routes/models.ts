@@ -1,9 +1,5 @@
 import { ORPCError } from "@orpc/server";
-import {
-  isSignInRetryRequest,
-  isTransientModelError,
-  SecretStoreUnavailableError,
-} from "@rakazo/adapter-kit";
+import { isSignInRetryRequest, isTransientModelError } from "@rakazo/adapter-kit";
 import type { CatalogReads, PiOAuthPersist } from "@rakazo/adapters";
 import {
   assertInboundDisconnect,
@@ -25,6 +21,7 @@ import {
   probeOpenAiCompatibleModels,
   probePersonalCliModels,
   providerCatalogCache,
+  readModelCredential,
   selectDefaultCredentialId,
   serializeModelSecret,
   setMediaModel,
@@ -37,7 +34,6 @@ import {
 import type { Actor, ModelCredential, ThinkingLevel } from "@rakazo/contracts";
 import {
   backupChoiceKey,
-  ConnectionSetupError,
   canonicalPiProviderId,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   usableModelId,
@@ -80,8 +76,8 @@ import {
   signInRecorder,
   startModelConnect,
 } from "../models/model-connect-analytics.js";
+import { probeRefusal, secretStoreOutage } from "../models/model-connection-errors.js";
 import {
-  modelConnectionErrorMessage,
   modelConnectionTarget,
   persistModelCredential,
   prepareAllowedThinkingLevels,
@@ -94,26 +90,6 @@ import { cliCatalog, refreshCliModels } from "../models/refresh-cli-models.js";
 import type { RouterContext } from "./context.js";
 import { organizationModelConnectionRoutes } from "./organization-model-connections.js";
 
-/** A secret store outage is answered as one the member waits out; any other failure is unchanged. */
-function secretStoreOutage(error: unknown): unknown {
-  return error instanceof SecretStoreUnavailableError
-    ? new ClientError("SERVICE_UNAVAILABLE", "Service Unavailable", undefined, { cause: error })
-    : error;
-}
-
-/** What a probe found wrong with the server or its details is the member's to fix. */
-function probeRefusal(
-  error: unknown,
-  attempted: { apiKey?: string; headers?: Record<string, string> },
-): unknown {
-  return error instanceof ConnectionSetupError
-    ? new ClientError(
-        "BAD_REQUEST",
-        modelConnectionErrorMessage(error, "Could not list models", attempted),
-      )
-    : error;
-}
-
 export function modelsRoutes(ctx: RouterContext) {
   const {
     deps,
@@ -125,7 +101,6 @@ export function modelsRoutes(ctx: RouterContext) {
     deploymentDefault,
     withImageInput,
     modelRoleCatalog,
-    validateRoleChoices,
     authed,
   } = ctx;
   const signalConnectionChange = (userId: string) =>
@@ -135,6 +110,13 @@ export function modelsRoutes(ctx: RouterContext) {
         deps.events?.publishSpaceChange?.(accountPreferencesChangesScope(userId), "preferences"),
       ),
     );
+  const validateRoleChoices: RouterContext["validateRoleChoices"] = async (...args) => {
+    try {
+      await ctx.validateRoleChoices(...args);
+    } catch (error) {
+      throw secretStoreOutage(error);
+    }
+  };
   const saveSignIn =
     (actor: Actor): PiOAuthPersist<ModelCredential> =>
     async (login) => {
@@ -188,7 +170,11 @@ export function modelsRoutes(ctx: RouterContext) {
     models: {
       organizationConnections: organizationModelConnectionRoutes(ctx),
       list: authed.models.list.handler(async ({ context }) =>
-        withServingConnections(context.actor, await chatCatalog(context.actor)),
+        withServingConnections(
+          context.actor,
+          await chatCatalog(context.actor, "display"),
+          "display",
+        ),
       ),
       credentials: authed.models.credentials.handler(async ({ context }) => {
         try {
@@ -202,7 +188,7 @@ export function modelsRoutes(ctx: RouterContext) {
         }
       }),
       forRole: authed.models.forRole.handler(async ({ context, input }) =>
-        modelRoleCatalog(context.actor, input.role),
+        modelRoleCatalog(context.actor, input.role, "display"),
       ),
       role: authed.models.role.handler(async ({ context, input }) => {
         if (input.expectedUserId && input.expectedUserId !== context.actor.userId)
@@ -291,6 +277,10 @@ export function modelsRoutes(ctx: RouterContext) {
           },
           role,
           { credentialId, modelId },
+        );
+        await deps.events?.publishSpaceChange?.(
+          accountPreferencesChangesScope(actor.userId),
+          "preferences",
         );
         return mediaModelsView(deps.prisma, await modelRoleTarget(deps.prisma, actor, scope));
       }),
@@ -392,7 +382,12 @@ export function modelsRoutes(ctx: RouterContext) {
                 const ciphertext = ciphertexts.get(credential.secretId);
                 if (!ciphertext) continue;
                 try {
-                  const plaintext = await deps.secrets.load(ciphertext, credential.secretId);
+                  const plaintext = await readModelCredential(
+                    deps.secrets,
+                    ciphertext,
+                    credential.secretId,
+                    "probe",
+                  );
                   const savedKey = storedOpenAiCompatibleProbeKey(input.baseUrl, plaintext);
                   const savedHeaders = storedOpenAiCompatibleProbeHeaders(input.baseUrl, plaintext);
                   if (!savedKey && savedHeaders === undefined) continue;

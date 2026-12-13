@@ -20,6 +20,7 @@ import {
   liveCatalogEntry,
   loadStoredModelSecret,
   modelCredentialDto,
+  modelDisplay,
   ownerCliCleanupJob,
   parseModelSecret,
   persistPreparedSecret,
@@ -28,6 +29,7 @@ import {
   probePersonalCliModels,
   profileFromRecordId,
   providerCatalogCache,
+  readModelCredential,
   releaseRoutineBackoffs,
   resolveCodexOAuthDefaultModel,
   revokedCliSecretId,
@@ -61,7 +63,6 @@ import {
   clampCatalogThinkingLevel,
   isAbortError,
   modelSettingsDefaults,
-  sanitizeModelConnectionError,
 } from "@rakazo/core";
 import {
   deleteUnreferencedCredentialSecret,
@@ -82,6 +83,8 @@ import { bestEffort } from "@rakazo/logging";
 import { assertNoDanglingModelPins } from "../bots/model-pins.js";
 import { mayUsePrivateEndpoint } from "../integrations/mcp-servers.js";
 import type { RouterDeps } from "../router.js";
+import type { ConnectionCredentials } from "./model-connection-errors.js";
+import { modelConnectionErrorMessage } from "./model-connection-errors.js";
 
 export function prepareAllowedThinkingLevels(
   deps: RouterDeps,
@@ -351,6 +354,7 @@ async function writeModelCredential(
   if (input.claimCliProfileId && !input.retireCliProfileId)
     await assertInboundCliReplacement(tx, actor.userId, existing?.id, input.provider);
   throwIfAborted(input.signal);
+  const savedSecret = parseModelSecret(input.plaintext);
   const secret =
     "reuse" in stored
       ? stored
@@ -360,6 +364,7 @@ async function writeModelCredential(
             userId: actor.userId,
             spaceId: null,
             kind: "model",
+            modelDisplay: modelDisplay(savedSecret, stored.ciphertext),
             ciphertext: stored.ciphertext,
           },
         });
@@ -402,7 +407,6 @@ async function writeModelCredential(
   const target = await modelRoleTarget(tx, actor, input.scope);
   const mainRole = await getModelRole(tx, target, "main");
   const runsMain = mainRole.primary?.credentialId === credential.id;
-  const savedSecret = parseModelSecret(input.plaintext);
   const repairingDroppedCliMain = isRepairingDroppedCliMain(
     mainRole.primary,
     credential.id,
@@ -610,7 +614,7 @@ export async function prepareModelReconnectSettings(
   if (row) {
     try {
       const previous = parseModelSecret(
-        await deps.secrets.load(row.ciphertext, credential.secretId),
+        await readModelCredential(deps.secrets, row.ciphertext, credential.secretId, "connection"),
       );
       settings = keptModelSettings(previous);
       if (previous.kind === "cli") {
@@ -629,27 +633,6 @@ export async function prepareModelReconnectSettings(
     oldProfileId: oldProfileId ?? profileFromRecordId(credential.secretId),
     expectedSecret: { id: credential.secretId, ciphertext: row?.ciphertext ?? null },
   };
-}
-
-type ConnectionCredentials = { apiKey?: string; headers?: Record<string, string> };
-
-/**
- * What a client is told when a connection attempt fails. Every credential the attempt could have
- * sent is hidden here, so a client that does not hide them itself never receives them.
- */
-export function modelConnectionErrorMessage(
-  error: unknown,
-  fallback: string,
-  ...attempted: ConnectionCredentials[]
-): string {
-  if (!(error instanceof Error)) return fallback;
-  const headerValues = attempted.flatMap(({ headers }) => Object.values(headers ?? {}));
-  // The sanitizer only masks short values as whole words, but a provider can echo one anywhere.
-  if (headerValues.some((value) => value.trim().length < 8)) return fallback;
-  return sanitizeModelConnectionError(error.message, [
-    ...attempted.map(({ apiKey }) => apiKey),
-    ...headerValues,
-  ]);
 }
 
 /** The key and headers a saved connection holds, which a request that leaves them out reuses. */
@@ -708,7 +691,12 @@ export function createModelConnector(deps: RouterDeps, codexCatalog: CodexLiveCa
         expectedSecret = { id: credential.secretId, ciphertext: secret?.ciphertext ?? null };
         if (secret) {
           try {
-            previousPlaintext = await deps.secrets.load(secret.ciphertext, credential.secretId);
+            previousPlaintext = await readModelCredential(
+              deps.secrets,
+              secret.ciphertext,
+              credential.secretId,
+              "connection",
+            );
             attempted.push(savedConnectionCredentials(previousPlaintext));
           } catch (error) {
             // Explicit key replacement must still succeed when the prior ciphertext is

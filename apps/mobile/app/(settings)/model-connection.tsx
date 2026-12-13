@@ -27,7 +27,11 @@ import {
   sanitizeModelConnectionError,
   savedCompatibleModelIds,
 } from "@rakazo/core";
-import { localizeModelEntry, modelRefreshNotice } from "@rakazo/i18n/model-provider";
+import {
+  localizeModelEntry,
+  modelApiKeyAdvice,
+  modelRefreshNotice,
+} from "@rakazo/i18n/model-provider";
 import { useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -516,11 +520,13 @@ export default function ModelConnection() {
     }
   }
 
-  /** A connect started from a picker continues in that slot's picker for this connection. */
-  async function finishConnecting(
-    connectedModelId: string,
-    connectedCredentialId: string,
-  ): Promise<boolean> {
+  async function finishSaved(connectedModelId: string, connectedCredentialId: string) {
+    if (request?.onSaved) {
+      if (modelConnectionRequest(requestId) !== request) return true;
+      request.onSaved(connectedCredentialId);
+      router.back();
+      return true;
+    }
     if (!request?.onConnected || !connectedModelId) return false;
     const next = await request.onConnected({
       provider,
@@ -529,18 +535,6 @@ export default function ModelConnection() {
     });
     if (next) router.replace(next);
     else router.back();
-    return true;
-  }
-
-  /** A connection saved for another screen, by sign-in or key, continues there. */
-  async function finishSaved(
-    connectedModelId: string,
-    connectedCredentialId: string,
-  ): Promise<boolean> {
-    if (!request?.onSaved) return finishConnecting(connectedModelId, connectedCredentialId);
-    if (modelConnectionRequest(requestId) !== request) return true;
-    request.onSaved(connectedCredentialId);
-    router.back();
     return true;
   }
 
@@ -607,6 +601,9 @@ export default function ModelConnection() {
             textContentType="none"
             value={apiKey}
           />
+        ) : null}
+        {compatibleKeyRequired || (showApiKey && apiKey.trim()) ? (
+          <Text style={styles.secondary}>{modelApiKeyAdvice()}</Text>
         ) : null}
       </View>
     ) : null;
@@ -810,6 +807,9 @@ export default function ModelConnection() {
                   textContentType="none"
                   value={apiKey}
                 />
+                {!subscriptionSignIn || apiKey.trim() ? (
+                  <Text style={styles.secondary}>{modelApiKeyAdvice()}</Text>
+                ) : null}
               </>
             ) : null}
             {!credential && acceptsKey && modelsForProvider.length ? (

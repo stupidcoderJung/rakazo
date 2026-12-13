@@ -202,17 +202,29 @@ function initializeResult(json: string) {
 
 function parseJsonRpcResponse(response: { headers: Headers; body: Uint8Array }): unknown {
   const body = new TextDecoder().decode(response.body);
-  const json = response.headers.get("content-type")?.includes("text/event-stream")
-    ? body
-        .split("\n")
-        .find((line) => line.startsWith("data:"))
-        ?.slice(5)
-    : body;
-  try {
-    return JSON.parse(json ?? "");
-  } catch {
-    return undefined;
+  if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+    try {
+      return JSON.parse(body);
+    } catch {
+      return undefined;
+    }
   }
+  for (const block of body.split(/\r?\n\r?\n/)) {
+    const data = block
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(line.startsWith("data: ") ? 6 : 5))
+      .join("\n")
+      .trim();
+    if (!data) continue;
+    try {
+      const parsed = JSON.parse(data);
+      if (isRecord(parsed) && ("result" in parsed || "error" in parsed)) return parsed;
+    } catch {
+      // Skip non-JSON or unrelated SSE frames.
+    }
+  }
+  return undefined;
 }
 
 function sanitizeJsonText(value: string, maxCodePoints: number): string {
