@@ -63,7 +63,6 @@ import {
   clampCatalogThinkingLevel,
   isAbortError,
   modelSettingsDefaults,
-  sanitizeModelConnectionError,
 } from "@rakazo/core";
 import {
   deleteUnreferencedCredentialSecret,
@@ -84,6 +83,8 @@ import { bestEffort } from "@rakazo/logging";
 import { assertNoDanglingModelPins } from "../bots/model-pins.js";
 import { mayUsePrivateEndpoint } from "../integrations/mcp-servers.js";
 import type { RouterDeps } from "../router.js";
+import type { ConnectionCredentials } from "./model-connection-errors.js";
+import { modelConnectionErrorMessage } from "./model-connection-errors.js";
 
 export function prepareAllowedThinkingLevels(
   deps: RouterDeps,
@@ -632,27 +633,6 @@ export async function prepareModelReconnectSettings(
     oldProfileId: oldProfileId ?? profileFromRecordId(credential.secretId),
     expectedSecret: { id: credential.secretId, ciphertext: row?.ciphertext ?? null },
   };
-}
-
-type ConnectionCredentials = { apiKey?: string; headers?: Record<string, string> };
-
-/**
- * What a client is told when a connection attempt fails. Every credential the attempt could have
- * sent is hidden here, so a client that does not hide them itself never receives them.
- */
-export function modelConnectionErrorMessage(
-  error: unknown,
-  fallback: string,
-  ...attempted: ConnectionCredentials[]
-): string {
-  if (!(error instanceof Error)) return fallback;
-  const headerValues = attempted.flatMap(({ headers }) => Object.values(headers ?? {}));
-  // The sanitizer only masks short values as whole words, but a provider can echo one anywhere.
-  if (headerValues.some((value) => value.trim().length < 8)) return fallback;
-  return sanitizeModelConnectionError(error.message, [
-    ...attempted.map(({ apiKey }) => apiKey),
-    ...headerValues,
-  ]);
 }
 
 /** The key and headers a saved connection holds, which a request that leaves them out reuses. */

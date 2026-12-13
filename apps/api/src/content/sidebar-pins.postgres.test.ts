@@ -133,7 +133,7 @@ describe.skipIf(!enabled)("sidebar pins (PostgreSQL)", () => {
       const listed = await listSidebarPins(prisma, actor);
       expect(listed.map((p) => p.page?.title)).toEqual(["Roadmap", "Metrics"]);
 
-      // compat-shim(after v0.28.0): v0.28.0 reads pinned pages from Page.pinnedAt.
+      // compat-shim(after v0.20.0): the previous fork release reads pinned pages from Page.pinnedAt.
       const dbPageA = await prisma.page.findUniqueOrThrow({
         where: { id: pageA.id },
         select: { pinnedAt: true },

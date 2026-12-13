@@ -1,9 +1,5 @@
 import { ORPCError } from "@orpc/server";
-import {
-  isSignInRetryRequest,
-  isTransientModelError,
-  SecretStoreUnavailableError,
-} from "@rakazo/adapter-kit";
+import { isSignInRetryRequest, isTransientModelError } from "@rakazo/adapter-kit";
 import type { CatalogReads, PiOAuthPersist } from "@rakazo/adapters";
 import {
   assertInboundDisconnect,
@@ -38,7 +34,6 @@ import {
 import type { Actor, ModelCredential, ThinkingLevel } from "@rakazo/contracts";
 import {
   backupChoiceKey,
-  ConnectionSetupError,
   canonicalPiProviderId,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   usableModelId,
@@ -81,8 +76,8 @@ import {
   signInRecorder,
   startModelConnect,
 } from "../models/model-connect-analytics.js";
+import { probeRefusal, secretStoreOutage } from "../models/model-connection-errors.js";
 import {
-  modelConnectionErrorMessage,
   modelConnectionTarget,
   persistModelCredential,
   prepareAllowedThinkingLevels,
@@ -94,26 +89,6 @@ import {
 import { cliCatalog, refreshCliModels } from "../models/refresh-cli-models.js";
 import type { RouterContext } from "./context.js";
 import { organizationModelConnectionRoutes } from "./organization-model-connections.js";
-
-/** A secret store outage is answered as one the member waits out; any other failure is unchanged. */
-function secretStoreOutage(error: unknown): unknown {
-  return error instanceof SecretStoreUnavailableError
-    ? new ClientError("SERVICE_UNAVAILABLE", "Service Unavailable", undefined, { cause: error })
-    : error;
-}
-
-/** What a probe found wrong with the server or its details is the member's to fix. */
-function probeRefusal(
-  error: unknown,
-  attempted: { apiKey?: string; headers?: Record<string, string> },
-): unknown {
-  return error instanceof ConnectionSetupError
-    ? new ClientError(
-        "BAD_REQUEST",
-        modelConnectionErrorMessage(error, "Could not list models", attempted),
-      )
-    : error;
-}
 
 export function modelsRoutes(ctx: RouterContext) {
   const {

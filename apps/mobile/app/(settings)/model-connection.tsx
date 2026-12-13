@@ -520,11 +520,13 @@ export default function ModelConnection() {
     }
   }
 
-  /** A connect started from a picker continues in that slot's picker for this connection. */
-  async function finishConnecting(
-    connectedModelId: string,
-    connectedCredentialId: string,
-  ): Promise<boolean> {
+  async function finishSaved(connectedModelId: string, connectedCredentialId: string) {
+    if (request?.onSaved) {
+      if (modelConnectionRequest(requestId) !== request) return true;
+      request.onSaved(connectedCredentialId);
+      router.back();
+      return true;
+    }
     if (!request?.onConnected || !connectedModelId) return false;
     const next = await request.onConnected({
       provider,
@@ -533,18 +535,6 @@ export default function ModelConnection() {
     });
     if (next) router.replace(next);
     else router.back();
-    return true;
-  }
-
-  /** A connection saved for another screen, by sign-in or key, continues there. */
-  async function finishSaved(
-    connectedModelId: string,
-    connectedCredentialId: string,
-  ): Promise<boolean> {
-    if (!request?.onSaved) return finishConnecting(connectedModelId, connectedCredentialId);
-    if (modelConnectionRequest(requestId) !== request) return true;
-    request.onSaved(connectedCredentialId);
-    router.back();
     return true;
   }
 

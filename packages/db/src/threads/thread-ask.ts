@@ -105,9 +105,7 @@ export interface AnswerRunInput {
   messageId: string;
   answeredByUserId: string;
   answer: string;
-  /** Identifies a spoken answer as part of a live voice call. */
   clientNonce?: string;
-  /** A login card's answer, one per requested field. */
   fields?: LoginFieldInput[];
   /** A login card's answer from apps that predate `fields`; `answer` carries its password. */
   username?: string;
@@ -119,14 +117,12 @@ export interface AnswerRunInput {
   expired?: boolean;
 }
 
-/** What a call whose approval card expired unanswered returns to the bot. */
 export const APPROVAL_EXPIRED_RESULT = {
   error:
     "Nobody answered the approval request in time, so this was not done. Don't retry in this run; mention it in your reply.",
   expired: true,
 } as const;
 
-/** What request_secret returns to the bot once the user dismissed its card. */
 const DISMISSED_SECRET_RESULT = { ok: false, dismissed: true } as const;
 const DISMISSED_SECRET_PROMPT = "The user dismissed this request.";
 
@@ -167,10 +163,8 @@ export function pendingAskIn(message: { id: string; blocks: unknown }) {
   return undefined;
 }
 
-/** How many of a run's newest bot messages a card lookup scans. */
 export const PENDING_ASK_SCAN = 50;
 
-/** True when typed text can answer the ask: a question, not an approval or a request for a secret. */
 export function isTextAnswerableAsk(ask: Extract<MessageBlock, { kind: "ask" }>) {
   return !isApprovalAskBlock(ask) && !isSecretAskBlock(ask);
 }
