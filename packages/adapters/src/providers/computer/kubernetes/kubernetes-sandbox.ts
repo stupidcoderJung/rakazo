@@ -41,12 +41,18 @@ const CONTAINER_NAME = "computer";
 // never reused or replaced.
 const BOT_ID_LABEL = "rakazo-bot-id";
 const HOME_VOLUME = "home";
+const DEVELOPMENT_VOLUMES = [
+  { name: "test-tmp", mountPath: "/tmp/rakazo-test", sizeLimit: "2Gi" },
+  { name: "shm", mountPath: "/dev/shm", sizeLimit: "1Gi" },
+] as const;
 export interface KubernetesSandboxOptions {
   namespace?: string;
   runtimeClassName?: string;
   computerImage?: string;
   cpuLimit?: string;
   memoryLimit?: string;
+  developmentSpaces?: string;
+  developmentRequests?: Record<string, string>;
   podAnnotations?: Record<string, string>;
   podLabels?: Record<string, string>;
   readyTimeoutMs?: number;
@@ -237,6 +243,8 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
   private readonly computerImage: string;
   private readonly cpuLimit: string | undefined;
   private readonly memoryLimit: string | undefined;
+  private readonly developmentSpaces: Set<string>;
+  private readonly developmentRequests: Record<string, string>;
   private readonly podAnnotations: Record<string, string>;
   private readonly podLabels: Record<string, string>;
   private readonly readyTimeoutMs: number;
@@ -252,6 +260,16 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     this.computerImage = options.computerImage?.trim() || DEFAULT_COMPUTER_IMAGE;
     this.cpuLimit = options.cpuLimit?.trim() || undefined;
     this.memoryLimit = options.memoryLimit?.trim() || undefined;
+    this.developmentSpaces = new Set(
+      options.developmentSpaces
+        ?.split(",")
+        .map((id) => id.trim())
+        .filter(Boolean),
+    );
+    this.developmentRequests = { ...options.developmentRequests };
+    if (Object.keys(this.developmentRequests).some((key) => key !== "cpu" && key !== "memory")) {
+      throw new Error("Development requests only support cpu and memory");
+    }
     this.podAnnotations = { ...options.podAnnotations };
     this.podLabels = { ...options.podLabels };
     this.readyTimeoutMs = positiveInteger(options.readyTimeoutMs, DEFAULT_READY_TIMEOUT_MS);
@@ -309,7 +327,10 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
         try {
           await this.request(context.signal, (core, options) =>
             core.createNamespacedPod(
-              { namespace: this.namespace, body: this.pod(podName, request.botId) },
+              {
+                namespace: this.namespace,
+                body: this.pod(podName, request.botId, context.spaceId),
+              },
               options,
             ),
           );
@@ -431,10 +452,28 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     return this.clientsValue;
   }
 
-  private pod(name: string, botId: string): V1Pod {
+  private pod(name: string, botId: string, spaceId: string): V1Pod {
+    const development = this.developmentSpaces.has(spaceId);
+    const memory = development ? "8Gi" : this.memoryLimit;
+    const scratch = development ? DEVELOPMENT_VOLUMES : [];
+    const volumes = [
+      ...(this.homeClaim
+        ? [{ name: HOME_VOLUME, persistentVolumeClaim: { claimName: this.homeClaim } }]
+        : []),
+      ...scratch.map(({ name, sizeLimit }) => ({
+        name,
+        emptyDir: { medium: "Memory", sizeLimit },
+      })),
+    ];
+    const volumeMounts = [
+      ...(this.homeClaim
+        ? [{ name: HOME_VOLUME, mountPath: WORKSPACE, subPath: homeSubPath(botId) }]
+        : []),
+      ...scratch.map(({ name, mountPath }) => ({ name, mountPath })),
+    ];
     const limits = {
       ...(this.cpuLimit ? { cpu: this.cpuLimit } : {}),
-      ...(this.memoryLimit ? { memory: this.memoryLimit } : {}),
+      ...(memory ? { memory } : {}),
     };
     return {
       apiVersion: "v1",
@@ -454,7 +493,8 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
         enableServiceLinks: false,
         restartPolicy: "Never",
         terminationGracePeriodSeconds: 10,
-        ...(this.homeClaim ? this.homeSpec(botId) : {}),
+        ...(this.homeClaim ? this.homeSpec() : {}),
+        ...(volumes.length ? { volumes } : {}),
         ...(this.runtimeClassName ? { runtimeClassName: this.runtimeClassName } : {}),
         containers: [
           {
@@ -463,6 +503,9 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
             env: [
               ...Object.entries(COMPUTER_CACHE_ENV).map(([name, value]) => ({ name, value })),
               { name: "VNC_RESOLUTION", value: "1280x800" },
+              ...(development
+                ? [{ name: "RAKAZO_TEST_TMPDIR", value: DEVELOPMENT_VOLUMES[0].mountPath }]
+                : []),
             ],
             ports: [{ name: "screen", containerPort: READY_PORT, protocol: "TCP" }],
             // Matches the Docker computer: no capabilities, no privilege escalation, default seccomp.
@@ -478,24 +521,23 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
               timeoutSeconds: 1,
               failureThreshold: Math.ceil(this.readyTimeoutMs / 1_000),
             },
-            ...(this.homeClaim
+            ...(volumeMounts.length ? { volumeMounts } : {}),
+            ...(Object.keys(limits).length
               ? {
-                  volumeMounts: [
-                    { name: HOME_VOLUME, mountPath: WORKSPACE, subPath: homeSubPath(botId) },
-                  ],
+                  resources: {
+                    limits,
+                    ...(development ? { requests: this.developmentRequests } : {}),
+                  },
                 }
               : {}),
-            ...(Object.keys(limits).length ? { resources: { limits } } : {}),
           },
         ],
       },
     };
   }
 
-  private homeSpec(botId: string): Pick<V1PodSpec, "volumes" | "securityContext" | "affinity"> {
-    homeSubPath(botId);
+  private homeSpec(): Pick<V1PodSpec, "securityContext" | "affinity"> {
     return {
-      volumes: [{ name: HOME_VOLUME, persistentVolumeClaim: { claimName: this.homeClaim! } }],
       // The Computer image runs as uid 1000, the owner of the application data.
       securityContext: { fsGroup: 1000, fsGroupChangePolicy: "OnRootMismatch" },
       affinity: {

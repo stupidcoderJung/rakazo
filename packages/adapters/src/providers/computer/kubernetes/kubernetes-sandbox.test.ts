@@ -336,6 +336,59 @@ describe("KubernetesSandboxProvider", () => {
       homeColocateLabels: { app: "rakazo-api" },
     };
 
+    it.each(["team-ab12", "bot-a"])(
+      "scopes development resources to the space of %s",
+      async (botId) => {
+        const create = vi.fn().mockResolvedValue(readyPod);
+        const provider = providerFor(
+          {
+            readNamespacedPod: vi
+              .fn()
+              .mockRejectedValueOnce(Object.assign(new Error("missing"), { code: 404 }))
+              .mockResolvedValueOnce(readyPod)
+              .mockRejectedValueOnce(Object.assign(new Error("missing"), { code: 404 }))
+              .mockResolvedValueOnce(readyPod),
+            createNamespacedPod: create,
+          },
+          vi.fn(),
+          {
+            ...home,
+            cpuLimit: "4",
+            memoryLimit: "4Gi",
+            developmentSpaces: "another, space ,",
+            developmentRequests: { cpu: "2", memory: "2560Mi" },
+          },
+        );
+        const request = { botId, homePath: "/unused" };
+        await provider.provision(request, context);
+        await provider.provision(request, { ...context, spaceId: "space-elsewhere" });
+        const [selected, other] = create.mock.calls.map(([request]) => request.body.spec);
+        expect(selected.volumes).toEqual([
+          { name: "home", persistentVolumeClaim: { claimName: "data-claim" } },
+          { name: "test-tmp", emptyDir: { medium: "Memory", sizeLimit: "2Gi" } },
+          { name: "shm", emptyDir: { medium: "Memory", sizeLimit: "1Gi" } },
+        ]);
+        expect(selected.containers[0]).toMatchObject({
+          resources: {
+            limits: { cpu: "4", memory: "8Gi" },
+            requests: { cpu: "2", memory: "2560Mi" },
+          },
+          volumeMounts: [
+            { name: "home", mountPath: "/home/rakazo", subPath: `homes/${botId}` },
+            { name: "test-tmp", mountPath: "/tmp/rakazo-test" },
+            { name: "shm", mountPath: "/dev/shm" },
+          ],
+        });
+        expect(selected.containers[0].env).toContainEqual({
+          name: "RAKAZO_TEST_TMPDIR",
+          value: "/tmp/rakazo-test",
+        });
+        expect(other.volumes).toEqual([selected.volumes[0]]);
+        expect(other.containers[0].resources).toEqual({ limits: { cpu: "4", memory: "4Gi" } });
+        expect(other.containers[0].volumeMounts).toEqual([selected.containers[0].volumeMounts[0]]);
+      },
+    );
+
     it("mounts only the bot's home directory and pins the pod beside the volume", async () => {
       const create = vi.fn().mockResolvedValue(readyPod);
       const provider = providerFor(
