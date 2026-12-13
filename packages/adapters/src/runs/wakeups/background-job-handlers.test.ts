@@ -79,7 +79,9 @@ it.skipIf(process.platform !== "linux")(
     vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", root);
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
-      await mkdir(join(root, ".rakazo-cli-volume"), { mode: 0o700 });
+      const id = "00000000-0000-4000-8000-000000000001";
+      vi.stubEnv("RAKAZO_CLI_VOLUME_ID", id);
+      await mkdir(join(root, ".rakazo-cli-volume", id), { recursive: true, mode: 0o700 });
       await mkdir(saved, { recursive: true });
       await mkdir(other, { recursive: true });
       const handlers = createBackgroundJobHandlers({
@@ -134,7 +136,9 @@ it.skipIf(process.platform !== "linux")(
     vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", root);
     try {
       await mkdir(root, { mode: 0o700 });
-      await mkdir(join(root, ".rakazo-cli-volume"), { mode: 0o700 });
+      const id = "00000000-0000-4000-8000-000000000001";
+      vi.stubEnv("RAKAZO_CLI_VOLUME_ID", id);
+      await mkdir(join(root, ".rakazo-cli-volume", id), { recursive: true, mode: 0o700 });
       await mkdir(retired, { recursive: true });
       await mkdir(legacy, { mode: 0o700 });
       await mkdir(current, { recursive: true });
@@ -159,6 +163,15 @@ it.skipIf(process.platform !== "linux")(
       ).rejects.toMatchObject({ held: true });
       expect((await stat(retired)).isDirectory()).toBe(true);
       await rename(root, join(work, "stale"));
+      // A second initialized volume cannot acknowledge either deletion.
+      await mkdir(root, { mode: 0o700 });
+      await mkdir(join(root, ".rakazo-cli-volume", "00000000-0000-4000-8000-000000000002"), {
+        recursive: true,
+        mode: 0o700,
+      });
+      await expect(cleanup(profile)).rejects.toMatchObject({ held: true });
+      await expect(cleanup(account)).rejects.toMatchObject({ held: true });
+      await rename(root, join(work, "replacement"));
       await rename(offline, root);
       await expect(
         cleanup({ ...profile, profileId: "legacy", afterOwnerDeletion: true }),
