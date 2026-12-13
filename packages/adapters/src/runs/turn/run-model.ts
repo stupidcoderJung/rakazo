@@ -615,13 +615,20 @@ class ProviderNotConnectedError extends Error {
   }
 }
 
+type RunModelScope = {
+  userId: string;
+  spaceId: string;
+  botId?: string;
+  summaryOf?: { runId: string; threadId: string };
+};
+
 /**
  * A role row's model on its own connection, or on the deployment's for its funded provider.
  * The connection is returned with the key so a run can record which one served it.
  */
 export async function resolveConnectedModelKey(
   deps: ExecutorDeps,
-  scope: { userId: string; spaceId: string },
+  scope: RunModelScope,
   provider: string,
   modelId: string,
   registerSecrets?: (values: string[]) => void,
@@ -660,7 +667,9 @@ export async function resolveConnectedModelKey(
     return { credential: null, resolved };
   }
   const billingEnabled = await modelCreditBillingEnabled(deps);
-  const hostedProvider = billingEnabled ? resolveDeploymentModel().provider : undefined;
+  // A completed event records the model, not consent to use the server's key or credits.
+  const hostedProvider =
+    billingEnabled && !scope.summaryOf ? resolveDeploymentModel().provider : undefined;
   const validationError = await validateConnectedModelChoice(
     deps.prisma,
     deps.secretStore,
@@ -669,7 +678,12 @@ export async function resolveConnectedModelKey(
     modelId,
     { hostedProvider, credentialId, codexCatalog: deps.codexCatalog },
   );
-  if (validationError === PINNED_PROVIDER_NOT_CONNECTED && !credentialId && !billingEnabled) {
+  if (
+    validationError === PINNED_PROVIDER_NOT_CONNECTED &&
+    !credentialId &&
+    !billingEnabled &&
+    !scope.summaryOf
+  ) {
     const adminSettings = await deps.prisma.deploymentSettings.findUnique({
       where: { id: "default" },
     });
@@ -697,7 +711,7 @@ export async function resolveConnectedModelKey(
     modelId,
     { credentialId },
   );
-  if (credentialId && !credential) throw new ProviderNotConnectedError();
+  if ((credentialId || scope.summaryOf) && !credential) throw new ProviderNotConnectedError();
   if (!credential && provider !== hostedProvider && !approvedModelCreditOffering(provider, modelId))
     throw new ProviderNotConnectedError();
   const resolved = await resolveModelKey(
@@ -715,7 +729,7 @@ export async function resolveConnectedModelKey(
 
 export async function resolveConnectedRunModel(
   deps: ExecutorDeps,
-  scope: { userId: string; spaceId: string },
+  scope: RunModelScope,
   provider: string,
   modelId: string,
   registerSecrets?: (values: string[]) => void,
@@ -744,12 +758,7 @@ export async function resolveConnectedRunModel(
 
 export async function resolveRunModel(
   deps: ExecutorDeps,
-  scope: {
-    userId: string;
-    spaceId: string;
-    botId?: string;
-    summaryOf?: { runId: string; threadId: string };
-  },
+  scope: RunModelScope,
 ): Promise<AgentRunRequest["model"]> {
   const locked = (await readSpacePolicy(deps.prisma, scope.spaceId)).model;
   let disconnectedPin: ProviderNotConnectedError | undefined;
