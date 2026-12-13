@@ -6,7 +6,7 @@ import { comparePreferenceOrder, newestModelCredentialOrder } from "@rakazo/db";
 import { modelCredentialDto } from "./model-connect.js";
 import { modelProviderAllowed, modelProviderAllowlist } from "./model-provider-allowlist.js";
 import { resolveMemberMainModel } from "./model-roles.js";
-import { parseModelSecret } from "./model-secret.js";
+import { parseModelSecret, revokedCliSecretId } from "./model-secret.js";
 
 /**
  * The member's model connections, newest first, as every model picker reads them. With
@@ -75,6 +75,7 @@ export async function listModelCredentials(
           : listed;
         return {
           ...shown,
+          ...(row.secretId === revokedCliSecretId(row.id) ? { reconnectRequired: true } : {}),
           ...(shown.enabledModelIds
             ? {
                 enabledModelIds: [
