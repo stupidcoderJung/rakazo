@@ -57,7 +57,7 @@ import { choiceAskCheckpoint, resumeChoiceLabel, resumePrompt } from "./ask-resu
 import { notifyCommittedEvent, notifyRealtime } from "./event-stream.js";
 import type { FinalizeRunResult } from "./events.js";
 import { appendEventInTransaction, transientRunEventsWhere } from "./events.js";
-import { changeMessageBlocks, readMessageBlocks } from "./message-blocks.js";
+import { changeMessageBlocks, isRunStatusEcho, readMessageBlocks } from "./message-blocks.js";
 import { createThreadMessageInTransaction, loadMessageAuthor } from "./messages.js";
 import { editOutgoingDraft } from "./outgoing-draft.js";
 import { createPendingSteeringRun, releaseUnreadHandovers } from "./thread-steering.js";
@@ -797,6 +797,7 @@ export async function eligibleWaitingTextAnswer(
     // Reactions are projected beneath their target, not new transcript messages, and an unquoted
     // message also passes over newer questions that wait on other members.
     let beforeSeq = input.beforeMessageSeq;
+    let canSkipWaitNotice = input.replyToMessageId === undefined;
     while (true) {
       const latest = await tx.message.findFirst({
         where: {
@@ -811,17 +812,23 @@ export async function eligibleWaitingTextAnswer(
           runId: true,
           blocks: true,
           replyToMessageId: true,
+          replyQuotes: true,
         },
       });
       if (!latest) return null;
-      // A row that lost entries held more than the one emoji a reaction is.
       const { blocks, intact } = readMessageBlocks(latest);
       if (latest.id === found.messageId) break;
+      // A delegated run echoes one status into its own chat after asking.
+      if (!intact) return null;
+      if (canSkipWaitNotice && isRunStatusEcho(latest, blocks, input.runId)) {
+        canSkipWaitNotice = false;
+        beforeSeq = latest.seq;
+        continue;
+      }
       const passedOver =
-        intact &&
-        (messageReaction({ ...latest, blocks }) ||
-          (input.replyToMessageId === undefined &&
-            (await waitsOnAnotherMember(tx, input, latest, blocks))));
+        messageReaction({ ...latest, blocks }) ||
+        (input.replyToMessageId === undefined &&
+          (await waitsOnAnotherMember(tx, input, latest, blocks)));
       if (!passedOver) return null;
       beforeSeq = latest.seq;
     }

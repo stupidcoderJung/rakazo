@@ -20,6 +20,7 @@ import {
   liveCatalogEntry,
   loadStoredModelSecret,
   modelCredentialDto,
+  modelDisplay,
   ownerCliCleanupJob,
   parseModelSecret,
   persistPreparedSecret,
@@ -28,6 +29,7 @@ import {
   probePersonalCliModels,
   profileFromRecordId,
   providerCatalogCache,
+  readModelCredential,
   releaseRoutineBackoffs,
   resolveCodexOAuthDefaultModel,
   revokedCliSecretId,
@@ -360,6 +362,7 @@ async function writeModelCredential(
             userId: actor.userId,
             spaceId: null,
             kind: "model",
+            modelDisplay: modelDisplay(parseModelSecret(input.plaintext), stored.ciphertext),
             ciphertext: stored.ciphertext,
           },
         });
@@ -402,7 +405,6 @@ async function writeModelCredential(
   const target = await modelRoleTarget(tx, actor, input.scope);
   const mainRole = await getModelRole(tx, target, "main");
   const runsMain = mainRole.primary?.credentialId === credential.id;
-  const savedSecret = parseModelSecret(input.plaintext);
   const repairingDroppedCliMain = isRepairingDroppedCliMain(
     mainRole.primary,
     credential.id,
@@ -610,7 +612,7 @@ export async function prepareModelReconnectSettings(
   if (row) {
     try {
       const previous = parseModelSecret(
-        await deps.secrets.load(row.ciphertext, credential.secretId),
+        await readModelCredential(deps.secrets, row.ciphertext, credential.secretId, "connection"),
       );
       settings = keptModelSettings(previous);
       if (previous.kind === "cli") {
@@ -708,7 +710,12 @@ export function createModelConnector(deps: RouterDeps, codexCatalog: CodexLiveCa
         expectedSecret = { id: credential.secretId, ciphertext: secret?.ciphertext ?? null };
         if (secret) {
           try {
-            previousPlaintext = await deps.secrets.load(secret.ciphertext, credential.secretId);
+            previousPlaintext = await readModelCredential(
+              deps.secrets,
+              secret.ciphertext,
+              credential.secretId,
+              "connection",
+            );
             attempted.push(savedConnectionCredentials(previousPlaintext));
           } catch (error) {
             // Explicit key replacement must still succeed when the prior ciphertext is

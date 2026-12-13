@@ -27,7 +27,11 @@ import {
   sanitizeModelConnectionError,
   savedCompatibleModelIds,
 } from "@rakazo/core";
-import { localizeModelEntry, modelRefreshNotice } from "@rakazo/i18n/model-provider";
+import {
+  localizeModelEntry,
+  modelApiKeyAdvice,
+  modelRefreshNotice,
+} from "@rakazo/i18n/model-provider";
 import { useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -608,6 +612,9 @@ export default function ModelConnection() {
             value={apiKey}
           />
         ) : null}
+        {compatibleKeyRequired || (showApiKey && apiKey.trim()) ? (
+          <Text style={styles.secondary}>{modelApiKeyAdvice()}</Text>
+        ) : null}
       </View>
     ) : null;
 
@@ -810,6 +817,9 @@ export default function ModelConnection() {
                   textContentType="none"
                   value={apiKey}
                 />
+                {!subscriptionSignIn || apiKey.trim() ? (
+                  <Text style={styles.secondary}>{modelApiKeyAdvice()}</Text>
+                ) : null}
               </>
             ) : null}
             {!credential && acceptsKey && modelsForProvider.length ? (
