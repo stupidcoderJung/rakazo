@@ -22,9 +22,11 @@ import {
   modelCredentialDto,
   ownerCliCleanupJob,
   parseModelSecret,
+  persistPreparedSecret,
   prepareAllowedThinkingLevels as prepareModelThinkingLevels,
   probeOpenAiCompatibleModelDetails,
   probePersonalCliModels,
+  profileFromRecordId,
   providerCatalogCache,
   releaseRoutineBackoffs,
   resolveCodexOAuthDefaultModel,
@@ -74,7 +76,6 @@ import {
   writeModelRole,
 } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
-import { z } from "zod";
 import { assertNoDanglingModelPins } from "../bots/model-pins.js";
 import { mayUsePrivateEndpoint } from "../integrations/mcp-servers.js";
 import type { RouterDeps } from "../router.js";
@@ -132,14 +133,6 @@ export function nextConnectionLabel(base: string, taken: readonly string[]): str
   let index = 2;
   while (names.has(`${base} ${index}`.toLowerCase())) index += 1;
   return `${base} ${index}`;
-}
-
-// The random profile UUID is a cleanup locator, never a credential. Preserve
-// it on the connection even if its encrypted catalog is lost or unreadable.
-function profileFromRecordId(id: string) {
-  return id.startsWith(CLI_PROFILE_PREFIX)
-    ? z.uuid().safeParse(id.slice(CLI_PROFILE_PREFIX.length)).data
-    : undefined;
 }
 
 type ModelCredentialInput = {
@@ -464,7 +457,6 @@ export async function persistModelCredential(
   codexCatalog: CodexLiveCatalog,
 ) {
   const prepared = await prepareModelCredential(deps, actor, input, codexCatalog);
-  throwIfAborted(input.signal);
   // Decrypt only the profiles needed for unbound pins before opening the transaction.
   // Recheck pins and their source ciphertext on every attempt, including after a retry.
   const snapshots = new Map<string, LoadedModelSecret>();
@@ -481,31 +473,38 @@ export async function persistModelCredential(
           snapshots,
         )
       : undefined;
-  await checkPins();
-  const result = await withTransactionRetry(() =>
-    deps.prisma.$transaction(
-      async (tx) => {
-        await checkPins(tx);
-        const saved = await writeModelCredential(tx, actor, input, prepared);
-        if (input.claimCliProfileId)
-          await deps.jobs.cancelIn(
-            tx,
-            ownerCliCleanupJob(input.provider, actor.userId, input.claimCliProfileId).replaceKey,
-          );
-        if (input.retireCliProfileId)
-          await deps.jobs.enqueueIn(
-            tx,
-            ownerCliCleanupJob(input.provider, actor.userId, input.retireCliProfileId),
-          );
-        const dto = modelCredentialDto(saved, input.plaintext);
-        await input.completeCliSignIn?.(tx, dto);
-        return dto;
-      },
-      {
-        isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
-      },
-    ),
-  );
+  const commit = async () => {
+    throwIfAborted(input.signal);
+    await checkPins();
+    return withTransactionRetry(() =>
+      deps.prisma.$transaction(
+        async (tx) => {
+          await checkPins(tx);
+          const saved = await writeModelCredential(tx, actor, input, prepared);
+          if (input.claimCliProfileId)
+            await deps.jobs.cancelIn(
+              tx,
+              ownerCliCleanupJob(input.provider, actor.userId, input.claimCliProfileId).replaceKey,
+            );
+          if (input.retireCliProfileId)
+            await deps.jobs.enqueueIn(
+              tx,
+              ownerCliCleanupJob(input.provider, actor.userId, input.retireCliProfileId),
+            );
+          const dto = modelCredentialDto(saved, input.plaintext);
+          await input.completeCliSignIn?.(tx, dto);
+          return dto;
+        },
+        {
+          isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
+        },
+      ),
+    );
+  };
+  // A refused sign-in can leave a remote catalog even before the transaction starts.
+  const result = input.claimCliProfileId
+    ? await persistPreparedSecret(deps.prisma, deps.secrets, prepared.stored, commit)
+    : await commit();
   // The transaction may already have claimed a personal sign-in and cancelled its cleanup.
   await bestEffort(
     "invalidate the saved model catalog",
@@ -918,13 +917,8 @@ export async function prepareCliDisconnect(
   const personalIds: string[] = [];
   const jobs = [];
   for (const { id, secretId } of existing) {
-    const ciphertext = bySecret.get(secretId);
-    const stored =
-      ciphertext === undefined
-        ? undefined
-        : await savedCliProfileId(deps.secrets, ciphertext, secretId);
-    const profileId = stored ?? profileFromRecordId(secretId);
-    if (!profileId && stored === null) continue;
+    const profileId = await savedCliProfileId(deps.secrets, bySecret.get(secretId), secretId);
+    if (profileId === null) continue;
     personalIds.push(id);
     if (profileId) jobs.push(ownerCliCleanupJob(provider, actor.userId, profileId));
   }
