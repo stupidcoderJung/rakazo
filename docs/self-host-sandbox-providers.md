@@ -173,6 +173,20 @@ The API and worker talk to the Kubernetes API with their own service account (or
 | `KUBERNETES_SANDBOX_POD_LABELS` / `_POD_ANNOTATIONS` | unset                                  | JSON objects of strings, merged into every pod                        |
 | `KUBERNETES_SANDBOX_READY_TIMEOUT_MS`                | `120000`                               | How long a new pod has to become ready                                |
 
+To give development Spaces more memory, set `KUBERNETES_SANDBOX_DEVELOPMENT_SPACES`
+on API and worker to a comma-separated list of Space IDs. New computer pods in
+those Spaces use an 8 GiB memory limit and two memory-backed `emptyDir` volumes.
+The test directory at `/tmp/rakazo-test` (`$RAKAZO_TEST_TMPDIR`) holds up to 2 GiB
+and `/dev/shm` holds up to 1 GiB. Both count toward the memory limit and disappear
+when the pod is deleted. Keep projects and installed tools in the persistent home.
+Configure admission to allow these exact volumes and paths before enabling this
+option. The volume-free example policy rejects them.
+
+By default Kubernetes derives requests from limits. To reserve less for these
+pods, set `KUBERNETES_SANDBOX_DEVELOPMENT_REQUESTS` to a JSON object such as
+`{"cpu":"2","memory":"2560Mi"}`. Budget for simultaneous usage and eviction
+under node pressure. Other Spaces keep their existing resource settings.
+
 Each pod runs the image's own user (uid 1000) with no service account token and no service links,
 with all Linux capabilities dropped, privilege escalation off and the runtime's default seccomp
 profile, like a Docker computer (these apply to newly created pods; a pod that was already running
