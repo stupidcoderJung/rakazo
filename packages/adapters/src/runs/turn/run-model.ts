@@ -59,6 +59,7 @@ import {
 import {
   memberHoldsUnspentCreditGrant,
   ORGANIZATION_MODEL_CONNECTION_PREFIX,
+  requireConfiguredModel,
   resolveMemberMainModel,
   selectConfiguredModel,
   selectedOrganizationModelConnection,
@@ -876,7 +877,7 @@ export async function resolveRunModel(
       where: { id: "default" },
     }),
   ]);
-  const selected = selectConfiguredModel({
+  const selected = requireConfiguredModel({
     override,
     overrideCredential,
     main,
