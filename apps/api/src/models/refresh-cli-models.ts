@@ -31,10 +31,11 @@ export async function refreshCliModels(
   const { credentialId, provider } = input;
   const credential = await modelConnectionTarget(deps, actor, provider, credentialId);
   if (!credential) throw new ClientError("NOT_FOUND", "Connection not found");
-  const row = await deps.prisma.secret.findFirstOrThrow({
+  const row = await deps.prisma.secret.findFirst({
     where: { id: credential.secretId, userId: actor.userId, spaceId: null },
     select: { ciphertext: true },
   });
+  if (!row) throw new ClientError("NOT_FOUND", "Connection not found");
   const secret = parseModelSecret(await deps.secrets.load(row.ciphertext, credential.secretId));
   if (secret.kind !== "cli" || !secret.profileId)
     throw new ClientError("BAD_REQUEST", "This connection has no personal CLI profile.");
