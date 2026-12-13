@@ -146,6 +146,19 @@ async function pick(label: string, option: string) {
   );
 }
 
+it("omits model controls for a bot the member cannot edit", async () => {
+  clients.a["bots/list"].mockResolvedValue([
+    bot("editable", "Editor", { canEdit: true }),
+    bot("view-only", "Viewer", { canEdit: false }),
+  ]);
+  await render("space");
+  await open();
+
+  expect(host.querySelector('[data-testid="models-in-use-bot-editable"]')).not.toBeNull();
+  expect(host.querySelector('[data-testid="models-in-use-bot-view-only"]')).toBeNull();
+  expect(clients.a["routines/listForMentions"]).toHaveBeenCalledWith({ botIds: ["editable"] });
+});
+
 it("reads nothing until opened, then lists each Space's bots and routines with their source", async () => {
   clients.a["bots/list"].mockResolvedValue([
     bot("b1", "Archie"),
