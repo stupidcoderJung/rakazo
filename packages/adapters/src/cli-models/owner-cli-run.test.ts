@@ -1,8 +1,14 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import { BACKGROUND_HELPER_TRIGGER } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import { currentDbContext, routineActorVisibleWhere, runAsTenant } from "@rakazo/db";
+import {
+  currentDbContext,
+  routineActorVisibleWhere,
+  runAsTenant,
+  teamChatRunClientNonce,
+} from "@rakazo/db";
 import { expect, it, vi } from "vitest";
+import { pageRevisionAuthorized } from "../pages/page-revision.js";
 import { ownerCliRun } from "./owner-cli-run.js";
 
 const request = { runId: "run", botId: "bot", threadId: "thread" } as AgentRunRequest;
@@ -15,6 +21,114 @@ const run = {
   trigger: "user",
   routineId: "routine",
 };
+
+it.skipIf(process.platform !== "linux")(
+  "denies a granted reviewer a personal CLI draft before enqueueing it",
+  async () => {
+    vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/fixture");
+    try {
+      const cli = "antigravity-cli";
+      const bot = { spaceId: run.spaceId, archivedAt: null, modelProvider: cli, modelId: "chosen" };
+      const page = {
+        id: "page",
+        userId: run.userId,
+        spaceId: run.spaceId,
+        visibility: "people",
+        currentVersion: 1,
+        user: { deactivatedAt: null },
+        bot,
+      };
+      const row = {
+        requesterId: "reviewer",
+        grantId: "grant",
+        status: "pending",
+        comment: { version: 1, resolvedAt: null, page },
+      } as Parameters<typeof pageRevisionAuthorized>[1];
+      let locked: { modelProvider: string; modelId: string } | null = null;
+      const db = {
+        pageGrant: { findFirst: async () => ({ id: "grant" }) },
+        spaceMember: {
+          findFirst: async () => ({ userId: run.userId }),
+          findUnique: async () => null,
+        },
+        spacePolicy: { findUnique: async () => locked },
+        spaceSettingOverride: { findUnique: async () => null },
+        userModelRoleChoice: {
+          findMany: async () => [
+            { role: "main", position: 0, provider: cli, modelId: "inherited" },
+          ],
+        },
+      } as unknown as PrismaClient;
+      expect(await pageRevisionAuthorized(db, row)).toBe(false);
+      expect(
+        await pageRevisionAuthorized(db, { ...row, requesterId: run.userId, grantId: null }),
+      ).toBe(true);
+      expect(await pageRevisionAuthorized(db, { ...row, status: "ready" })).toBe(true);
+      Object.assign(bot, { modelProvider: null, modelId: null });
+      expect(await pageRevisionAuthorized(db, row)).toBe(false);
+      locked = { modelProvider: "regular", modelId: "shared" };
+      expect(await pageRevisionAuthorized(db, row)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it("authorizes only a verified owner team-chat batch linked to this run", async () => {
+  const provider = "team";
+  const origin = {
+    ...run,
+    threadId: request.threadId,
+    thread: { externalConversationId: "conversation" },
+    trigger: "messaging",
+    sourceMessage: {
+      role: "user",
+      authorUserId: null,
+      threadId: request.threadId,
+      clientNonce: teamChatRunClientNonce(provider, "event"),
+    },
+  };
+  const conversation = {
+    provider,
+    workspaceId: "workspace",
+    userId: run.userId,
+    botId: run.botId,
+    spaceId: run.spaceId,
+  };
+  const waking = {
+    id: "waking",
+    runId: run.id,
+    senderId: "owner",
+    senderIsBot: false,
+    batchContext: JSON.stringify({ messageIds: ["earlier"] }),
+  };
+  const earlier = { senderId: "owner", senderIsBot: false };
+  const db = {
+    run: { findFirst: async () => origin },
+    externalConversation: { findUnique: async () => conversation },
+    externalMessage: { findUnique: async () => waking, findMany: async () => [earlier] },
+    messagingInstallation: {
+      findUnique: async () => ({ ownerAddress: "owner", userId: run.userId, botId: run.botId }),
+    },
+    messagingIdentity: { findMany: async () => [] },
+  } as unknown as PrismaClient;
+  const allowed = () => ownerCliRun(db, request, run.userId);
+  expect(await allowed()).toBe(true);
+  earlier.senderId = "teammate";
+  expect(await allowed()).toBe(false);
+  earlier.senderId = "owner";
+  waking.senderIsBot = true;
+  expect(await allowed()).toBe(false);
+  waking.senderIsBot = false;
+  waking.runId = "unrelated";
+  expect(await allowed()).toBe(false);
+  waking.runId = run.id;
+  conversation.userId = "someone-else";
+  expect(await allowed()).toBe(false);
+  conversation.userId = run.userId;
+  origin.sourceMessage.clientNonce = "manual";
+  expect(await allowed()).toBe(false);
+});
 
 it("requires a live owner assignment for a personal ticket turn", async () => {
   const ticket = vi.fn().mockResolvedValue({ status: "todo" });
@@ -112,7 +226,7 @@ it("follows an in-group handoff back to the member who authorized its source", a
         botId: source.botId,
         spaceId: next.spaceId,
         threadId: next.threadId,
-        status: { in: ["running", "completed"] },
+        status: { in: expect.arrayContaining(["running", "completed"]) },
       }),
     }),
   );
@@ -178,6 +292,21 @@ it("requires a private source and a live destination for direct-to-group handoff
   ] as const) {
     find.mockResolvedValueOnce(next).mockResolvedValueOnce(sender);
     expect(await ownerCliRun(db, request, run.userId)).toBe(allowed);
+  }
+  for (const [status, allowed] of [
+    ["waiting_input", true],
+    ["waiting_takeover", true],
+    ["queued", true],
+    ["leased", true],
+    ["failed", false],
+    ["cancelled", false],
+  ] as const) {
+    find
+      .mockResolvedValueOnce(next)
+      .mockImplementationOnce(async ({ where }) =>
+        where.status.in.includes(status) ? { ...source, status } : null,
+      );
+    expect(await ownerCliRun(db, request, run.userId), status).toBe(allowed);
   }
   destination.mockResolvedValueOnce(null);
   find.mockResolvedValueOnce(next).mockResolvedValueOnce(source);
@@ -554,6 +683,53 @@ it("checks the completed manual source of a deleted routine before compacting", 
   }
   find.mockResolvedValue(source);
   expect(await ownerCliRun(db, request, run.userId)).toBe(false);
+});
+
+it("checks the original scheduler run before a retired routine retry can authorize a completion", async () => {
+  const wake = { ...run, trigger: "media", delegatedFromRunId: "retry" };
+  const retry = {
+    ...run,
+    id: "retry",
+    threadId: request.threadId,
+    trigger: "routine",
+    routineId: null,
+    status: "completed",
+    clientNonce: null,
+    retryOfRunId: "first",
+  };
+  const first = {
+    ...retry,
+    id: "first",
+    status: "failed",
+    retryOfRunId: null,
+    clientNonce: "routine-once:fixture",
+  };
+  for (const source of [
+    first,
+    { ...first, clientNonce: "routine-run:member:manual" },
+    { ...first, userId: "other" },
+    { ...first, threadId: "other" },
+    { ...first, botId: "other" },
+    { ...first, spaceId: "other" },
+    { ...first, trigger: "webhook" },
+    { ...first, status: "cancelled" },
+    { ...first, retryOfRunId: "nested" },
+    { ...first, id: "unrelated" },
+    null,
+  ]) {
+    const find = vi
+      .fn()
+      .mockResolvedValueOnce(wake)
+      .mockResolvedValueOnce(retry)
+      .mockImplementationOnce(async ({ where }) =>
+        source &&
+        Object.entries(where).every(([key, value]) => source[key as keyof typeof source] === value)
+          ? source
+          : null,
+      );
+    const db = { run: { findFirst: find } } as unknown as PrismaClient;
+    expect(await ownerCliRun(db, request, run.userId)).toBe(source === first);
+  }
 });
 
 it.each(["routine-once", "routine-timer", "routine-watch"])(

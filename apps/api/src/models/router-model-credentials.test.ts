@@ -1,3 +1,4 @@
+import { ORPCError } from "@orpc/server";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
 import type { PiOAuthConnected, PiOAuthPersist } from "@rakazo/adapters";
 import * as adapters from "@rakazo/adapters";
@@ -275,6 +276,10 @@ describe("model credential persistence", () => {
             : null,
         );
       Object.assign(deps, { jobs: { cancelIn: vi.fn() } });
+      Object.assign(deps.prisma, {
+        bot: { findMany: async () => [] },
+        routine: { findMany: async () => [] },
+      });
       Object.assign(tx, {
         $queryRaw: vi.fn().mockResolvedValue([]),
         routine: { findFirst, findMany: async () => [] },
@@ -341,6 +346,106 @@ describe("model credential persistence", () => {
       } finally {
         vi.unstubAllEnvs();
       }
+    },
+  );
+
+  it.each([false, true])(
+    "reads a fallback profile outside reconnect retries (rotated %s)",
+    async (rotated) => {
+      const { deps, tx } = persistDeps();
+      const login = {
+        id: "login",
+        provider: profileProvider,
+        userId: actor.userId,
+        secretId: "current",
+        label: "fixture",
+        createdAt: new Date(0),
+        updatedAt: new Date(0),
+      };
+      const other = { ...login, id: "other", secretId: "other-secret" };
+      const empty = { findMany: async () => [] };
+      const bot = {
+        findMany: async () => [
+          { name: "Shared", spaceId: actor.spaceId, modelId: "old", modelCredentialId: null },
+        ],
+      };
+      const findFirst = async ({ where }: { where: { id: string } }) => ({
+        id: where.id,
+        ciphertext: where.id,
+      });
+      const update = vi.fn().mockResolvedValue(login);
+      Object.assign(tx.userModelCredential, {
+        findMany: async () => [login, other],
+        findFirst: async () => login,
+        update,
+        count: async () => 0,
+      });
+      Object.assign(tx.userModelPreference, empty);
+      Object.assign(deps.prisma, { bot, routine: empty, secret: { findFirst } });
+      Object.assign(tx, {
+        bot,
+        routine: empty,
+        $queryRaw: vi.fn().mockResolvedValue([]),
+        userVoiceCredential: { count: async () => 0 },
+      });
+      Object.assign(tx.secret, {
+        findFirst,
+        create: async () => ({ id: "new" }),
+        deleteMany: vi.fn(),
+      });
+      let inTransaction = false;
+      let attempts = 0;
+      const reads: boolean[] = [];
+      const load = vi.fn(async () => {
+        reads.push(inTransaction);
+        return JSON.stringify({ kind: "cli", profileId: "fallback", enabledModelIds: ["old"] });
+      });
+      Object.assign(deps.secrets, { load });
+      Object.assign(deps, { jobs: { cancelIn: vi.fn(), enqueueIn: vi.fn() } });
+      Object.assign(deps.prisma, {
+        $transaction: async (write: (client: typeof tx) => Promise<unknown>) => {
+          attempts++;
+          inTransaction = true;
+          try {
+            if (rotated && attempts === 2)
+              Object.assign(tx.secret, {
+                findFirst: async (query: Parameters<typeof findFirst>[0]) =>
+                  query.where.id === other.secretId
+                    ? { id: other.secretId, ciphertext: "changed" }
+                    : findFirst(query),
+              });
+            const value = await write(withModelRoles(tx));
+            if (attempts === 1) throw Object.assign(new Error("retry"), { code: "P2034" });
+            return value;
+          } finally {
+            inTransaction = false;
+          }
+        },
+      });
+      const save = credentials.persistModelCredential(
+        deps,
+        actor,
+        {
+          provider: profileProvider,
+          credentialId: login.id,
+          modelId: "new",
+          makeDefault: false,
+          expectedSecret: { id: login.secretId, ciphertext: login.secretId },
+          plaintext: JSON.stringify({
+            kind: "cli",
+            profileId: "replacement",
+            enabledModelIds: ["new"],
+          }),
+          claimCliProfileId: "replacement",
+          retireCliProfileId: retiredProfile,
+        },
+        {} as never,
+      );
+      if (rotated) await expect(save).rejects.toMatchObject({ code: "CONFLICT" });
+      else await expect(save).resolves.toMatchObject({ id: login.id });
+      expect(attempts).toBe(2);
+      expect(reads).toEqual([false]);
+      expect(update).toHaveBeenCalledTimes(rotated ? 1 : 2);
     },
   );
 
@@ -468,7 +573,7 @@ describe("model credential persistence", () => {
     expect(deps.secrets.put).toHaveBeenCalledOnce();
   });
 
-  it.skipIf(process.platform !== "linux").each(["refused", "saved"])(
+  it.skipIf(process.platform !== "linux").each(["refused", "saved", "superseded", "conflict"])(
     "discards only an uncommitted personal sign-in (%s)",
     async (outcome) => {
       const provider = profileProvider;
@@ -481,9 +586,24 @@ describe("model credential persistence", () => {
         claim: vi.fn(),
         discard,
       });
-      const message = "Pick a model that the active trigger can use.";
+      const message =
+        outcome === "conflict"
+          ? "Connection changed"
+          : "Pick a model that the active trigger can use.";
       const persist = vi.spyOn(credentials, "persistModelCredential");
-      if (outcome === "refused") persist.mockRejectedValue(new ClientError("BAD_REQUEST", message));
+      const credentialId = outcome === "superseded" ? "cred-1" : null;
+      if (credentialId) {
+        const target = { id: credentialId, provider, userId: actor.userId };
+        tx.userModelCredential.findFirst
+          .mockResolvedValueOnce({ ...target, secretId: "original" })
+          .mockResolvedValue({ ...target, secretId: "newer-login" });
+        Object.assign(deps.prisma, { secret: { findFirst: async () => null } });
+        Object.assign(tx.userModelPreference, { findUnique: async () => null });
+        persist.mockRejectedValue(new Error("stale login reached persistence"));
+      } else if (outcome === "conflict")
+        persist.mockRejectedValue(new ORPCError("CONFLICT", { message }));
+      else if (outcome === "refused")
+        persist.mockRejectedValue(new ClientError("BAD_REQUEST", message));
       else {
         Object.assign(deps, { jobs: { cancelIn: vi.fn() } });
         Object.assign(tx, { $queryRaw: async () => [], routine: { findFirst: async () => null } });
@@ -502,11 +622,16 @@ describe("model credential persistence", () => {
         Object.assign(deps.oauthLogins, { begin });
         await call(handler, "models/beginOAuth", {
           provider,
-          credentialId: null,
+          credentialId,
           makeDefault: outcome === "refused",
         });
         const save = await begin.mock.calls[0]![0].cliLogin(vi.fn(), new AbortController().signal);
-        if (outcome === "refused") {
+        if (outcome === "superseded") {
+          await expect(save()).rejects.toBeInstanceOf(ModelSignInError);
+          expect(persist).not.toHaveBeenCalled();
+          expect(discard).toHaveBeenCalledOnce();
+          expect(publishSpaceChange).not.toHaveBeenCalled();
+        } else if (outcome === "refused" || outcome === "conflict") {
           await expect(save()).rejects.toEqual(new ModelSignInError(message));
           expect(discard).toHaveBeenCalledOnce();
         } else {

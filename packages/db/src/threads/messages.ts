@@ -113,20 +113,24 @@ function deliveryRoot(id: string, nonce: string | null | undefined) {
 
 /** Check the message itself and the inputs of the run that wrote a reply.
  * A queued input's own runId can point to unrelated work that was busy at delivery. */
-export function siblingDeliverySql(delivery: InboundDeliveryScope) {
+export function siblingDeliverySql(
+  delivery: InboundDeliveryScope,
+  row: "message" | "run" = "message",
+) {
+  const runId =
+    row === "run" ? Prisma.sql`r.id` : Prisma.sql`CASE WHEN m.role = 'bot' THEN m."runId" END`;
+  const threadId = row === "run" ? Prisma.sql`r."threadId"` : Prisma.sql`m."threadId"`;
   return Prisma.sql`EXISTS (
     SELECT 1 FROM (
-      SELECT m.id
-      UNION ALL SELECT r."sourceMessageId" FROM runs r
-        WHERE m.role = 'bot' AND r.id = m."runId"
-      UNION ALL SELECT s."messageId" FROM steering_messages s
-        WHERE m.role = 'bot' AND s."runId" = m."runId"
+      ${row === "message" ? Prisma.sql`SELECT m.id UNION ALL` : Prisma.empty}
+      SELECT origin."sourceMessageId" AS id FROM runs origin WHERE origin.id = ${runId}
+      UNION ALL SELECT s."messageId" FROM steering_messages s WHERE s."runId" = ${runId}
       UNION ALL SELECT linked.id FROM messages linked
-        WHERE m.role = 'bot' AND linked."runId" = m."runId" AND linked.role = 'user'
+        WHERE linked."runId" = ${runId} AND linked.role = 'user'
           AND NOT EXISTS (SELECT 1 FROM steering_messages waiting
-            WHERE waiting."messageId" = linked.id AND waiting."runId" IS DISTINCT FROM m."runId")
+            WHERE waiting."messageId" = linked.id AND waiting."runId" IS DISTINCT FROM ${runId})
     ) inputs JOIN messages source ON source.id = inputs.id
-    WHERE source."threadId" = m."threadId" AND source."authorUserId" IS NULL
+    WHERE source."threadId" = ${threadId} AND source."authorUserId" IS NULL
       AND source.id NOT IN (${Prisma.join(delivery.sources)})
       AND (${Prisma.join(
         delivery.roots.map(
@@ -251,6 +255,7 @@ export async function loadRunHistory(
           where: { id: inbound.messageId, threadId: run.threadId },
           select: { clientNonce: true },
         }));
+      if (!source) firstSiblingSeq = -1;
       sources.set(inbound.messageId, source?.clientNonce ?? null);
     }
     const roots = new Set(Array.from(sources, ([id, nonce]) => deliveryRoot(id, nonce)));
@@ -269,9 +274,25 @@ export async function loadRunHistory(
           AND m.id IN (${Prisma.join(candidates)}) AND ${siblingDeliverySql(inboundDelivery)}`;
       for (const row of hidden) siblingIds.add(row.id);
     }
-    // The root precedes every other group. If it has already left the window,
-    // we cannot rule out sibling instructions in a shared summary.
-    if (Array.from(roots).some((id) => !recentIds.has(id))) firstSiblingSeq = -1;
+    // A delayed delivery may have left the window without ever being split.
+    // A non-root source proves a split. For older root inputs, check their other
+    // groups before withholding memory and the summary.
+    const older = Array.from(roots).filter((id) => !recentIds.has(id));
+    if (
+      older.length &&
+      (older.some((id) => !sources.has(id)) ||
+        (await prisma.message.findFirst({
+          where: {
+            threadId: run.threadId,
+            role: "user",
+            authorUserId: null,
+            id: { notIn: inboundDelivery.sources },
+            OR: older.map((id) => ({ clientNonce: { startsWith: deliveryGroupPrefix(id) } })),
+          },
+          select: { id: true },
+        })))
+    )
+      firstSiblingSeq = -1;
     for (const { id, clientNonce, authorUserId, seq } of recent) {
       // Members can supply the same prefix. Webhook deliveries have no member author.
       if (authorUserId || sources.has(id)) continue;

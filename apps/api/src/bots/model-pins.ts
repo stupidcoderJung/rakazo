@@ -1,11 +1,16 @@
 import { ORPCError } from "@orpc/server";
-import type { CodexLiveCatalog, parseModelSecret } from "@rakazo/adapters";
+import type {
+  CodexLiveCatalog,
+  ConnectedModelResolution,
+  parseModelSecret,
+} from "@rakazo/adapters";
 import {
   assertModelProviderAllowed,
   assertPersonalCliAvailable,
   connectablePersonalCli,
   findConnectedModelCredential,
   validateConnectedModelChoice,
+  withoutModelLock,
 } from "@rakazo/adapters";
 import type { Actor, ModelDisconnectPreview } from "@rakazo/contracts";
 import {
@@ -39,26 +44,34 @@ async function dynamicModelPins(
   const role = { modelId: true, role: true, position: true, credentialId: true } as const;
   // A connection is the account's, so its pins are checked in every Space it is used in.
   const prisma = tx ?? deps.prisma;
+  const space = { memberships: { some: { userId: actor.userId } } };
   const read = () =>
     Promise.all([
       prisma.bot.findMany({
         where: {
           modelId,
           modelProvider: provider,
-          // Explicit pins survive archiving, including a teammate's bot using this login.
+          // A Space lock overrides active bots' preferences. Explicit pins
+          // to this login remain protected even when locked or archived.
           ...(cliCredentialId
             ? {
                 OR: [
-                  { userId: actor.userId, archivedAt: null },
+                  { modelCredentialId: cliCredentialId, space },
                   {
-                    modelCredentialId: cliCredentialId,
-                    space: { memberships: { some: { userId: actor.userId } } },
+                    archivedAt: null,
+                    space: withoutModelLock,
+                    OR: [{ userId: actor.userId }, { space }],
                   },
                 ],
               }
             : { userId: actor.userId, archivedAt: null }),
         },
-        select: { ...pin, name: true, modelCredentialId: true },
+        select: {
+          ...pin,
+          name: true,
+          modelCredentialId: true,
+          ...(cliCredentialId ? { modelCredential: { select: { userId: true } } } : {}),
+        },
       }),
       prisma.routine.findMany({
         where: { ...where, modelProvider: provider, bot: { archivedAt: null } },
@@ -80,7 +93,13 @@ async function dynamicModelPins(
     : await runAsSystem(reason, read);
   return {
     named: [
-      ...bots.map(({ modelCredentialId, ...bot }) => ({ ...bot, credentialId: modelCredentialId })),
+      ...bots.map(({ modelCredentialId, modelCredential, ...bot }) => ({
+        ...bot,
+        // A teammate's preferred connection is unavailable to this member.
+        // Resolve the model across the member's own logins, as a turn would.
+        credentialId:
+          modelCredential && modelCredential.userId !== actor.userId ? null : modelCredentialId,
+      })),
       ...routines,
     ],
     backups: [...accountRoles.map((row) => ({ ...row, spaceId: null })), ...spaceRoles],
@@ -111,6 +130,7 @@ export async function assertNoDanglingModelPins(
   actorDefault: string,
   replacingMainDefault?: { spaceId: string | null },
   tx?: Prisma.TransactionClient,
+  readSecret?: ConnectedModelResolution["readSecret"],
 ) {
   const provider = connection.provider ?? OPENAI_COMPATIBLE_PROVIDER_ID;
   const stored =
@@ -156,7 +176,7 @@ export async function assertNoDanglingModelPins(
       actor,
       provider,
       row.modelId,
-      { replacement: { credentialId: connection.id, secret, defaultModel } },
+      { readSecret, replacement: { credentialId: connection.id, secret, defaultModel } },
     );
     // A stale unbound CLI choice may already be unavailable on every account.
     // Reconnecting an unrelated login must not require repairing it first.
@@ -167,6 +187,7 @@ export async function assertNoDanglingModelPins(
         actor,
         provider,
         row.modelId,
+        { readSecret },
       );
       if (!current) continue;
     }

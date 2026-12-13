@@ -3,7 +3,7 @@ import type { AuthInteraction, Credential, OAuthCredential } from "@earendil-wor
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { RealtimeFanout, SecretStore } from "@rakazo/adapter-kit";
 import type { ModelOAuthBegin, ModelSignInCancelReason, SettingsScope } from "@rakazo/contracts";
-import { retry } from "@rakazo/core";
+import { ClientError, retry } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
 import { runAsSystem, runAsTenant } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
@@ -217,7 +217,7 @@ type Session<T> = {
 };
 
 type Outcome<T> =
-  | { status: "pending" }
+  | { status: "pending"; savingCli?: boolean }
   | { status: "connected"; provider: string; value: T }
   | { status: "failed"; provider: string; error: string };
 
@@ -391,10 +391,11 @@ export class PiOAuthLogins<T = unknown> {
           void this.finalize(session, credential);
         },
         (error: unknown) => {
-          const message = error instanceof Error ? error.message : "Subscription sign-in failed.";
-          signInStarted.reject(error instanceof Error ? error : new Error(message));
+          signInStarted.reject(
+            error instanceof Error ? error : new Error("Subscription sign-in failed."),
+          );
           // Cancelled, replaced or shut down: whoever stopped it has dealt with the outcome.
-          if (!abort.signal.aborted) void this.fail(session, message);
+          if (!abort.signal.aborted) void this.fail(session, error);
         },
       );
 
@@ -403,9 +404,7 @@ export class PiOAuthLogins<T = unknown> {
         input.signal?.addEventListener("abort", abortFromRequest, {
           once: true,
         });
-      void done.catch((error: unknown) =>
-        this.fail(session, error instanceof Error ? error.message : "Subscription sign-in failed."),
-      );
+      void done.catch((error: unknown) => this.fail(session, error));
       this.pending.set(loginId, session);
       this.activeByScope.set(scope, session);
       return {
@@ -558,25 +557,41 @@ export class PiOAuthLogins<T = unknown> {
     persist: PiOAuthPersist<T>,
   ): Promise<{ ok: true }> {
     const normalizedCode = code.trim();
+    // Reject invalid input before consuming the prompt or forwarding it to its owner.
+    if (!normalizedCode || normalizedCode.length > 8192 || /[\r\n\0]/.test(normalizedCode))
+      throw new ModelSignInError("Paste an authorization code or callback URL.");
     let session = this.ownSession(loginId, actor);
     if (
       !session &&
-      normalizedCode &&
       this.handoff?.realtime &&
       (await sendCliSignInCode(this.handoff, { ...actor, id: loginId }, normalizedCode))
     )
       return { ok: true };
-    if (!session && normalizedCode) session = await this.resume(loginId, actor, persist);
+    if (!session) session = await this.resume(loginId, actor, persist);
     if (!session) {
       const outcome = await this.outcome(loginId, actor);
+      // A different process already accepted the code. Resume polling the same
+      // member's sign-in without submitting a second code or claiming the save.
+      if (
+        (outcome?.status === "pending" && outcome.savingCli) ||
+        (outcome?.status === "connected" && agentCli(outcome.provider)?.signInOwner)
+      )
+        return { ok: true };
       throw new ModelSignInError(outcome?.status === "failed" ? outcome.error : SIGN_IN_NOT_FOUND);
     }
     if (session.error) throw new ModelSignInError(session.error);
-    if (!normalizedCode) throw new ModelSignInError("Paste an authorization code or callback URL.");
     const resolve = session.submitCode;
     if (session.codeSubmitted) return { ok: true };
     if (!resolve) {
       throw new ModelSignInError("This sign-in is not waiting for a pasted code.");
+    }
+    if (session.stopCliSubscription && this.handoff) {
+      // The owner races other replicas too. Consume only the first code stored
+      // for this live session, even if its notification never arrives.
+      if (!(await sendCliSignInCode(this.handoff, { ...actor, id: loginId }, normalizedCode)))
+        throw new ModelSignInError(SIGN_IN_NOT_FOUND);
+      await this.receiveCliCode(session);
+      return { ok: true };
     }
     session.codeSubmitted = true;
     // The code is in: this process owns the exchange, and no other may resume it.
@@ -789,14 +804,19 @@ export class PiOAuthLogins<T = unknown> {
     }
   }
 
-  /** The provider's message can quote its response: it is read here, and only a fixed text and
-   *  class leave. */
-  private async fail(session: Session<T>, message: string): Promise<void> {
+  /** Only a CLI's explicit client refusal is safe to display. Provider errors can quote secrets. */
+  private async fail(session: Session<T>, error: unknown): Promise<void> {
     if (session.state !== "pending") return;
-    const end = signInFailure(message);
+    const end = signInFailure(
+      error instanceof Error ? error.message : "Subscription sign-in failed.",
+    );
+    const cli = agentCli(session.provider)?.signInOwner;
     session.state = "failed";
-    session.error = signInFailureText(end);
-    if (agentCli(session.provider)?.signInOwner) session.abort.abort();
+    session.error =
+      cli && error instanceof ClientError && error.kind === "BAD_REQUEST"
+        ? error.message
+        : signInFailureText(end);
+    if (cli) session.abort.abort();
     this.releaseLease(session);
     await session.setup.promise;
     if (
@@ -1047,7 +1067,10 @@ export class PiOAuthLogins<T = unknown> {
     if (row.leaseExpiresAt) {
       return row.leaseExpiresAt.getTime() < Date.now()
         ? { status: "failed", provider, error: SIGN_IN_INTERRUPTED }
-        : { status: "pending" };
+        : {
+            status: "pending",
+            savingCli: row.status === "saving" && !!agentCli(provider)?.signInOwner,
+          };
     }
     // A pasted-code sign-in nobody finished in time, on a process that has since stopped.
     return row.createdAt < pastedCodeCutoff()

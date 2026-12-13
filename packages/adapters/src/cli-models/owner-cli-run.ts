@@ -1,7 +1,13 @@
 import type { AgentRunRequest } from "@rakazo/adapter-kit";
 import { MessageBlock } from "@rakazo/contracts";
+import { ACTIVE_RUN_STATUSES } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
-import { currentDbContext, routineActorVisibleWhere, runAsSystem } from "@rakazo/db";
+import {
+  currentDbContext,
+  routineActorVisibleWhere,
+  runAsSystem,
+  teamChatRunFromOwner,
+} from "@rakazo/db";
 import { USER_CLOUD_AGENT_KEY_PREFIX } from "../cloud-agents/cloud-agent-factory.js";
 import { routineTestRunNonce, scheduledRunNonce } from "../routines/routine-coalescing.js";
 import {
@@ -108,9 +114,13 @@ export async function ownerCliRun(prisma: PrismaClient, request: AgentRunRequest
     status: true,
     clientNonce: true,
     routineId: true,
+    retryOfRunId: true,
     delegatedFromRunId: true,
     sourceMessageId: true,
-    sourceMessage: { select: { authorUserId: true, role: true } },
+    thread: { select: { externalConversationId: true } },
+    sourceMessage: {
+      select: { authorUserId: true, role: true, threadId: true, clientNonce: true },
+    },
   } as const;
   let origin = await prisma.run.findFirst({
     where: {
@@ -172,7 +182,9 @@ export async function ownerCliRun(prisma: PrismaClient, request: AgentRunRequest
           spaceId: origin.spaceId,
           space,
           botId: message.botId,
-          status: { in: ["running", "completed"] },
+          // Delivery already required a running sender. It can pause or resume
+          // before the recipient starts, but failure and cancellation revoke it.
+          status: { in: [...ACTIVE_RUN_STATUSES, "completed"] },
           ...(message.runId
             ? { threadId: origin.threadId, thread: { group } }
             : { thread: { groupId: null } }),
@@ -223,7 +235,12 @@ export async function ownerCliRun(prisma: PrismaClient, request: AgentRunRequest
   if (origin.trigger === "routine") {
     // An unread handover is requeued with its original message. The scheduler's
     // completed run, not the steering row alone, proves who authorized the work.
-    if (!origin.routineId && !origin.clientNonce && origin.sourceMessageId) {
+    if (
+      !origin.routineId &&
+      !origin.clientNonce &&
+      !origin.retryOfRunId &&
+      origin.sourceMessageId
+    ) {
       origin = await prisma.run.findFirst({
         where: {
           id: { not: origin.id },
@@ -243,15 +260,31 @@ export async function ownerCliRun(prisma: PrismaClient, request: AgentRunRequest
     const manual = origin.clientNonce?.startsWith(routineTestRunNonce(origin, ""));
     // After deletion a manual run proves consent only for its own summary.
     // Daily check-ins default on and any member can enable them on a shared bot.
-    if (!origin.routineId)
+    if (!origin.routineId) {
+      if (origin.id === request.runId || origin.status !== "completed") return false;
+      // An automatic retry has no nonce of its own. Its failed scheduler run
+      // outlives the routine and proves the same owner authorized this work.
+      if (origin.retryOfRunId) {
+        const first = await prisma.run.findFirst({
+          where: {
+            id: origin.retryOfRunId,
+            spaceId: origin.spaceId,
+            botId: origin.botId,
+            threadId: origin.threadId,
+            userId: ownerId,
+            trigger: "routine",
+            status: "failed",
+            retryOfRunId: null,
+          },
+          select: { clientNonce: true },
+        });
+        return Boolean(first && scheduledRunNonce(first.clientNonce));
+      }
       return (
-        origin.id !== request.runId &&
-        origin.status === "completed" &&
-        (Boolean(scheduledRunNonce(origin.clientNonce)) ||
-          (resource?.kind === "compaction" &&
-            resource.sourceRunId === origin.id &&
-            manual === true))
+        Boolean(scheduledRunNonce(origin.clientNonce)) ||
+        (resource?.kind === "compaction" && resource.sourceRunId === origin.id && manual === true)
       );
+    }
     return Boolean(
       await prisma.routine.findFirst({
         where: {
@@ -265,6 +298,22 @@ export async function ownerCliRun(prisma: PrismaClient, request: AgentRunRequest
         select: { id: true },
       }),
     );
+  }
+  // Team chat generates the prompt. Its linked event and the entire batch
+  // establish authorship, even when the generated message has no member author.
+  if (origin.trigger === "messaging" && origin.thread?.externalConversationId) {
+    const source = origin.sourceMessage;
+    if (
+      source?.role !== "user" ||
+      source.threadId !== origin.threadId ||
+      (source.authorUserId && source.authorUserId !== ownerId)
+    )
+      return false;
+    return teamChatRunFromOwner(prisma, {
+      externalConversationId: origin.thread.externalConversationId,
+      sourceClientNonce: source.clientNonce,
+      run: origin,
+    });
   }
   if (
     origin.trigger === "messaging" ||

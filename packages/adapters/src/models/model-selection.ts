@@ -661,7 +661,12 @@ async function loadModelSecret(
   secretId: string,
   reads?: CatalogReads,
 ): Promise<StoredModelSecret | undefined> {
-  const secret = await loadStoredModelSecret(prisma, secretStore, userId, secretId, reads);
+  return parsedModelSecret(
+    await loadStoredModelSecret(prisma, secretStore, userId, secretId, reads),
+  );
+}
+
+function parsedModelSecret(secret: LoadedModelSecret) {
   if (secret.status !== "loaded") return undefined;
   try {
     return parseModelSecret(secret.plaintext);
@@ -679,6 +684,8 @@ export type ConnectedModelResolution = {
   hostedProvider?: string;
   codexCatalog?: CodexLiveCatalog;
   reads?: CatalogReads;
+  /** A reconnect can recheck credentials against a snapshot without calling the store in a transaction. */
+  readSecret?: (secretId: string) => Promise<LoadedModelSecret>;
   /** Preview a connection save using the same runtime selection. */
   replacement?: { credentialId: string; secret: StoredModelSecret; defaultModel?: string | null };
 };
@@ -712,10 +719,18 @@ export async function findConnectedModelCredential(
   ) {
     selected = { ...selected, defaultModel: replacement.defaultModel };
   }
-  const readSecret = (credential: { id: string; secretId: string }) =>
-    credential.id === replacement?.credentialId
-      ? Promise.resolve(replacement.secret)
-      : loadModelSecret(prisma, secretStore, actor.userId, credential.secretId, resolution.reads);
+  const readSecret = (credential: { id: string; secretId: string }) => {
+    if (credential.id === replacement?.credentialId) return Promise.resolve(replacement.secret);
+    if (resolution.readSecret)
+      return resolution.readSecret(credential.secretId).then(parsedModelSecret);
+    return loadModelSecret(
+      prisma,
+      secretStore,
+      actor.userId,
+      credential.secretId,
+      resolution.reads,
+    );
+  };
   const id = usableModelId(modelId);
   if (!selected || !id) return selected;
   if (connectablePersonalCli(provider)?.descriptor.forOwnerHome) {

@@ -17,6 +17,7 @@ import {
 } from "@rakazo/contracts";
 import { MISSING_MODEL_RUN_ERROR, savedThinkingLevel } from "@rakazo/core";
 import { readSpacePolicy } from "@rakazo/db";
+import { agentCli } from "../../cli-models/agent-clis.js";
 import {
   approvedModelCreditOffering,
   modelCreditOfferings,
@@ -58,6 +59,7 @@ import {
 import {
   memberHoldsUnspentCreditGrant,
   ORGANIZATION_MODEL_CONNECTION_PREFIX,
+  requireConfiguredModel,
   resolveMemberMainModel,
   selectConfiguredModel,
   selectedOrganizationModelConnection,
@@ -68,6 +70,7 @@ import {
   enabledOpenAiCompatibleModelIds,
   findConnectedModelCredential,
   hasHostedModelCredits,
+  isCatalogModelChoice,
   ModelConnectionGoneError,
   PINNED_PROVIDER_NOT_CONNECTED,
   UNKNOWN_PROVIDER_MODEL,
@@ -76,8 +79,10 @@ import {
   validateModelAuthAvailability,
 } from "../../models/model-selection.js";
 import { connectionModelSettings } from "../../models/model-settings.js";
+import { scheduledRunNonce } from "../../routines/routine-coalescing.js";
 import { codexLiveModel } from "../../runtime/pi/models/pi-codex-catalog.js";
 import { LOCAL_PROVIDER_ID } from "../../runtime/pi/models/pi-local-provider.js";
+import { creditsCanPriceModel } from "../../runtime/pi/models/pi-models.js";
 import {
   CHATGPT_OAUTH_PROVIDER,
   isRetiredModelCredentialError,
@@ -607,13 +612,26 @@ export function resolvedModelRunFields(
   };
 }
 
+class ProviderNotConnectedError extends Error {
+  constructor() {
+    super(PINNED_PROVIDER_NOT_CONNECTED);
+  }
+}
+
+type RunModelScope = {
+  userId: string;
+  spaceId: string;
+  botId?: string;
+  summaryOf?: { runId: string; threadId: string };
+};
+
 /**
  * A role row's model on its own connection, or on the deployment's for its funded provider.
  * The connection is returned with the key so a run can record which one served it.
  */
 export async function resolveConnectedModelKey(
   deps: ExecutorDeps,
-  scope: { userId: string; spaceId: string },
+  scope: RunModelScope,
   provider: string,
   modelId: string,
   registerSecrets?: (values: string[]) => void,
@@ -637,8 +655,48 @@ export async function resolveConnectedModelKey(
         registerSecrets,
       ),
     };
-  const creditOfferingId = creditOfferingFromConnectionId(credentialId);
-  if (creditOfferingId) {
+  const billingEnabled = await modelCreditBillingEnabled(deps);
+  // A pinned model alone cannot authorize credits. Reuse them only for the original
+  // answer on this member's exact model, and recheck access before loading a key.
+  const creditSummary =
+    billingEnabled &&
+    !credentialId &&
+    scope.botId &&
+    scope.summaryOf &&
+    (
+      await deps.prisma.usageRecord.findFirst({
+        where: {
+          userId: scope.userId,
+          spaceId: scope.spaceId,
+          botId: scope.botId,
+          runId: scope.summaryOf.runId,
+          provider,
+          model: modelId,
+          operationKind: "answer",
+          fundingSource: "customer",
+        },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+        select: { billing: true },
+      })
+    )?.billing === "credits";
+  const creditOfferingId = creditSummary
+    ? approvedModelCreditOffering(provider, modelId)?.id
+    : creditOfferingFromConnectionId(credentialId);
+  if (creditOfferingId || creditSummary) {
+    if (!creditOfferingId) {
+      const deployment = resolveDeploymentModel();
+      if (
+        modelCreditOfferings() ||
+        provider !== deployment.provider ||
+        (modelId !== deployment.model &&
+          !(
+            isCatalogModelChoice(provider, modelId) &&
+            creditsCanPriceModel({ provider, id: modelId })
+          )) ||
+        !(await hasHostedModelCredits(deps.prisma, scope, provider, true))
+      )
+        throw new UnavailableModelForAuthError("Selected credit offering is unavailable");
+    }
     const resolved = await resolveModelKey(
       deps,
       scope.userId,
@@ -651,8 +709,8 @@ export async function resolveConnectedModelKey(
     );
     return { credential: null, resolved };
   }
-  const billingEnabled = await modelCreditBillingEnabled(deps);
-  const hostedProvider = billingEnabled ? resolveDeploymentModel().provider : undefined;
+  const hostedProvider =
+    billingEnabled && !scope.summaryOf ? resolveDeploymentModel().provider : undefined;
   const validationError = await validateConnectedModelChoice(
     deps.prisma,
     deps.secretStore,
@@ -661,7 +719,12 @@ export async function resolveConnectedModelKey(
     modelId,
     { hostedProvider, credentialId, codexCatalog: deps.codexCatalog },
   );
-  if (validationError === PINNED_PROVIDER_NOT_CONNECTED && !credentialId && !billingEnabled) {
+  if (
+    validationError === PINNED_PROVIDER_NOT_CONNECTED &&
+    !credentialId &&
+    !billingEnabled &&
+    !scope.summaryOf
+  ) {
     const adminSettings = await deps.prisma.deploymentSettings.findUnique({
       where: { id: "default" },
     });
@@ -679,6 +742,7 @@ export async function resolveConnectedModelKey(
       return { credential: null, resolved };
     }
   }
+  if (validationError === PINNED_PROVIDER_NOT_CONNECTED) throw new ProviderNotConnectedError();
   if (validationError) throw new Error(validationError);
   const credential = await findConnectedModelCredential(
     deps.prisma,
@@ -688,9 +752,9 @@ export async function resolveConnectedModelKey(
     modelId,
     { credentialId },
   );
-  if (credentialId && !credential) throw new Error(PINNED_PROVIDER_NOT_CONNECTED);
+  if ((credentialId || scope.summaryOf) && !credential) throw new ProviderNotConnectedError();
   if (!credential && provider !== hostedProvider && !approvedModelCreditOffering(provider, modelId))
-    throw new Error(PINNED_PROVIDER_NOT_CONNECTED);
+    throw new ProviderNotConnectedError();
   const resolved = await resolveModelKey(
     deps,
     scope.userId,
@@ -706,7 +770,7 @@ export async function resolveConnectedModelKey(
 
 export async function resolveConnectedRunModel(
   deps: ExecutorDeps,
-  scope: { userId: string; spaceId: string },
+  scope: RunModelScope,
   provider: string,
   modelId: string,
   registerSecrets?: (values: string[]) => void,
@@ -735,14 +799,10 @@ export async function resolveConnectedRunModel(
 
 export async function resolveRunModel(
   deps: ExecutorDeps,
-  scope: {
-    userId: string;
-    spaceId: string;
-    botId?: string;
-    summaryOf?: { runId: string; threadId: string };
-  },
+  scope: RunModelScope,
 ): Promise<AgentRunRequest["model"]> {
   const locked = (await readSpacePolicy(deps.prisma, scope.spaceId)).model;
+  let disconnectedPin: ProviderNotConnectedError | undefined;
   if (scope.summaryOf) {
     const { userId, spaceId, botId } = scope;
     if (!botId) throw new Error(MISSING_MODEL_RUN_ERROR);
@@ -755,22 +815,40 @@ export async function resolveRunModel(
         id: scope.summaryOf.runId,
         status: "completed",
       },
-      select: { modelPinned: true, modelProvider: true, modelId: true, thinkingLevel: true },
+      select: {
+        modelPinned: true,
+        modelProvider: true,
+        modelId: true,
+        thinkingLevel: true,
+        trigger: true,
+        clientNonce: true,
+      },
     });
     if (!source) throw new Error(MISSING_MODEL_RUN_ERROR);
     // A pinned event can run on a regular model even when the bot's login is personal.
     // Resolve the pin strictly in the requester's account. Space policy still takes precedence.
     if (!locked && source.modelPinned) {
       if (!source.modelProvider || !source.modelId) throw new Error(MISSING_MODEL_RUN_ERROR);
-      return resolveConnectedRunModel(
-        deps,
-        scope,
-        source.modelProvider,
-        source.modelId,
-        undefined,
-        true,
-        source.thinkingLevel,
-      );
+      try {
+        return await resolveConnectedRunModel(
+          deps,
+          scope,
+          source.modelProvider,
+          source.modelId,
+          undefined,
+          true,
+          source.thinkingLevel,
+        );
+      } catch (error) {
+        if (
+          !(error instanceof ProviderNotConnectedError) ||
+          source.trigger !== "routine" ||
+          !scheduledRunNonce(source.clientNonce) ||
+          agentCli(source.modelProvider)
+        )
+          throw error;
+        disconnectedPin = error;
+      }
     }
   }
   // The bot's model is shared config; the credential that runs it stays the run user's.
@@ -785,6 +863,31 @@ export async function resolveRunModel(
         },
       })
     : null;
+  if (disconnectedPin) {
+    // A scheduled pin can outlive its connection. Only the bot's explicit model on
+    // the requester's named key can replace it, never a subscription or a default.
+    if (
+      !saved?.modelProvider ||
+      !saved.modelId ||
+      !saved.modelCredentialId ||
+      agentCli(saved.modelProvider) ||
+      saved.modelCredentialId.startsWith(ORGANIZATION_MODEL_CONNECTION_PREFIX) ||
+      creditOfferingFromConnectionId(saved.modelCredentialId)
+    )
+      throw disconnectedPin;
+    const model = await resolveConnectedRunModel(
+      deps,
+      scope,
+      saved.modelProvider,
+      saved.modelId,
+      undefined,
+      true,
+      saved.thinkingLevel,
+      saved.modelCredentialId,
+    );
+    if (model.billing !== "api_key" && model.billing !== "custom_endpoint") throw disconnectedPin;
+    return model;
+  }
   const override = locked
     ? {
         modelProvider: locked.provider,
@@ -814,7 +917,7 @@ export async function resolveRunModel(
       where: { id: "default" },
     }),
   ]);
-  const selected = selectConfiguredModel({
+  const selected = requireConfiguredModel({
     override,
     overrideCredential,
     main,

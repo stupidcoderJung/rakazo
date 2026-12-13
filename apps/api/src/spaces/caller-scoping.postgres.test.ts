@@ -12,6 +12,7 @@ import {
 } from "@rakazo/db";
 import { Hono } from "hono";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { assertNoDanglingModelPins } from "../bots/model-pins.js";
 import { queueMcpConnectedRun } from "../integrations/mcp-approval.js";
 import type { RouterDeps } from "../router.js";
 import { createRouter } from "../router.js";
@@ -92,6 +93,81 @@ describePostgres("caller and tenant scoping (PostgreSQL)", () => {
     system.secret.create({
       data: { userId, spaceId, kind: spaceId ? "mcp" : "model", ciphertext: randomUUID() },
     });
+
+  it("checks unbound and teammate-preferred bots against the member's remaining CLI profiles", async () => {
+    const { defaultSpaceId } = await createOrganizationForUser(system, {
+      userId: userA,
+      name: "Models",
+    });
+    const actor = { ...actorA, spaceId: defaultSpaceId };
+    const provider = "antigravity-cli";
+    const login = async (userId = userA) =>
+      system.userModelCredential.create({
+        data: {
+          userId,
+          provider,
+          label: "Fixture",
+          secretId: (await secret(userId, null)).id,
+        },
+      });
+    const current = await login();
+    const deps = {
+      prisma: runtime.prisma,
+      secrets: {
+        load: async () =>
+          JSON.stringify({ kind: "cli", profileId: "fixture", enabledModelIds: ["old"] }),
+      },
+    } as unknown as RouterDeps;
+    const reconnect = () =>
+      runAsTenant(actor, () =>
+        assertNoDanglingModelPins(
+          deps,
+          actor,
+          current,
+          { kind: "cli", profileId: "replacement", enabledModelIds: ["new"] },
+          "new",
+        ),
+      );
+    const pin = { modelProvider: provider, modelId: "old" };
+    await bot(other, userB, pin);
+    const teammate = await bot(defaultSpaceId, userB, { ...pin, archivedAt: new Date() });
+    await expect(reconnect()).resolves.toBeUndefined();
+    await system.bot.update({ where: { id: teammate.id }, data: { archivedAt: null } });
+    await expect(reconnect()).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    // A teammate's preferred login cannot run this member's turn either.
+    const teammateLogin = await login(userB);
+    const setPin = (modelCredentialId: string | null) =>
+      system.bot.update({ where: { id: teammate.id }, data: { modelCredentialId } });
+    await setPin(teammateLogin.id);
+    await expect(reconnect()).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    // The Space overrides both an unbound model and a teammate's preferred login.
+    const where = { spaceId: defaultSpaceId };
+    await system.spacePolicy.upsert({
+      where,
+      create: { ...where, ...TEXT_ONLY },
+      update: TEXT_ONLY,
+    });
+    await expect(reconnect()).resolves.toBeUndefined();
+    await setPin(null);
+    await expect(reconnect()).resolves.toBeUndefined();
+    await setPin(current.id);
+    await expect(reconnect()).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await setPin(teammateLogin.id);
+    await system.spacePolicy.delete({ where });
+    await expect(reconnect()).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await login();
+    await expect(reconnect()).resolves.toBeUndefined();
+    await setPin(null);
+    await expect(reconnect()).resolves.toBeUndefined();
+    // A named connection cannot be replaced by the other login, even after archiving.
+    for (const archivedAt of [null, new Date()]) {
+      await system.bot.update({
+        where: { id: teammate.id },
+        data: { modelCredentialId: current.id, archivedAt },
+      });
+      await expect(reconnect()).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    }
+  });
 
   describe.each([
     ["the runtime login", () => runtime.prisma],

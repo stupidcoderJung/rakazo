@@ -1,7 +1,7 @@
 import type { Credential, OAuthCredential } from "@earendil-works/pi-ai";
 import type { ModelCredentialFailedState, ModelCredentialRetireReason } from "@rakazo/adapter-kit";
 import { isModelCredentialRejected } from "@rakazo/adapter-kit";
-import { containsSecret, redactSecrets } from "@rakazo/core";
+import { ClientError, containsSecret, redactSecrets } from "@rakazo/core";
 import type { Deferred } from "@rakazo/core/test-async";
 import { deferred, flush } from "@rakazo/core/test-async";
 import type { PrismaClient } from "@rakazo/db";
@@ -2526,7 +2526,7 @@ describe("PiOAuthLogins across API processes", () => {
     }
   });
 
-  it.each(["catalog", "handoff"])(
+  it.each(["catalog", "unexpected", "handoff"])(
     "discards an authorized CLI profile on %s failure before save",
     async (stage) => {
       const { rows, store } = handoffStore();
@@ -2541,7 +2541,8 @@ describe("PiOAuthLogins across API processes", () => {
           cliLogin: async (authorize, signal) => {
             await authorize("https://example.test/sign-in");
             signal.addEventListener("abort", discard, { once: true });
-            if (stage === "catalog") throw new Error("No models");
+            if (stage === "catalog") throw new ClientError("BAD_REQUEST", "No models");
+            if (stage === "unexpected") throw new Error("Private provider response");
             vi.mocked(store!.prisma.modelOAuthSession.updateMany).mockRejectedValueOnce(
               new Error("Save claim failed"),
             );
@@ -2550,6 +2551,9 @@ describe("PiOAuthLogins across API processes", () => {
         });
         await logins.submit(loginId, member, "fixture-code", vi.fn());
         await vi.waitFor(() => expect(rows.get(loginId)?.status).toBe("failed"));
+        if (stage === "catalog") expect(rows.get(loginId)?.error).toBe("No models");
+        if (stage === "unexpected")
+          expect(rows.get(loginId)?.error).toBe("Sign-in failed. Start again.");
         expect(save).not.toHaveBeenCalled();
         expect(discard).toHaveBeenCalledOnce();
       } finally {
@@ -2559,6 +2563,38 @@ describe("PiOAuthLogins across API processes", () => {
     },
   );
 
+  it("keeps the first CLI code when the owner misses a notification and receives a retry", async () => {
+    const fixture = handoffStore();
+    const realtime = new InMemoryRealtimeFanout();
+    vi.spyOn(realtime, "publish").mockResolvedValue(undefined);
+    const store = { ...fixture.store!, realtime };
+    const owner = apiProcess(store).logins;
+    const other = apiProcess(store).logins;
+    const received = deferred<string>();
+    try {
+      const { loginId } = await owner.begin({
+        ...member,
+        provider: ANTIGRAVITY_CLI_PROVIDER_ID,
+        persist: keep,
+        cliLogin: async (authorize) => {
+          received.resolve(await authorize("https://example.test/authorize"));
+          return async (connected) => {
+            await connected(store.prisma, "owner-profile");
+            return "owner-profile";
+          };
+        },
+      });
+      await other.submit(loginId, member, "first-code", keep);
+      await owner.submit(loginId, member, "retry-code", keep);
+      await expect(received.promise).resolves.toBe("first-code");
+      expect(fixture.secrets.put).toHaveBeenCalledTimes(1);
+    } finally {
+      await owner.abortAll();
+      await other.abortAll();
+      await realtime.close();
+    }
+  });
+
   it("delivers a CLI login code to its owner on another API process", async () => {
     const fixture = handoffStore();
     const realtime = new InMemoryRealtimeFanout();
@@ -2566,11 +2602,13 @@ describe("PiOAuthLogins across API processes", () => {
     const starter = apiProcess(store).logins;
     const receiver = apiProcess(store).logins;
     const persist = vi.fn();
+    const beforeCommit = deferred<void>();
     const afterCommit = deferred<void>();
     const saveProfile = vi.fn(
       async (
         connected: (tx: Pick<PrismaClient, "modelOAuthSession">, result: string) => Promise<void>,
       ) => {
+        await beforeCommit.promise;
         await connected(store.prisma, "owner-profile");
         await afterCommit.promise;
         return "owner-profile";
@@ -2589,14 +2627,34 @@ describe("PiOAuthLogins across API processes", () => {
       await expect(
         receiver.submit(loginId, { ...member, userId: "other" }, "foreign-code", persist),
       ).rejects.toThrow();
+      for (const process of [receiver, starter]) {
+        for (const invalid of ["first\nsecond", "first\rsecond", "first\0second"]) {
+          await expect(process.submit(loginId, member, invalid, persist)).rejects.toThrow(
+            /Paste an authorization code/,
+          );
+        }
+      }
       expect(fixture.secrets.put).not.toHaveBeenCalled();
       await receiver.submit(loginId, member, "owner-code", persist);
+      await vi.waitFor(() => expect(fixture.rows.get(loginId)?.status).toBe("saving"));
+      await expect(receiver.submit(loginId, member, "retry", persist)).resolves.toEqual({
+        ok: true,
+      });
+      await expect(
+        receiver.submit(loginId, { ...member, userId: "other" }, "retry", persist),
+      ).rejects.toThrow();
+      beforeCommit.resolve();
       // The API holding the sign-in may stop immediately after the profile commits.
       await vi.waitFor(() => expect(fixture.rows.get(loginId)?.status).toBe("connected"));
+      await expect(receiver.submit(loginId, member, "retry", persist)).resolves.toEqual({
+        ok: true,
+      });
+      expect(fixture.secrets.put).toHaveBeenCalledOnce();
       expect(saveProfile).toHaveBeenCalledTimes(1);
       expect(persist).not.toHaveBeenCalled();
       expect(await receiver.finish(loginId, member)).toMatchObject({ value: "owner-profile" });
     } finally {
+      beforeCommit.resolve();
       afterCommit.resolve();
       await starter.abortAll();
       await receiver.abortAll();
