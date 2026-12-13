@@ -746,6 +746,7 @@ class AccountImporter implements ArchiveSink {
             title: record.title,
             icon: isPageIcon(record.icon) ? record.icon : null,
             iconColor: record.iconColor ?? null,
+            // compat-shim(after v0.20.0): the previous fork release reads pinned pages from Page.pinnedAt.
             pinnedAt,
             currentVersion: record.currentVersion,
             createdAt: new Date(record.createdAt),

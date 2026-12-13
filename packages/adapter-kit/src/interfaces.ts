@@ -37,6 +37,8 @@ import type {
   PortableFile,
   ProcessEvent,
   SandboxCapabilities,
+  SandboxDestroyOptions,
+  SandboxStopResult,
   ScreenRequest,
   ScreenSession,
   SnapshotRef,
@@ -290,19 +292,23 @@ export interface SandboxProvider {
   releaseScreen?(computer: ComputerRef, context: AdapterContext): Promise<void>;
   configureBrowserEgress?: ConfigureBrowserEgress;
   /**
-   * Stops the computer, keeping its disk where the provider can. `discardUnsaved` says nothing on
-   * the computer can be read anymore: a provider that refuses to stop because it cannot save the
-   * disk first stops anyway, keeping its last good copy.
+   * Stop and keep the disk where possible. If the guest is unreadable, `discardUnsaved`
+   * allows stopping even when saving fails, keeping the last good copy.
    */
   stop(
     computer: ComputerRef,
     context: AdapterContext,
     options?: { discardUnsaved?: boolean },
+  ): Promise<SandboxStopResult>;
+  /** Checks that the original provider connection can be resolved without starting the computer. */
+  assertDestroyConnection?(computer: ComputerRef, signal: AbortSignal): Promise<void>;
+  destroy(
+    computer: ComputerRef,
+    context: AdapterContext,
+    options?: SandboxDestroyOptions,
   ): Promise<void>;
-  destroy(computer: ComputerRef, context: AdapterContext): Promise<void>;
   /**
-   * Deletes a machine no stored computer points at, from its id alone. Resolves once it is gone,
-   * which includes never having existed; rejects when the provider could not be asked.
+   * Deletes an unreferenced machine by id. Resolves once the provider confirms it is absent.
    */
   deleteMachine?(machine: UnreferencedMachine, signal: AbortSignal): Promise<void>;
 }

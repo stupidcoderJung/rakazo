@@ -16,18 +16,22 @@ export type PageDrawingState = ReturnType<typeof usePageDrawing>;
  * it has, so neither a blank frame nor a browser error page shows; a page that never draws gets a
  * way to try again. A new document (an update, a theme change) has to draw again before it shows.
  */
-export function usePageDrawing(document: string | null, waitingAllowed = true) {
+export function usePageDrawing(
+  document: string | null,
+  waitingAllowed = true,
+  routineVersion?: number,
+) {
   const [drawn, setDrawn] = useState(false);
   const [stalled, setStalled] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [shown, setShown] = useState(document);
-  if (shown !== document) {
-    setShown(document);
+  const [shown, setShown] = useState({ document, routineVersion });
+  if (shown.document !== document || shown.routineVersion !== routineVersion) {
+    setShown({ document, routineVersion });
     setDrawn(false);
     setStalled(false);
   }
   const waiting = document !== null && !drawn && !stalled && waitingAllowed;
-  useTimeout(() => setStalled(true), waiting ? FRAME_TIMEOUT_MS : null, document);
+  useTimeout(() => setStalled(true), waiting ? FRAME_TIMEOUT_MS : null, shown);
   const onDrawn = useCallback(() => setDrawn(true), []);
   const retry = useCallback(() => {
     setStalled(false);
@@ -43,6 +47,8 @@ export function PageDrawing({
   title,
   onReply,
   onAsk,
+  onRunRoutine,
+  routineVersion,
   onSource,
   onSections,
   onSaveState,
@@ -52,6 +58,8 @@ export function PageDrawing({
   readerState?: PageState;
   title: string;
   onReply?: (text: unknown) => void;
+  routineVersion?: number;
+  onRunRoutine?: (id: string) => void;
   onAsk?: ComponentProps<typeof PageFrame>["onAsk"];
   onSource?: ComponentProps<typeof PageFrame>["onSource"];
   onSections?: (sections: PageSectionAnchor[]) => void;
@@ -64,7 +72,7 @@ export function PageDrawing({
     <>
       {document !== null && !stalled ? (
         <div
-          key={attempt}
+          key={`${attempt}:${routineVersion ?? ""}`}
           className={`h-full transition-opacity duration-200 motion-reduce:transition-none ${drawn ? "opacity-100" : "opacity-0"}`}
         >
           <PageFrame
@@ -74,6 +82,7 @@ export function PageDrawing({
             interactive
             onReply={onReply}
             onAsk={onAsk}
+            onRunRoutine={onRunRoutine}
             onSource={onSource}
             onSections={onSections}
             onSaveState={onSaveState}

@@ -1,7 +1,7 @@
 import type { MessageBlock, PublicTask, TaskStatus } from "@rakazo/contracts";
 import { TAKEOVER_COMPUTER_PENDING_STATE } from "@rakazo/core";
 import type { Prisma, PrismaClient } from "@rakazo/db";
-import { storedMessageBlocks } from "@rakazo/db";
+import { safeIsSpaceOwner, storedMessageBlocks } from "@rakazo/db";
 
 const RUN_TASK_STATUS: Record<string, TaskStatus> = {
   queued: "working",
@@ -134,6 +134,13 @@ export async function readPublicTaskSnapshot(
       botId: true,
       createdAt: true,
       updatedAt: true,
+      bot: {
+        select: {
+          userId: true,
+          access: true,
+          members: { where: { userId: owner.userId }, select: { userId: true } },
+        },
+      },
       runs: {
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: { id: true, status: true, updatedAt: true, createdAt: true },
@@ -141,6 +148,14 @@ export async function readPublicTaskSnapshot(
     },
   });
   if (!task) return null;
+  if (
+    task.bot?.access === "selected" &&
+    task.bot.userId !== owner.userId &&
+    task.bot.members.length === 0 &&
+    !(await safeIsSpaceOwner(prisma as Partial<Pick<PrismaClient, "spaceMember">>, owner))
+  ) {
+    return null;
+  }
   // Replies are read after the run, so a run that ends between the reads shows as still working
   // with its last reply, never as ended without it. Its end event reads both again.
   const replies = await prisma.message.findMany({

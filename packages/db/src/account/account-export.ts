@@ -223,6 +223,7 @@ async function* spaceRecords(
       where: { ...tenant, id: { gt: cursor }, memberUserId: null },
       orderBy: { id: "asc" },
       take: PAGE,
+      include: { sidebarPins: { where: { userId }, select: { createdAt: true } } },
     });
     for (const page of pages) {
       const readerState = await runAsSystem("export the page owner's saved values", () =>
@@ -236,7 +237,7 @@ async function* spaceRecords(
         title: page.title,
         icon: page.icon,
         iconColor: PageIconColorSchema.safeParse(page.iconColor).data ?? null,
-        pinnedAt: isoOrNull(page.pinnedAt),
+        pinnedAt: isoOrNull(page.sidebarPins[0]?.createdAt ?? null),
         currentVersion: page.currentVersion,
         ...(Object.keys(readerState).length ? { readerState } : {}),
         createdAt: iso(page.createdAt),
@@ -462,7 +463,7 @@ async function* spaceRecords(
       };
       for (let revision = -1; ; ) {
         const revisions = await prisma.memoryRevision.findMany({
-          where: { documentId: document.id, revision: { gt: revision } },
+          where: { documentId: document.id, revision: { gt: revision, lte: document.revision } },
           orderBy: { revision: "asc" },
           take: PAGE,
         });

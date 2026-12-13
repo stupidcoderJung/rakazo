@@ -7,6 +7,7 @@ import {
   pageCopyResult,
   pageLinkRequest,
   pageReviewSections,
+  pageRoutineActionRequest,
   pageSourceAnswer,
   pageSourceRequest,
   pageStateReceived,
@@ -35,6 +36,7 @@ export function PageFrame({
   previewScrollTop,
   onReply,
   onAsk,
+  onRunRoutine,
   onSource,
   onSections,
   onSaveState,
@@ -51,6 +53,7 @@ export function PageFrame({
   onReply?: (text: unknown) => void;
   /** Sends a page's question to its bot; without it the page asks nothing. */
   onAsk?: (text: string) => Promise<string | null>;
+  onRunRoutine?: (id: string) => void;
   /**
    * Reads a live source as the person viewing; without it the page keeps its snapshots. Only an
    * interactive frame is answered, and the page supplies nothing but the source's id.
@@ -136,6 +139,12 @@ export function PageFrame({
         return;
       }
       if (!fresh) return;
+      const routineId = pageRoutineActionRequest(data);
+      if (routineId && onRunRoutine) {
+        usedGesture.current = gesture;
+        onRunRoutine(routineId);
+        return;
+      }
       const copy = pageCopyRequest(data);
       const url = copy ? null : pageLinkRequest(data);
       const reply = !copy && !url && message.type === "rakazo-page:reply" && onReply;
@@ -150,6 +159,7 @@ export function PageFrame({
       onAsk,
       onHeight,
       onReply,
+      onRunRoutine,
       onSaveState,
       onSections,
       onSource,
