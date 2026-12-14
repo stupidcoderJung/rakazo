@@ -46,6 +46,7 @@ import { McpConnector, mcpStdioOptionsFromEnv } from "../../mcp/mcp-connector.js
 import { McpOAuthBroker } from "../../mcp/mcp-oauth.js";
 import type { McpOAuthDefaultClients } from "../../mcp/mcp-oauth-default-clients.js";
 import {
+  defaultListsServer,
   McpOAuthDefaultClientSettings,
   parseMcpOAuthDefaultClients,
 } from "../../mcp/mcp-oauth-default-clients.js";
@@ -381,6 +382,8 @@ export function createRunRuntime(
     connectors: connectors.stack.connector,
     mcpSourcePresets: async () =>
       mcpSourcePresetsFor(env.webOrigin, await connectors.integrationSettings.configuredIds()),
+    hasDefaultMcpOAuthClient: async (endpoint) =>
+      defaultListsServer(await connectors.mcpOAuthDefaults.load(), endpoint),
     searchPublicMcpCatalog:
       executorDeps.searchPublicMcpCatalog ??
       ((query, signal) =>

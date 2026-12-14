@@ -62,6 +62,7 @@ const EXPECTED: Record<KnownSandboxKind, Row> = {
 };
 const OFFERS_HOST_COMPUTER: string[] = ["docker", "local-vm"];
 const UNAVAILABLE: string[] = ["none"];
+const DEV_SANDBOXES: string[] = ["boat", "fake"];
 const UNDECLARED: Row = [false, true, false, false, DEFAULT_SCREEN, "never", false, false];
 
 function capabilities([
@@ -104,6 +105,7 @@ describe("sandbox kind capabilities", () => {
       ...capabilities(EXPECTED[kind]),
       ...(OFFERS_HOST_COMPUTER.includes(kind) ? { offersHostComputer: true } : {}),
       ...(UNAVAILABLE.includes(kind) ? { unavailable: true } : {}),
+      ...(DEV_SANDBOXES.includes(kind) ? { devSandboxes: true } : {}),
     });
   });
 

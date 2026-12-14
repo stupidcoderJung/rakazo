@@ -7,8 +7,10 @@ import type { McpSourcePreset } from "@rakazo/contracts";
 import { spaceToolKey } from "@rakazo/contracts";
 import {
   appConnectCard,
+  MCP_PRESET_CONNECTOR_ID,
   matchAppCatalog,
   matchesAppConnection,
+  mcpEndpointRequiresOAuthClient,
   mcpPresetCatalogItem,
   presetsOutsideCatalog,
 } from "@rakazo/core";
@@ -23,6 +25,7 @@ import {
   ToolNotAllowedError,
 } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
+import { connectionCardPrompt } from "./connect-app.prompt.js";
 import { loadOrganizationReconnectCheck } from "./connection-context.js";
 import { DEFAULT_CONNECTOR_ID } from "./connector-registry.js";
 
@@ -137,7 +140,11 @@ export async function isMcpPresetConnected(
 
 /** Catalog data is the only source of card content; serialize dedupe with the message write. */
 export async function connectApp(
-  deps: { prisma: PrismaClient; events: ThreadEvents },
+  deps: {
+    prisma: PrismaClient;
+    events: ThreadEvents;
+    hasDefaultMcpOAuthClient?: (endpoint: string) => Promise<boolean>;
+  },
   providers: ManagedConnectorProvider[],
   context: AdapterContext,
   target: { id: string; spaceId: string; threadId: string; botId: string },
@@ -273,11 +280,32 @@ export async function connectApp(
       committed.seq,
       committed.firstResponse ? target.id : undefined,
     );
-  const shown = committed ? "Connection card shown." : "Connection card already shown.";
+  if (reconnect)
+    return {
+      status: "pending",
+      message: connectionCardPrompt(Boolean(committed), true, false, false),
+    };
+  const preset =
+    entry.connectorId === MCP_PRESET_CONNECTOR_ID
+      ? presets.find((candidate) => candidate.id.toLowerCase() === entry.slug.toLowerCase())
+      : undefined;
+  const presetUrl = preset?.url;
+  const hasDefaultClient =
+    presetUrl && mcpEndpointRequiresOAuthClient(presetUrl) && deps.hasDefaultMcpOAuthClient
+      ? ((await bestEffort(
+          "check default MCP OAuth client",
+          deps.hasDefaultMcpOAuthClient(presetUrl),
+        )) ?? false)
+      : false;
+  const needsOAuthClient =
+    Boolean(presetUrl && mcpEndpointRequiresOAuthClient(presetUrl)) && !hasDefaultClient;
   return {
     status: "pending",
-    message: reconnect
-      ? `${shown} The saved connection gives this app no tools, so the user must reconnect it. Wait for them to do so.`
-      : `${shown} Wait for the user to connect the app.`,
+    message: connectionCardPrompt(
+      Boolean(committed),
+      false,
+      needsOAuthClient,
+      presets.some((candidate) => candidate.id === "composio"),
+    ),
   };
 }
