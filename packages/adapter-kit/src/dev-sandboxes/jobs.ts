@@ -16,7 +16,7 @@ export function devSandboxCleanupJob(sandboxId: string, availableAt: Date): Back
   };
 }
 
-function devSandboxMachineDeleteJobKey(kind: string, providerRef: string): string {
+export function devSandboxMachineDeleteJobKey(kind: string, providerRef: string): string {
   return `dev-sandbox.machine-delete:${JSON.stringify([kind, providerRef])}`;
 }
 

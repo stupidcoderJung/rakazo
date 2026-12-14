@@ -6,6 +6,8 @@ import type {
 } from "@rakazo/adapter-kit";
 import {
   devSandboxCleanupJob,
+  devSandboxMachineDeleteJob,
+  devSandboxMachineDeleteJobKey,
   devSandboxTemplateDeleteJob,
   devSandboxTemplateDeleteJobKey,
 } from "@rakazo/adapter-kit";
@@ -194,4 +196,17 @@ export async function cleanDeletedTemplate(
     throw error;
   }
   await deps.jobs.cancel(devSandboxTemplateDeleteJobKey(target.kind, target.templateRef));
+}
+
+export async function cleanDeletedMachine(
+  deps: Pick<DevSandboxCleanupDeps, "sandbox" | "jobs">,
+  target: BackgroundJobPayloads["dev-sandbox.machine-delete"],
+) {
+  try {
+    await deleteDevSandboxMachine(deps, target);
+  } catch (error) {
+    await deps.jobs.enqueue(devSandboxMachineDeleteJob(target));
+    throw error;
+  }
+  await deps.jobs.cancel(devSandboxMachineDeleteJobKey(target.kind, target.providerRef));
 }

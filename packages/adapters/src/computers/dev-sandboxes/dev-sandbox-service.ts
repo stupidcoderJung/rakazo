@@ -941,7 +941,8 @@ export async function queueBotDevSandboxCleanup(
   tx: Prisma.TransactionClient,
   jobs: Pick<JobPublisher, "enqueueIn" | "cancelIn">,
   botId: string,
-): Promise<void> {
+) {
+  const targets = [];
   const sandboxes =
     (await tx.devSandbox?.findMany({
       where: { botId, state: { not: "deleted" } },
@@ -956,15 +957,15 @@ export async function queueBotDevSandboxCleanup(
   for (const sandbox of sandboxes) {
     await jobs.cancelIn(tx, devSandboxCleanupJobKey(sandbox.id));
     if (sandbox.providerRef) {
-      await jobs.enqueueIn(
-        tx,
-        devSandboxMachineDeleteJob({
-          kind: sandbox.kind,
-          providerRef: sandbox.providerRef,
-          ownConnection: sandbox.ownConnection,
-          connectionUserId: sandbox.connectionUserId,
-        }),
-      );
+      const target = {
+        kind: sandbox.kind,
+        providerRef: sandbox.providerRef,
+        ownConnection: sandbox.ownConnection,
+        connectionUserId: sandbox.connectionUserId,
+      };
+      targets.push(target);
+      await jobs.enqueueIn(tx, devSandboxMachineDeleteJob(target, new Date(Date.now() + 40_000)));
     }
   }
+  return targets;
 }

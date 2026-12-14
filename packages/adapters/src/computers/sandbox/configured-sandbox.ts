@@ -730,12 +730,9 @@ export class ConfiguredSandbox implements SandboxProvider {
 
   async resolveDevSandboxConnection(userId: string): Promise<DevSandboxConnection | null> {
     const own = await this.ownUserSettings(userId);
-    if (own) {
-      const provider = await this.providerFor(own, `user:${userId}`);
-      const kind = provider.describe().id;
-      if (!provider.createDevSandbox || !sandboxKindCapabilities(kind).devSandboxes) return null;
-      return { kind, ownConnection: true, connectionUserId: userId };
-    }
+    // Personal credentials can disappear before cleanup retries finish. Never fall back
+    // to the deployment connection when the user has selected a personal one.
+    if (own) return null;
     const target = await this.target();
     const kind = target.describe().id;
     if (!target.createDevSandbox || !sandboxKindCapabilities(kind).devSandboxes) return null;
@@ -746,21 +743,18 @@ export class ConfiguredSandbox implements SandboxProvider {
     request: DevSandboxCreateRequest,
     context: AdapterContext,
   ): Promise<Omit<DevSandboxRef, "id">> {
-    const own = request.connectionUserId
-      ? await this.ownUserSettings(request.connectionUserId)
-      : null;
-    if (request.connectionUserId && !own) throw new SandboxConnectionRequiredError();
-    const target = own
-      ? await this.providerFor(own, `user:${request.connectionUserId}`)
-      : await this.target();
+    if (request.connectionUserId || (await this.ownUserSettings(request.userId))) {
+      throw new SandboxConnectionRequiredError();
+    }
+    const target = await this.target();
     if (!target.createDevSandbox) {
       throw new Error("Dev sandboxes are unavailable on this computer provider");
     }
     const created = await target.createDevSandbox(request, context);
     return {
       ...created,
-      ownConnection: Boolean(own),
-      connectionUserId: own ? request.connectionUserId : null,
+      ownConnection: false,
+      connectionUserId: null,
     };
   }
 

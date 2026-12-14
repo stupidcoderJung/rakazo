@@ -415,7 +415,7 @@ describe("BoatSandboxProvider dev sandboxes", () => {
 });
 
 describe("ConfiguredSandbox dev sandbox routing", () => {
-  it("routes own-connection dev sandboxes strictly by connectionUserId and fails closed when removed", async () => {
+  it("does not create personal dev sandboxes or silently use the deployment account", async () => {
     const deployment = new FakeSandboxProvider();
     const userProvider = new FakeSandboxProvider();
     let userConnected = true;
@@ -433,29 +433,35 @@ describe("ConfiguredSandbox dev sandbox routing", () => {
     );
 
     const conn = await configured.resolveDevSandboxConnection("user-own");
-    expect(conn).toEqual({ kind: "fake", ownConnection: true, connectionUserId: "user-own" });
-
-    const created = await configured.createDevSandbox(
-      {
-        botId: "bot-1",
-        userId: "user-own",
-        connectionUserId: "user-own",
-        size: "small",
-        ttlSeconds: 900,
-      },
-      adapterContext({ userId: "user-own" }),
-    );
-    expect(created.ownConnection).toBe(true);
-    expect(created.connectionUserId).toBe("user-own");
-    expect(userProvider.devSandboxes.has(created.providerRef)).toBe(true);
-    expect(deployment.devSandboxes.has(created.providerRef)).toBe(false);
+    expect(conn).toBeNull();
+    await expect(
+      configured.createDevSandbox(
+        {
+          botId: "bot-1",
+          userId: "user-own",
+          connectionUserId: "user-own",
+          size: "small",
+          ttlSeconds: 900,
+        },
+        adapterContext({ userId: "user-own" }),
+      ),
+    ).rejects.toThrow(SandboxConnectionRequiredError);
+    expect(userProvider.devSandboxes.size).toBe(0);
+    expect(deployment.devSandboxes.size).toBe(0);
 
     // Once disconnected, routing fails closed and never falls back to deployment credentials.
     userConnected = false;
     await configured.refresh();
     await expect(
       configured.deleteDevSandbox(
-        { id: "sb-1", ...created, kind: "boat" },
+        {
+          id: "sb-1",
+          kind: "boat",
+          size: "small",
+          providerRef: "existing",
+          ownConnection: true,
+          connectionUserId: "user-own",
+        },
         new AbortController().signal,
       ),
     ).rejects.toThrow(SandboxConnectionRequiredError);
