@@ -23,6 +23,7 @@ import {
 } from "../../cli-models/owner-cli-profile.js";
 import {
   finishOwnerCliCleanup,
+  ownerCliAccountCleanupJob,
   ownerCliCleanupJob,
 } from "../../cli-models/personal-cli-connections.js";
 import type * as ComputerControl from "../../computers/screens/computer-control.js";
@@ -185,13 +186,27 @@ it.skipIf(process.platform !== "linux")(
       // A retry after removal but before job acknowledgement is idempotent.
       await expect(cleanup(profile)).resolves.toBeUndefined();
       user.findUnique.mockResolvedValue({ id: profile.userId });
-      await expect(cleanup(account)).rejects.toThrow("CLI owner has not been deleted");
+      await expect(cleanup(account)).rejects.toMatchObject({ held: false });
+      expect((await stat(current)).isDirectory()).toBe(true);
       await expect(
         cleanup({ ...profile, profileId: "current", afterOwnerDeletion: true }),
-      ).rejects.toThrow("CLI owner has not been deleted");
+      ).rejects.toMatchObject({ held: false });
+      vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", undefined);
+      const deletion = ownerCliAccountCleanupJob(profile.userId);
+      await queue.enqueue(deletion);
+      vi.setSystemTime(deletion.availableAt);
+      await queue.awaitIdle();
+      expect(queue.failureCounts()).toEqual([]);
+      expect(queue.keyedJob(deletion.replaceKey)?.attempts).toBe(1);
       expect((await stat(current)).isDirectory()).toBe(true);
       user.findUnique.mockResolvedValue(null);
-      await expect(cleanup(account)).resolves.toBeUndefined();
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      await queue.awaitIdle();
+      expect(queue.keyedJob(deletion.replaceKey)?.attempts).toBe(1);
+      vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", root);
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      await queue.awaitIdle();
+      expect(queue.keyedJob(deletion.replaceKey)).toBeUndefined();
       await expect(stat(current)).rejects.toMatchObject({ code: "ENOENT" });
       await expect(cleanup(account)).resolves.toBeUndefined();
     } finally {
