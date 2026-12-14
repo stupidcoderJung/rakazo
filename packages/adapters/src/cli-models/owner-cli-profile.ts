@@ -124,9 +124,9 @@ export function ownerProfileDirectory(
   );
 }
 
-export class ProfileWatchError extends Error {
+export class ProfileWatchError extends ClientError {
   constructor() {
-    super("Could not monitor the CLI connection. Try again.");
+    super("SERVICE_UNAVAILABLE", "Could not monitor the CLI connection. Try again.");
   }
 }
 
