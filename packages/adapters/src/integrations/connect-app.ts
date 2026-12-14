@@ -25,6 +25,7 @@ import {
   ToolNotAllowedError,
 } from "@rakazo/db";
 import { bestEffort } from "@rakazo/logging";
+import { connectionCardPrompt } from "./connect-app.prompt.js";
 import { loadOrganizationReconnectCheck } from "./connection-context.js";
 import { DEFAULT_CONNECTOR_ID } from "./connector-registry.js";
 
@@ -279,13 +280,11 @@ export async function connectApp(
       committed.seq,
       committed.firstResponse ? target.id : undefined,
     );
-  const shown = committed ? "Connection card shown." : "Connection card already shown.";
-  if (reconnect) {
+  if (reconnect)
     return {
       status: "pending",
-      message: `${shown} The saved connection gives this app no tools, so the user must reconnect it. Wait for them to do so.`,
+      message: connectionCardPrompt(Boolean(committed), true, false, false),
     };
-  }
   const preset =
     entry.connectorId === MCP_PRESET_CONNECTOR_ID
       ? presets.find((candidate) => candidate.id.toLowerCase() === entry.slug.toLowerCase())
@@ -300,17 +299,13 @@ export async function connectApp(
       : false;
   const needsOAuthClient =
     Boolean(presetUrl && mcpEndpointRequiresOAuthClient(presetUrl)) && !hasDefaultClient;
-  if (needsOAuthClient) {
-    const hasComposio = presets.some((candidate) => candidate.id === "composio");
-    return {
-      status: "pending",
-      message: hasComposio
-        ? `${shown} Connecting directly requires an OAuth client ID and secret (clicking Connect on the card opens an inline setup form with the redirect URI and setup links). Alternatively, the user can connect Composio for 1-click sign-in without creating an OAuth app — mention both options and wait for them.`
-        : `${shown} Connecting requires an OAuth client ID and secret (clicking Connect on the card opens an inline setup form with the redirect URI and setup links). Wait for the user to finish setup.`,
-    };
-  }
   return {
     status: "pending",
-    message: `${shown} Wait for the user to connect the app.`,
+    message: connectionCardPrompt(
+      Boolean(committed),
+      false,
+      needsOAuthClient,
+      presets.some((candidate) => candidate.id === "composio"),
+    ),
   };
 }

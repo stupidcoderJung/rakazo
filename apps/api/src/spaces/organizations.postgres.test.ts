@@ -1026,7 +1026,14 @@ describePostgres("organizations (PostgreSQL)", () => {
         userId: ada.userId,
         organizationId: work.id,
       });
-      await deleteClaimedSpace(system, { spaceId: work.id, claimId, organizationId: work.id });
+      await deleteClaimedSpace(system, {
+        backupTemplate: async () => {
+          throw new Error("Unexpected template");
+        },
+        spaceId: work.id,
+        claimId,
+        organizationId: work.id,
+      });
     });
 
     await expect(system.organization.findUnique({ where: { id: work.id } })).resolves.toBeNull();

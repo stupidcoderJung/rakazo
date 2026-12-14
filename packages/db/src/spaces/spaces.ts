@@ -562,9 +562,17 @@ export async function expireSpaceDeletionClaims(
  * should switch to when the active space was deleted. Nothing commits unless the caller still
  * holds `lease`.
  */
+type TemplateCleanupBackup = (
+  tx: Prisma.TransactionClient,
+  template: DeletedDevSandboxTemplate,
+) => Promise<void>;
+
 export async function deleteClaimedSpaceForMember(
   prisma: PrismaClient,
-  input: ClaimedSpaceDeleteInput & { lease: Pick<HeldLease, "key" | "fence"> },
+  input: ClaimedSpaceDeleteInput & {
+    lease: Pick<HeldLease, "key" | "fence">;
+    backupTemplate: TemplateCleanupBackup;
+  },
 ): Promise<{
   id: string;
   artifactKeys: string[];
@@ -608,6 +616,7 @@ export async function deleteClaimedSpaceForMember(
           where: { id: input.spaceId },
           select: { organizationId: true },
         });
+        for (const template of devSandboxTemplates) await input.backupTemplate(tx, template);
         // Guests who only belonged to this Space leave its organization with it.
         await tx.member.deleteMany({
           where: { organizationId, role: GUEST_ROLE, spaceMemberships: { none: {} } },
@@ -899,6 +908,7 @@ export async function deleteClaimedSpace(
     claimId: string;
     soleMemberId?: string;
     organizationId?: string;
+    backupTemplate: TemplateCleanupBackup;
     lease?: Pick<HeldLease, "key" | "fence">;
   },
 ): Promise<{
@@ -944,6 +954,9 @@ export async function deleteClaimedSpace(
         });
         if (organizationId)
           await tx.organization.deleteMany({ where: { id: organizationId, spaces: { none: {} } } });
+        if (gone.count) {
+          for (const template of devSandboxTemplates) await input.backupTemplate(tx, template);
+        }
         // The Space went to another claim: its rows and stored files are not this caller's.
         return {
           artifactKeys:

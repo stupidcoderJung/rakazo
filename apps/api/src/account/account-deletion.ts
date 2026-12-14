@@ -1,9 +1,10 @@
 import type { AdapterContext } from "@rakazo/adapter-kit";
-import { devSandboxTemplateDeleteJob } from "@rakazo/adapter-kit";
 import {
+  cleanDeletedTemplate,
   destroyBot,
   forgetPageShareSecrets,
   removeDeletedBotsFromLegacyTeamHome,
+  templateCleanupBackup,
   toComputerRef,
 } from "@rakazo/adapters";
 import { requestDeadline } from "@rakazo/core";
@@ -502,6 +503,7 @@ async function deleteClaimedSpaces(
     // Teardown abandoned at a deadline that finishes later leaves the rest to the next attempt.
     input.signal?.throwIfAborted();
     const deleted = await deleteClaimedSpace(deps.prisma, {
+      backupTemplate: templateCleanupBackup(deps.jobs),
       spaceId,
       claimId: input.claimId,
       soleMemberId: input.soleMemberId,
@@ -517,7 +519,7 @@ async function deleteClaimedSpaces(
         deps.artifacts.remove(storageKey, context(spaceId)),
       ),
       ...(deleted.devSandboxTemplates ?? []).map((template) =>
-        deps.jobs.enqueue(devSandboxTemplateDeleteJob(template)),
+        cleanDeletedTemplate(deps, template),
       ),
     ]);
     for (const result of cleanup) {

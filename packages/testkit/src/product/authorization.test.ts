@@ -2496,6 +2496,9 @@ describeWithDatabase("API authorization and resource isolation", () => {
       asMember(() =>
         withLease(handles.prisma, `space-deletion:${space.id}`, { ttlMs: 60_000 }, (lease) =>
           deleteClaimedSpaceForMember(handles.prisma, {
+            backupTemplate: async () => {
+              throw new Error("Unexpected template");
+            },
             ...deleteInput,
             claimId: firstClaim.claimId,
             lease,

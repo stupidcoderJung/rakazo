@@ -22,7 +22,7 @@ describePostgres("claimed Space deletion (PostgreSQL)", () => {
     await close();
   });
 
-  it("returns no artifact keys for a Space another claim took over", async () => {
+  it("retains files and templates on a lost claim or a failed cleanup backup", async () => {
     const db = createDb(databaseUrl!);
     system = asSystem(db.prisma);
     close = async () => {
@@ -55,6 +55,9 @@ describePostgres("claimed Space deletion (PostgreSQL)", () => {
         storageKey: `blob-claim-${suffix}`,
       },
     });
+    const template = await system.devSandboxTemplate.create({
+      data: { spaceId, name: "fixture", kind: "fake", providerRef: "snapshot-" + suffix },
+    });
     // The claiming attempt stalled, and another deletion took the Space over.
     await system.space.update({
       where: { id: spaceId },
@@ -65,13 +68,31 @@ describePostgres("claimed Space deletion (PostgreSQL)", () => {
       data: { deletingAt: new Date(), deletionClaimId: "another-deletion" },
     });
 
-    const deleted = await deleteClaimedSpace(system, { spaceId, claimId: "stalled-attempt" });
+    const deleted = await deleteClaimedSpace(system, {
+      backupTemplate: async () => {
+        throw new Error("Unexpected template");
+      },
+      spaceId,
+      claimId: "stalled-attempt",
+    });
 
     // The Space stays with its new claim, so its files must stay in the store too.
     expect(deleted).toEqual({ artifactKeys: [], pageShareSecrets: [], devSandboxTemplates: [] });
     expect(await system.space.findUnique({ where: { id: spaceId } })).toMatchObject({
       deletionClaimId: "another-deletion",
     });
+    await expect(
+      deleteClaimedSpace(system, {
+        spaceId,
+        claimId: "another-deletion",
+        backupTemplate: async (tx, target) => {
+          expect(target.templateRef).toBe(template.providerRef);
+          expect(await tx.space.count({ where: { id: spaceId } })).toBe(0);
+          throw new Error("Backup unavailable");
+        },
+      }),
+    ).rejects.toThrow("Backup unavailable");
+    expect(await system.devSandboxTemplate.count({ where: { spaceId } })).toBe(1);
     expect(await system.artifact.count({ where: { spaceId } })).toBe(1);
   });
 });

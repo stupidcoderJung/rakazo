@@ -4,9 +4,13 @@ import type {
   JobPublisher,
   SandboxProvider,
 } from "@rakazo/adapter-kit";
-import { devSandboxCleanupJob } from "@rakazo/adapter-kit";
+import {
+  devSandboxCleanupJob,
+  devSandboxTemplateDeleteJob,
+  devSandboxTemplateDeleteJobKey,
+} from "@rakazo/adapter-kit";
 import { DevSandboxSizeSchema } from "@rakazo/contracts";
-import type { PrismaClient } from "@rakazo/db";
+import type { Prisma, PrismaClient } from "@rakazo/db";
 import { recordComputerRunEnd, runAsSystem, withTransactionRetry } from "@rakazo/db";
 import {
   DEV_SANDBOX_IDLE_TTL_SECONDS,
@@ -168,4 +172,26 @@ export async function deleteDevSandboxTemplateSnapshot(
 ): Promise<void> {
   if (!deps.sandbox.deleteDevTemplate) return;
   await deps.sandbox.deleteDevTemplate(payload, AbortSignal.timeout(CLEANUP_ATTEMPT_MS));
+}
+
+export function templateCleanupBackup(jobs: JobPublisher) {
+  return async (tx: Prisma.TransactionClient, target: DevSandboxTemplateTarget) => {
+    await jobs.enqueueIn(
+      tx,
+      devSandboxTemplateDeleteJob(target, new Date(Date.now() + CLEANUP_ATTEMPT_MS + 10_000)),
+    );
+  };
+}
+
+export async function cleanDeletedTemplate(
+  deps: Pick<DevSandboxCleanupDeps, "sandbox" | "jobs">,
+  target: DevSandboxTemplateTarget,
+) {
+  try {
+    await deleteDevSandboxTemplateSnapshot(deps, target);
+  } catch (error) {
+    await deps.jobs.enqueue(devSandboxTemplateDeleteJob(target));
+    throw error;
+  }
+  await deps.jobs.cancel(devSandboxTemplateDeleteJobKey(target.kind, target.templateRef));
 }

@@ -592,6 +592,23 @@ describe("dev sandbox service, templates, billing and cleanup", () => {
     );
   });
 
+  it("keeps a running command's compute interval open when another command starts", async () => {
+    const harness = createInMemoryHarness();
+    const deps = { prisma: harness.prisma, sandbox: new FakeSandboxProvider(), jobs: harness.jobs };
+    const scope = { spaceId: "space-1", botId: "bot-a", userId: "user-1" };
+    const { sandboxId } = await createDevSandboxForBot(deps, scope, {}, adapterContext());
+    const row = harness.sandboxes.get(sandboxId)!;
+    const started = new Date(Date.now() - 30 * 60_000);
+    row.runningSince = started;
+    row.lastUsedAt = started;
+    row.activeOperations = 1;
+    row.busyUntil = new Date(Date.now() + 60_000);
+    await execInDevSandbox(deps, scope, { sandboxId, command: "echo hi" }, adapterContext());
+    expect(row.runningSince).toEqual(started);
+    expect(row.activeOperations).toBe(1);
+    expect(harness.runs).toHaveLength(1);
+  });
+
   it("defers expiry cleanup while an operation is active and deletes once idle past expiresAt", async () => {
     const harness = createInMemoryHarness();
     const sandbox = new FakeSandboxProvider();

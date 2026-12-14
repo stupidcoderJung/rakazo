@@ -213,13 +213,14 @@ async function claimSandboxOperation(
       if (!row?.providerRef) {
         throw new DevSandboxError(`Dev sandbox "${sandboxId}" was not found or is not active.`);
       }
-      const nextActiveOps = isOperationBusy(row, now) ? row.activeOperations + 1 : 1;
+      const busy = isOperationBusy(row, now);
+      const nextActiveOps = busy ? row.activeOperations + 1 : 1;
       const claimExpiry = new Date(now.getTime() + claimDurationMs);
       const nextBusyUntil =
         row.busyUntil && row.busyUntil > claimExpiry ? row.busyUntil : claimExpiry;
 
       const idleCutoff = row.lastUsedAt.getTime() + DEV_SANDBOX_IDLE_TTL_SECONDS * 1000;
-      const stretchExpired = !row.runningSince || now.getTime() > idleCutoff;
+      const stretchExpired = !row.runningSince || (!busy && now.getTime() > idleCutoff);
       const previousStretch =
         stretchExpired && row.runningSince
           ? {

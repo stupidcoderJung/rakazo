@@ -6,12 +6,13 @@ import type {
   SandboxProvider,
   SecretStore,
 } from "@rakazo/adapter-kit";
-import { devSandboxTemplateDeleteJob } from "@rakazo/adapter-kit";
 import type { MeetingCalendarService, MemoryProviderResolver } from "@rakazo/adapters";
 import {
+  cleanDeletedTemplate,
   destroyBot,
   forgetPageShareSecrets,
   removeAgentHome,
+  templateCleanupBackup,
   toComputerRef,
 } from "@rakazo/adapters";
 import type { Actor } from "@rakazo/contracts";
@@ -219,7 +220,11 @@ export async function deleteSpaceWithContent(
     }
     lease.signal.throwIfAborted();
     await rehomeItemsLeaving(deps.prisma, spaceId);
-    const deleted = await deleteClaimedSpaceForMember(deps.prisma, { ...claimedInput, lease });
+    const deleted = await deleteClaimedSpaceForMember(deps.prisma, {
+      ...claimedInput,
+      lease,
+      backupTemplate: templateCleanupBackup(deps.jobs),
+    });
     // Cleaned up here rather than after the lease, so a deletion that commits just as the attempt
     // is cut off still removes what it left behind. The rows are gone and leftover stored files are
     // unreachable, so cleanup failures only log.
@@ -227,7 +232,7 @@ export async function deleteSpaceWithContent(
       ...deleted.artifactKeys.map((storageKey) => deps.artifacts.remove(storageKey, context())),
       ...deleted.homeKeys.map((homeKey) => removeAgentHome(deps.home, homeKey, deps.dataDir)),
       ...(deleted.devSandboxTemplates ?? []).map((template) =>
-        deps.jobs.enqueue(devSandboxTemplateDeleteJob(template)),
+        cleanDeletedTemplate(deps, template),
       ),
     ]);
     for (const result of cleanup) {
