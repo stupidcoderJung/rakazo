@@ -927,9 +927,8 @@ export async function selectRunTools(
   // Outbound destinations this run may reach without asking. See outboundSiteGate and
   // connectorReadRequiresApproval; approvals from earlier attempts are read back from effects.
   const searchResultUrls = new Set<string>();
-  // The task keeps the event, restock or app note from when the run fired, even if the routine
-  // changes later. Each carries text from outside: an event's payload, a product page's fields,
-  // what an app returned.
+  // The task retains outside input even after routine edits, including event payloads,
+  // product page fields and app responses.
   const hasWatchedOutsideInput =
     run.trigger === "routine" &&
     (task.prompt.includes(ROUTINE_MCP_EVENT_NOTE_START) ||

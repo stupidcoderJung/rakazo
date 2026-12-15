@@ -66,11 +66,11 @@ import {
   modelSettingsDefaults,
 } from "@rakazo/core";
 import {
+  canEditBotRecord,
   deleteUnreferencedCredentialSecret,
   findNewestUserModelCredential,
   getModelRole,
   isOwnerRole,
-  isPrivateBot,
   modelCredentialProviderFilter,
   modelRoleTarget,
   Prisma,
@@ -941,6 +941,9 @@ export async function prepareCliDisconnect(
           modelCredentialId: true,
           userId: true,
           conversationMode: true,
+          access: true,
+          spaceRole: true,
+          members: { where: member, select: { role: true } },
           space: { select: { memberships: { where: member, select: { role: true } } } },
         },
         orderBy: [{ archivedAt: { sort: "asc", nulls: "first" } }, { id: "asc" }],
@@ -948,7 +951,7 @@ export async function prepareCliDisconnect(
   );
   for (const pin of pins) {
     const owner = isOwnerRole(pin.space.memberships[0]?.role ?? "");
-    if (isPrivateBot(pin) && pin.userId !== actor.userId && !owner) {
+    if (!canEditBotRecord(pin, actor.userId, owner, pin.members[0]?.role)) {
       if (pin.modelCredentialId) retained.add(pin.modelCredentialId);
       continue;
     }

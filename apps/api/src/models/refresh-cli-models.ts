@@ -4,6 +4,7 @@ import {
   parseModelSecret,
   probeOwnerCliModels,
   providerCatalogCache,
+  readModelCredential,
   updateStoredModelSecret,
   withoutModelLock,
 } from "@rakazo/adapters";
@@ -11,8 +12,9 @@ import type { Actor, SettingsScope } from "@rakazo/contracts";
 import { usableModelId } from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import type { Prisma } from "@rakazo/db";
-import { accountPreferencesChangesScope, runAsSystem, visibleBotWhere } from "@rakazo/db";
+import { accountPreferencesChangesScope, runAsSystem } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
+import { modelBotVisibility } from "../bots/model-pins.js";
 import type { RouterDeps } from "../router.js";
 import {
   modelConnectionTarget,
@@ -43,7 +45,9 @@ export async function refreshCliModels(
     select: { ciphertext: true },
   });
   if (!row) throw new ClientError("NOT_FOUND", "Connection not found");
-  const secret = parseModelSecret(await deps.secrets.load(row.ciphertext, credential.secretId));
+  const secret = parseModelSecret(
+    await readModelCredential(deps.secrets, row.ciphertext, credential.secretId, "refresh"),
+  );
   if (secret.kind !== "cli" || !secret.profileId)
     throw new ClientError("BAD_REQUEST", "This connection has no personal CLI profile.");
   const previousIds = new Set(secret.enabledModelIds);
@@ -85,6 +89,7 @@ export async function refreshCliModels(
     modelProvider: provider,
     modelId: { notIn: ids },
   };
+  const visibleBot = { archivedAt: null, ...modelBotVisibility(actor.userId) };
   const roleWhere = {
     userId: actor.userId,
     provider,
@@ -99,17 +104,14 @@ export async function refreshCliModels(
     () =>
       Promise.all([
         deps.prisma.bot.findMany({
-          where: {
-            ...where,
-            archivedAt: null,
-          },
+          where: { ...where, ...visibleBot },
           select: { name: true, modelId: true, modelCredentialId: true },
         }),
         deps.prisma.routine.findMany({
           where: {
             userId: actor.userId,
             space: where.space,
-            bot: { archivedAt: null },
+            bot: visibleBot,
             OR: [
               { modelProvider: provider, modelId: where.modelId },
               {
@@ -196,11 +198,7 @@ export async function refreshCliModels(
       () =>
         deps.prisma.bot.findMany({
           where: {
-            archivedAt: null,
-            OR: [
-              visibleBotWhere(actor.userId, false),
-              { space: { memberships: { some: { userId: actor.userId, role: "owner" } } } },
-            ],
+            ...visibleBot,
             space: {
               ...withoutModelLock,
               memberships: {
