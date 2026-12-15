@@ -1,4 +1,4 @@
-import type { ComputerSize, DevSandboxSize, SandboxKind } from "@rakazo/contracts";
+import type { ComputerBrowser, ComputerSize, DevSandboxSize, SandboxKind } from "@rakazo/contracts";
 import type { AdapterContext } from "./types.js";
 
 export interface BrowserEgressRoute {
@@ -98,6 +98,8 @@ export type WorkspaceDirectoryRequest =
 export interface CommandRequest {
   argv: string[];
   cwd?: string;
+  /** Run guest setup without holding the workspace mount open. */
+  outsideWorkspace?: boolean;
   env?: Record<string, string>;
   /** Remove these variables after all environment overlays, including inherited values. */
   unsetEnv?: string[];
@@ -216,6 +218,8 @@ export interface SnapshotRef {
  * configuration, so shared code can read them from a stored kind without a provider instance.
  */
 export interface SandboxKindCapabilities {
+  /** Extra browsers this provider can install at computer startup. */
+  browsers?: readonly { id: ComputerBrowser; name: string; experimental?: boolean }[];
   /** The Linux browser helper can read guest VM memory from /proc/meminfo. */
   browserVmMemory?: boolean;
   /** A person can open a shell on the computer. */

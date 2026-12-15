@@ -102,10 +102,15 @@ try {
   const mode = homeStorageMode();
   if (parsed.command === "localize" && mode === "local")
     throw new Error("Run localize before setting HOME_STORAGE=local");
-  const home = createAgentHomeStore(process.env.DATA_DIR ?? "./data", prisma, {
-    ...process.env,
-    HOME_STORAGE: "object",
-  });
+  const home = createAgentHomeStore(
+    process.env.DATA_DIR ?? "./data",
+    prisma,
+    {
+      ...process.env,
+      HOME_STORAGE: "object",
+    },
+    { pool },
+  );
   if (!(home instanceof ObjectAgentHomeStore))
     throw new Error("Set OBJECT_STORAGE_BUCKET and its credentials first");
   if (parsed.command === "localize") {
