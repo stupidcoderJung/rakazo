@@ -490,6 +490,7 @@ export function createRunReconciler(
     JobReconcilerDeps,
     | "leadership"
     | "reconcileRoutineRetryNotices"
+    | "reconcileHomeCache"
     | "reconcileHomeStorage"
     | "reconcileCliCleanups"
     | "reconcileDeadJobs"
