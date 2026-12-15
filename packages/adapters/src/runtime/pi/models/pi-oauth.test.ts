@@ -1,6 +1,7 @@
 import type { Credential, OAuthCredential } from "@earendil-works/pi-ai";
 import type { ModelCredentialFailedState, ModelCredentialRetireReason } from "@rakazo/adapter-kit";
 import { isModelCredentialRejected } from "@rakazo/adapter-kit";
+import { ConnectionSetupError } from "@rakazo/contracts";
 import { ClientError, containsSecret, redactSecrets } from "@rakazo/core";
 import type { Deferred } from "@rakazo/core/test-async";
 import { deferred, flush } from "@rakazo/core/test-async";
@@ -2367,6 +2368,7 @@ describe("PiOAuthLogins across API processes", () => {
       gt?: Date;
       gte?: Date;
       lt?: Date;
+      lte?: Date;
     };
     if ("not" in filter && value === filter.not) return false;
     if (filter.in && !filter.in.includes(value)) return false;
@@ -2374,6 +2376,7 @@ describe("PiOAuthLogins across API processes", () => {
     if (filter.gt && !(value instanceof Date && value > filter.gt)) return false;
     if (filter.gte && !(value instanceof Date && value >= filter.gte)) return false;
     if (filter.lt && !(value instanceof Date && value < filter.lt)) return false;
+    if (filter.lte && !(value instanceof Date && value <= filter.lte)) return false;
     return true;
   }
 
@@ -2431,7 +2434,7 @@ describe("PiOAuthLogins across API processes", () => {
         Buffer.from(ciphertext.slice("sealed:".length), "base64").toString(),
       ),
     };
-    return { rows, store: { prisma, secrets } as unknown as HandoffStore, secrets };
+    return { rows, prisma, store: { prisma, secrets } as unknown as HandoffStore, secrets };
   }
 
   /** One API process with a pasted-code provider: its own memory, the shared store. */
@@ -2565,7 +2568,85 @@ describe("PiOAuthLogins across API processes", () => {
     }
   });
 
-  it.each(["catalog", "unexpected", "handoff"])(
+  it("reads a CLI profile committed while a replica was checking expiry", async () => {
+    const { rows, prisma, store } = handoffStore();
+    const replica = apiProcess(store).logins;
+    const row: Row = {
+      ...member,
+      id: "fixture-login",
+      provider: ANTIGRAVITY_CLI_PROVIDER_ID,
+      scope: "fixture",
+      status: "connected",
+      result: "owner-profile",
+      ciphertext: null,
+      error: null,
+      createdAt: new Date(),
+      leaseExpiresAt: null,
+    };
+    rows.set(row.id, row);
+    prisma.modelOAuthSession.findFirst.mockResolvedValueOnce({
+      ...row,
+      status: "saving",
+      result: null,
+      leaseExpiresAt: new Date(Date.now() - 1),
+    });
+    expect(await replica.finish(row.id, member)).toMatchObject({ value: "owner-profile" });
+  });
+
+  it.each(["renewal", "claim", "commit", "crash"])("CLI lease expiry during %s", async (stage) => {
+    vi.useFakeTimers();
+    const { rows, store } = handoffStore();
+    const owner = apiProcess(store).logins;
+    const ended: PiOAuthEnded[] = [];
+    const replica = apiProcess(store, ended).logins;
+    const resume = deferred<void>();
+    const saved = vi.fn();
+    try {
+      const { loginId } = await owner.begin({
+        ...member,
+        provider: ANTIGRAVITY_CLI_PROVIDER_ID,
+        persist: vi.fn(),
+        cliLogin: async (authorize) => {
+          await authorize("https://example.test/sign-in");
+          if (stage === "claim") await resume.promise;
+          return async (connected) => {
+            await resume.promise;
+            await connected(store!.prisma, "owner-profile");
+            saved();
+            return "owner-profile";
+          };
+        },
+      });
+      await owner.submit(loginId, member, "fixture-code", vi.fn());
+      await vi.advanceTimersByTimeAsync(0);
+      const row = rows.get(loginId)!;
+      expect(row.status).toBe(stage === "claim" ? "pending" : "saving");
+      row.leaseExpiresAt = new Date(Date.now() - 1);
+      if (stage === "renewal") {
+        await vi.advanceTimersByTimeAsync(SIGN_IN_LEASE_RENEW_MS);
+        expect(row.leaseExpiresAt.getTime()).toBeLessThan(Date.now());
+      }
+      if (stage !== "crash") {
+        resume.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(saved).not.toHaveBeenCalled();
+      expect(await replica.finish(loginId, member)).toMatchObject({
+        status: "error",
+        error: "Sign-in was interrupted. Start sign-in again.",
+      });
+      if (stage === "crash" || stage === "claim")
+        expect(ended).toMatchObject([
+          { provider: ANTIGRAVITY_CLI_PROVIDER_ID, reason: "interrupted" },
+        ]);
+    } finally {
+      resume.resolve();
+      await owner.abortAll();
+      await replica.abortAll();
+    }
+  });
+
+  it.each(["catalog", "volume", "unexpected", "handoff"])(
     "discards an authorized CLI profile on %s failure before save",
     async (stage) => {
       const { rows, store } = handoffStore();
@@ -2581,6 +2662,7 @@ describe("PiOAuthLogins across API processes", () => {
             await authorize("https://example.test/sign-in");
             signal.addEventListener("abort", discard, { once: true });
             if (stage === "catalog") throw new ClientError("BAD_REQUEST", "No models");
+            if (stage === "volume") throw new ConnectionSetupError("Volume changed");
             if (stage === "unexpected") throw new Error("Private provider response");
             vi.mocked(store!.prisma.modelOAuthSession.updateMany).mockRejectedValueOnce(
               new Error("Save claim failed"),
@@ -2591,6 +2673,7 @@ describe("PiOAuthLogins across API processes", () => {
         await logins.submit(loginId, member, "fixture-code", vi.fn());
         await vi.waitFor(() => expect(rows.get(loginId)?.status).toBe("failed"));
         if (stage === "catalog") expect(rows.get(loginId)?.error).toBe("No models");
+        if (stage === "volume") expect(rows.get(loginId)?.error).toBe("Volume changed");
         if (stage === "unexpected")
           expect(rows.get(loginId)?.error).toBe("Sign-in failed. Start again.");
         expect(save).not.toHaveBeenCalled();

@@ -1,10 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { AuthInteraction, Credential, OAuthCredential } from "@earendil-works/pi-ai";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
-import type { RealtimeFanout, SecretStore } from "@rakazo/adapter-kit";
-import type { ModelOAuthBegin, ModelSignInCancelReason, SettingsScope } from "@rakazo/contracts";
-import { ClientError, retry } from "@rakazo/core";
-import type { Prisma, PrismaClient } from "@rakazo/db";
+import type { ModelSignInCancelReason } from "@rakazo/contracts";
+import { retry } from "@rakazo/core";
+import type { Prisma } from "@rakazo/db";
 import { runAsSystem, runAsTenant } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import { agentCli } from "../../../cli-models/agent-clis.js";
@@ -15,7 +14,7 @@ import { cliSignInTopic, readCliSignInCode, sendCliSignInCode } from "./cli-sign
 import { logModelSignIn } from "./model-sign-in-log.js";
 import { createManualAnthropicOAuthLogin } from "./pi-anthropic-oauth.js";
 import { createChatGptDeviceCodeLogin } from "./pi-chatgpt-device-code.js";
-import type { PiOAuthEnd, PiOAuthEnded, PiOAuthMeasure, PiOAuthPending } from "./pi-oauth-ended.js";
+import type { PiOAuthEnd, PiOAuthEnded, PiOAuthPending } from "./pi-oauth-ended.js";
 import {
   PENDING_SIGN_IN_COLUMNS,
   pendingSignInOfRow,
@@ -25,6 +24,7 @@ import {
 } from "./pi-oauth-ended.js";
 import type { RowRef } from "./pi-oauth-rows.js";
 import {
+  activeRow,
   endAfterLeaving,
   leaseEnd,
   markLeft,
@@ -33,10 +33,26 @@ import {
   oauthScopeKey,
   PASTED_CODE_TTL_SECONDS,
   pastedCodeCutoff,
+  readSignInRow,
   rowOf,
+  SIGN_IN_INTERRUPTED,
   unclaimedRow,
   withLeftElsewhere,
 } from "./pi-oauth-rows.js";
+import type {
+  BeginInput,
+  HandedOffSignIn,
+  LoginFn,
+  Outcome,
+  PiOAuthBegin,
+  PiOAuthHandoffStore,
+  PiOAuthPersist,
+  PiOAuthStarted,
+  SaveCli,
+  Session,
+  SignInActor,
+} from "./pi-oauth-session.js";
+import { deferred, ModelSignInError } from "./pi-oauth-session.js";
 
 export const CHATGPT_OAUTH_PROVIDER = "openai-codex";
 export const COPILOT_OAUTH_PROVIDER = "github-copilot";
@@ -57,7 +73,6 @@ export const SIGN_IN_LEASE_RENEW_MS = 10_000;
 const SAVE_WAIT_POLL_MS = 250;
 const OUTCOME_WRITE_ATTEMPTS = 3;
 const SIGN_IN_NOT_FOUND = "Sign-in session not found. Start sign-in again.";
-const SIGN_IN_INTERRUPTED = "Sign-in was interrupted. Start sign-in again.";
 const SIGN_IN_SAVE_FAILED = "Could not save the sign-in. Try again.";
 
 export type { ResolveModelOpts, RetireModelCredential } from "./model-auth-resolution.js";
@@ -79,26 +94,13 @@ export {
   tryRetireModelCredential,
 } from "./model-auth-resolution.js";
 
-export type PiOAuthConnected = {
-  credential: OAuthCredential;
-  provider: string;
-  /** The connection this sign-in renews; null adds one; undefined is an older app's sign-in. */
-  credentialId?: string | null;
-  modelId?: string;
-  thinkingLevel?: string | null;
-  makeDefault?: boolean;
-  /** Which copy of the member's models makeDefault sets; omitted means the one that applies. */
-  settingsScope?: SettingsScope;
-  label?: string;
-  mode?: PiOAuthPending["mode"];
-  startedAt?: Date;
-  measure?: PiOAuthMeasure;
-  signal: AbortSignal;
-};
-
-/** Saves a finished sign-in's credential where connections are kept. It runs on the API
- *  process that holds the provider exchange, after the request that started it has ended. */
-export type PiOAuthPersist<T> = (login: PiOAuthConnected) => Promise<T>;
+export type {
+  PiOAuthBegin,
+  PiOAuthConnected,
+  PiOAuthHandoffStore,
+  PiOAuthPersist,
+} from "./pi-oauth-session.js";
+export { ModelSignInError } from "./pi-oauth-session.js";
 
 export type PiOAuthComplete =
   | { status: "pending" }
@@ -110,116 +112,6 @@ export type PiOAuthFinish<T> =
   | { status: "pending" }
   | { status: "connected"; value: T; provider: string }
   | { status: "error"; error: string; provider?: string };
-
-export type PiOAuthBegin = ModelOAuthBegin;
-
-type WithoutLogin<T> = T extends unknown ? Omit<T, "loginId" | "provider"> : never;
-type PiOAuthStarted = WithoutLogin<PiOAuthBegin>;
-
-type LoginFn = (
-  providerId: string,
-  type: "oauth",
-  interaction: AuthInteraction,
-  options?: { codePage?: boolean; verifier?: string },
-) => Promise<Credential>;
-
-/** A pasted-code sign-in the user has to correct or start again. */
-export class ModelSignInError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ModelSignInError";
-  }
-}
-
-type SignInActor = { userId: string; spaceId: string };
-
-type SaveCli<T> = (
-  connected: (tx: Pick<Prisma.TransactionClient, "modelOAuthSession">, result: T) => Promise<void>,
-) => Promise<T>;
-
-type BeginInput<T> = SignInActor & {
-  cliLogin?: (
-    authorize: (url: string) => Promise<string>,
-    signal: AbortSignal,
-  ) => Promise<SaveCli<T>>;
-  provider: string;
-  persist: PiOAuthPersist<T>;
-  credentialId?: string | null;
-  modelId?: string;
-  thinkingLevel?: string | null;
-  makeDefault?: boolean;
-  settingsScope?: SettingsScope;
-  label?: string;
-  /** The client has no loopback listener, so the provider shows the code to paste. */
-  codePage?: boolean;
-  measure?: PiOAuthMeasure;
-  signal?: AbortSignal;
-};
-
-/** What another API process needs to finish a sign-in that hands back a code. */
-type HandedOffSignIn = Omit<
-  BeginInput<unknown>,
-  "userId" | "spaceId" | "signal" | "persist" | "measure" | "cliLogin"
-> & {
-  verifier: string;
-};
-
-/** Where sign-ins and their outcomes are kept, so any API process can report, finish or
- *  cancel one, and a pasted code can be exchanged by whichever process receives it.
- *  Without it sign-ins live in this process only. */
-export type PiOAuthHandoffStore = {
-  realtime?: RealtimeFanout;
-  prisma: Pick<PrismaClient, "modelOAuthSession">;
-  secrets: Pick<SecretStore, "put" | "load">;
-};
-
-type SessionState = "pending" | "finalizing" | "connected" | "failed";
-
-type Session<T> = {
-  id: string;
-  scope: string;
-  userId: string;
-  spaceId: string;
-  provider: string;
-  credentialId?: string | null;
-  modelId?: string;
-  thinkingLevel?: string | null;
-  makeDefault?: boolean;
-  settingsScope?: SettingsScope;
-  label?: string;
-  /** Set once the provider gave a link or code. */
-  mode?: PiOAuthPending["mode"];
-  startedAt: Date;
-  measure?: PiOAuthMeasure;
-  persist: PiOAuthPersist<T>;
-  abort: AbortController;
-  state: SessionState;
-  result?: T;
-  error?: string;
-  /** Resolves once begin or resume has stored the sign-in's row, or found it cannot. */
-  setup: ReturnType<typeof deferred<void>>;
-  finishing?: Promise<void>;
-  stopCliSubscription?: () => Promise<void>;
-  // auth-url flows: resolves the runtime's "paste the redirect URL" prompt.
-  submitCode?: (input: string) => void;
-  codeSubmitted?: boolean;
-  /** A row in the store holds this sign-in. */
-  stored?: boolean;
-  /** This process exchanges with the provider and renews the row's lease. */
-  lease?: ReturnType<typeof setInterval>;
-  expiresTimer?: ReturnType<typeof setTimeout>;
-  /** The expiry timer fired while the credential was being saved. */
-  expired?: boolean;
-  /** Why it was stopped, for a row stored only after that. */
-  stoppedAs?: PiOAuthEnd["reason"];
-  /** The app left while the person could still approve the code elsewhere. */
-  left?: boolean;
-};
-
-type Outcome<T> =
-  | { status: "pending"; savingCli?: boolean }
-  | { status: "connected"; provider: string; value: T }
-  | { status: "failed"; provider: string; error: string };
 
 function isOAuthCredential(value: Credential): value is OAuthCredential {
   return value.type === "oauth";
@@ -698,7 +590,7 @@ export class PiOAuthLogins<T = unknown> {
     try {
       const renewed = await runAsTenant({ userId: session.userId, spaceId: session.spaceId }, () =>
         handoff.prisma.modelOAuthSession.updateMany({
-          where: { ...rowOf(session), status: { in: ["pending", "saving"] } },
+          where: { ...activeRow(session), status: { in: ["pending", "saving"] } },
           data: { leaseExpiresAt: leaseEnd() },
         }),
       );
@@ -745,7 +637,7 @@ export class PiOAuthLogins<T = unknown> {
               // should see an interrupted login after that transaction commits.
               if (!session.stored) return;
               const written = await tx.modelOAuthSession.updateMany({
-                where: { ...rowOf(session), provider: session.provider, status: "saving" },
+                where: { ...activeRow(session), provider: session.provider, status: "saving" },
                 data: {
                   status: "connected",
                   result: result as Prisma.InputJsonValue,
@@ -806,7 +698,6 @@ export class PiOAuthLogins<T = unknown> {
     }
   }
 
-  /** Only a CLI's explicit client refusal is safe to display. Provider errors can quote secrets. */
   private async fail(session: Session<T>, error: unknown): Promise<void> {
     if (session.state !== "pending") return;
     const end = signInFailure(
@@ -814,10 +705,7 @@ export class PiOAuthLogins<T = unknown> {
     );
     const cli = agentCli(session.provider)?.signInOwner;
     session.state = "failed";
-    session.error =
-      cli && error instanceof ClientError && error.kind === "BAD_REQUEST"
-        ? error.message
-        : signInFailureText(end);
+    session.error = signInFailureText(end, cli ? error : undefined);
     if (cli) session.abort.abort();
     this.releaseLease(session);
     await session.setup.promise;
@@ -945,7 +833,7 @@ export class PiOAuthLogins<T = unknown> {
     if (!handoff) return true;
     const marked = await runAsTenant({ userId: session.userId, spaceId: session.spaceId }, () =>
       handoff.prisma.modelOAuthSession.updateMany({
-        where: { ...rowOf(session), status: "pending" },
+        where: { ...activeRow(session), status: "pending" },
         data: {
           status: "saving",
           ...(agentCli(session.provider)?.signInOwner ? { ciphertext: null } : {}),
@@ -1041,18 +929,8 @@ export class PiOAuthLogins<T = unknown> {
       }
       return { status: "pending" };
     }
-    const row = await runAsTenant({ userId: actor.userId, spaceId: actor.spaceId }, () =>
-      handoff.prisma.modelOAuthSession.findFirst({
-        where: rowOf({ id: loginId, ...actor }),
-        select: {
-          provider: true,
-          status: true,
-          error: true,
-          result: true,
-          leaseExpiresAt: true,
-          createdAt: true,
-        },
-      }),
+    const row = await readSignInRow(handoff.prisma, loginId, actor, (pending) =>
+      this.report(pending, { reason: "interrupted" }, loginId),
     );
     if (!row) return undefined;
     const { provider } = row;
@@ -1067,7 +945,7 @@ export class PiOAuthLogins<T = unknown> {
       };
     }
     if (row.leaseExpiresAt) {
-      return row.leaseExpiresAt.getTime() < Date.now()
+      return !agentCli(provider)?.signInOwner && row.leaseExpiresAt.getTime() < Date.now()
         ? { status: "failed", provider, error: SIGN_IN_INTERRUPTED }
         : {
             status: "pending",
@@ -1360,16 +1238,6 @@ function defaultLogin(
   }
   if (providerId === CHATGPT_OAUTH_PROVIDER) return createChatGptDeviceCodeLogin()(interaction);
   return builtinModels().login(providerId, type, interaction);
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
 }
 
 function sleep(ms: number): Promise<void> {
