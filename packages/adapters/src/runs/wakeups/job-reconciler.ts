@@ -121,6 +121,7 @@ export function createJobReconciler(
     reconcilePurchases?: () => Promise<void>;
     reconcileMediaVideos?: () => Promise<void>;
     reconcileModelCredits?: () => Promise<void>;
+    reconcileCliCleanups?: () => Promise<void>;
     reconcileRoutineRetryNotices?: () => Promise<void>;
     reconcileEndedRoutines?: () => Promise<void>;
     reconcileStrategicInitiatives?: () => Promise<void>;
@@ -180,6 +181,7 @@ export function createJobReconciler(
     deps.reconcileRoutineItemRetention,
     deps.reconcileHomeStorage,
     deps.reconcileIdleComputers,
+    deps.reconcileCliCleanups,
     deps.reconcileDeadJobs,
     deps.reconcileChatDelivery,
   ].filter((reconcile) => reconcile !== undefined);
