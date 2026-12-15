@@ -2593,11 +2593,12 @@ describe("PiOAuthLogins across API processes", () => {
     expect(await replica.finish(row.id, member)).toMatchObject({ value: "owner-profile" });
   });
 
-  it.each(["renewal", "claim", "commit"])("respects CLI lease expiry during %s", async (stage) => {
+  it.each(["renewal", "claim", "commit", "crash"])("CLI lease expiry during %s", async (stage) => {
     vi.useFakeTimers();
     const { rows, store } = handoffStore();
     const owner = apiProcess(store).logins;
-    const replica = apiProcess(store).logins;
+    const ended: PiOAuthEnded[] = [];
+    const replica = apiProcess(store, ended).logins;
     const resume = deferred<void>();
     const saved = vi.fn();
     try {
@@ -2625,13 +2626,19 @@ describe("PiOAuthLogins across API processes", () => {
         await vi.advanceTimersByTimeAsync(SIGN_IN_LEASE_RENEW_MS);
         expect(row.leaseExpiresAt.getTime()).toBeLessThan(Date.now());
       }
-      resume.resolve();
-      await vi.advanceTimersByTimeAsync(0);
+      if (stage !== "crash") {
+        resume.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+      }
       expect(saved).not.toHaveBeenCalled();
       expect(await replica.finish(loginId, member)).toMatchObject({
         status: "error",
         error: "Sign-in was interrupted. Start sign-in again.",
       });
+      if (stage === "crash" || stage === "claim")
+        expect(ended).toMatchObject([
+          { provider: ANTIGRAVITY_CLI_PROVIDER_ID, reason: "interrupted" },
+        ]);
     } finally {
       resume.resolve();
       await owner.abortAll();

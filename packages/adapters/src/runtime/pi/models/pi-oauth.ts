@@ -929,7 +929,9 @@ export class PiOAuthLogins<T = unknown> {
       }
       return { status: "pending" };
     }
-    const row = await readSignInRow(handoff.prisma, loginId, actor);
+    const row = await readSignInRow(handoff.prisma, loginId, actor, (pending) =>
+      this.report(pending, { reason: "interrupted" }, loginId),
+    );
     if (!row) return undefined;
     const { provider } = row;
     if (row.status === "connected") {

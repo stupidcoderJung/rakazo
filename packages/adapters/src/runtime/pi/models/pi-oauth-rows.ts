@@ -112,19 +112,23 @@ export function endAfterLeaving(end: PiOAuthEnd): PiOAuthEnd {
 
 export const SIGN_IN_INTERRUPTED = "Sign-in was interrupted. Start sign-in again.";
 
-export async function readSignInRow(prisma: SignInRows, loginId: string, actor: SignInActor) {
+export async function readSignInRow(
+  prisma: SignInRows,
+  loginId: string,
+  actor: SignInActor,
+  onInterrupted: (pending: PiOAuthPending) => void,
+) {
   const where = rowOf({ id: loginId, ...actor });
   return runAsTenant(actor, async () => {
     const read = () =>
       prisma.modelOAuthSession.findFirst({
         where,
         select: {
-          provider: true,
+          ...PENDING_SIGN_IN_COLUMNS,
           status: true,
           error: true,
           result: true,
           leaseExpiresAt: true,
-          createdAt: true,
         },
       });
     const row = await read();
@@ -143,6 +147,8 @@ export async function readSignInRow(prisma: SignInRows, loginId: string, actor: 
       where: { ...where, status: { in: ["pending", "saving"] }, leaseExpiresAt: { lte: now } },
       data: failed,
     });
-    return interrupted.count ? { ...row, ...failed } : read();
+    if (!interrupted.count) return read();
+    onInterrupted(pendingSignInOfRow(row));
+    return { ...row, ...failed };
   });
 }
