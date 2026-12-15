@@ -8,6 +8,7 @@ import {
   buildModelConnectPlaintext,
   CHATGPT_OAUTH_PROVIDER,
   CLI_PROFILE_PREFIX,
+  cliThinkingLevels,
   codexLiveListsModel,
   compatibleEndpointPreset,
   compatibleThinkingLevels,
@@ -209,7 +210,9 @@ export async function prepareModelCredential(
           input.plaintext,
           defaultModel,
         ).allowed
-      : await allowedThinkingLevels(deps, actor, input.provider, defaultModel);
+      : parsedSecret.kind === "cli"
+        ? cliThinkingLevels(parsedSecret, defaultModel)
+        : await allowedThinkingLevels(deps, actor, input.provider, defaultModel);
   // Selecting another model on a saved login does not issue a new sign-in.
   // The write still compares the source snapshot before reusing its secret.
   const previous = input.expectedSecret;
@@ -651,6 +654,14 @@ export function throwIfAborted(signal?: AbortSignal) {
   if (signal?.aborted) throw signal.reason ?? new Error("Request cancelled");
 }
 
+export function probedThinkingLevels(models: { id: string; thinkingLevels?: ThinkingLevel[] }[]) {
+  return Object.fromEntries(
+    models.flatMap(({ id, thinkingLevels }) =>
+      thinkingLevels === undefined ? [] : [[id, thinkingLevels] as const],
+    ),
+  );
+}
+
 export function createModelConnector(deps: RouterDeps, codexCatalog: CodexLiveCatalog) {
   const verifyModelConnection = async (
     actor: Actor,
@@ -747,6 +758,7 @@ export function createModelConnector(deps: RouterDeps, codexCatalog: CodexLiveCa
         }
         resolvedModelId = requested ?? probed?.defaultModelId ?? offeredIds[0];
         resolvedLabel = input.label ?? cliInfo.connection.displayName;
+        const cliModelThinkingLevels = probed ? probedThinkingLevels(probed.models) : undefined;
         plaintext = buildModelConnectPlaintext(
           {
             ...input,
@@ -755,7 +767,7 @@ export function createModelConnector(deps: RouterDeps, codexCatalog: CodexLiveCa
             enabledModelIds: offeredIds,
           },
           previousPlaintext,
-          options,
+          { ...options, cliModelThinkingLevels },
         );
       } else {
         plaintext = buildModelConnectPlaintext(input, previousPlaintext, options);

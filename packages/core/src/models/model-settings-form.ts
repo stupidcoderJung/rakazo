@@ -16,11 +16,15 @@ import {
   parseModelMaxTokens,
   ThinkingLevelSchema,
 } from "@rakazo/contracts";
-import {
-  clampCatalogThinkingLevel,
-  compatibleThinkingLevels,
-  newestModelsFirst,
-} from "./model-providers.js";
+import { clampCatalogThinkingLevel, compatibleThinkingLevels } from "./model-providers.js";
+
+export type { ConnectionModel } from "./connection-models.js";
+export {
+  connectionModels,
+  connectionServesModel,
+  modelHasOwnSettings,
+  modelSettingsEditable,
+} from "./connection-models.js";
 
 type SettingsCredential = Pick<
   ModelCredential,
@@ -32,6 +36,7 @@ type SettingsCredential = Pick<
   | "visionModelIds"
   | "maxImagesPerPrompt"
   | "modelDefaults"
+  | "modelThinkingLevels"
 >;
 type SettingsEntry = Pick<ModelCatalogEntry, "live" | "contextWindow" | "maxTokens">;
 
@@ -76,117 +81,6 @@ export function catalogEntryFor<T extends Pick<ModelCatalogEntry, "provider" | "
   );
 }
 
-/** Whether a model on this connection has settings of its own, not just its card's. */
-export function modelHasOwnSettings(
-  credential: Pick<ModelCredential, "modelSettings">,
-  modelId: string,
-): boolean {
-  return Object.keys(credential.modelSettings?.[modelId] ?? {}).length > 0;
-}
-
-/** One model a connection runs, with the settings saved for it. */
-export type ConnectionModel = {
-  id: string;
-  label: string;
-  readOnly?: boolean;
-  settings?: ModelSettings;
-};
-
-type ListedCredential = Pick<
-  ModelCredential,
-  | "id"
-  | "provider"
-  | "authKind"
-  | "modelLabels"
-  | "modelSettingsReadOnly"
-  | "modelId"
-  | "enabledModelIds"
-  | "modelSettings"
-  | "maxTokens"
-  | "contextWindow"
->;
-type ListedEntry = Pick<
-  ModelCatalogEntry,
-  "provider" | "id" | "label" | "placeholder" | "credentialIds" | "live"
->;
-
-/** Every model a connection can run: a compatible or CLI connection's enabled ones, else its catalog's. */
-function servedModels(credential: ListedCredential, catalog: readonly ListedEntry[]) {
-  return credential.provider === OPENAI_COMPATIBLE_PROVIDER_ID || credential.authKind === "cli"
-    ? (credential.enabledModelIds ?? (credential.modelId ? [credential.modelId] : [])).map(
-        (id) => ({ id, label: credential.modelLabels?.[id] ?? id, entry: undefined }),
-      )
-    : catalog
-        .filter(
-          (entry) =>
-            canonicalPiProviderId(entry.provider) === canonicalPiProviderId(credential.provider) &&
-            !entry.placeholder &&
-            (!entry.credentialIds || entry.credentialIds.includes(credential.id)),
-        )
-        .map((entry) => ({ id: entry.id, label: entry.label, entry }));
-}
-
-/** Whether the connection can still run the model, whether or not it has settings to show. */
-export function connectionServesModel(
-  credential: ListedCredential,
-  catalog: readonly ListedEntry[],
-  modelId: string,
-): boolean {
-  return servedModels(credential, catalog).some((model) => model.id === modelId);
-}
-
-/**
- * Whether a model on this connection has settings someone may need: any model on a compatible
- * server, one its provider lists that the catalog cannot describe, or one already carrying its
- * own limits or the connection-wide ones saved before models had their own.
- */
-export function modelSettingsEditable(
-  credential: Pick<
-    ModelCredential,
-    "provider" | "modelSettings" | "maxTokens" | "contextWindow" | "modelSettingsReadOnly"
-  >,
-  entry: Pick<ModelCatalogEntry, "live"> | undefined,
-  modelId: string,
-): boolean {
-  if (credential.modelSettingsReadOnly) return false;
-  return (
-    credential.provider === OPENAI_COMPATIBLE_PROVIDER_ID ||
-    entry?.live === true ||
-    modelHasOwnSettings(credential, modelId) ||
-    credential.maxTokens !== undefined ||
-    credential.contextWindow !== undefined
-  );
-}
-
-/**
- * The models on a connection whose settings someone may need to set (`modelSettingsEditable`).
- * Models with their own settings come first, then a catalog's newest first.
- */
-export function connectionModels(
-  credential: ListedCredential,
-  catalog: readonly ListedEntry[],
-): ConnectionModel[] {
-  if (credential.modelSettingsReadOnly)
-    return servedModels(credential, catalog).map(({ id, label }) => ({
-      id,
-      label,
-      readOnly: true,
-    }));
-  const models = servedModels(credential, catalog)
-    .filter((model) => modelSettingsEditable(credential, model.entry, model.id))
-    .map(({ id, label }) => ({
-      id,
-      label,
-      ...(modelHasOwnSettings(credential, id) ? { settings: credential.modelSettings?.[id] } : {}),
-    }));
-  const ordered =
-    credential.provider === OPENAI_COMPATIBLE_PROVIDER_ID ? models : newestModelsFirst(models);
-  return [
-    ...ordered.filter((model) => model.settings),
-    ...ordered.filter((model) => !model.settings),
-  ];
-}
-
 /**
  * The values a model runs with when its fields are left empty. `runs` is what the server says a
  * compatible model runs with (`modelDefaults`).
@@ -204,6 +98,15 @@ export function modelSettingsDefaults(
   return { contextWindow: entry?.contextWindow, maxTokens: entry?.maxTokens };
 }
 
+function ownModelThinkingLevels(
+  credential: Pick<ModelCredential, "modelThinkingLevels"> | undefined,
+  modelId: string | null | undefined,
+): ThinkingLevel[] | undefined {
+  if (!credential?.modelThinkingLevels || !modelId) return undefined;
+  if (!Object.hasOwn(credential.modelThinkingLevels, modelId)) return undefined;
+  return credential.modelThinkingLevels[modelId];
+}
+
 /**
  * The settings a model on this connection runs with: its own, else the values that were saved
  * for the whole connection before models had their own. Image input and thinking fall back to
@@ -215,9 +118,17 @@ export function credentialModelSettings(
 ): ModelSettings {
   const saved = savedModelSettings(credential, modelId);
   const runs = credential.modelDefaults?.[modelId];
+  const probedReasoning =
+    runs?.reasoning === undefined && (ownModelThinkingLevels(credential, modelId)?.length ?? 0) > 0
+      ? true
+      : undefined;
   return {
     ...(runs?.images !== undefined ? { images: runs.images } : {}),
-    ...(runs?.reasoning !== undefined ? { reasoning: runs.reasoning } : {}),
+    ...(runs?.reasoning !== undefined
+      ? { reasoning: runs.reasoning }
+      : probedReasoning !== undefined
+        ? { reasoning: probedReasoning }
+        : {}),
     ...saved,
   };
 }
@@ -251,6 +162,10 @@ export function modelThinkingLevels(
       credentialModelSettings(credential, modelId).reasoning ?? entry.defaultCapabilities.reasoning;
     return reasoning ? (entry.defaultCapabilities.thinkingLevels ?? []) : ["off"];
   }
+  const probedLevels = ownModelThinkingLevels(credential, modelId);
+  if (probedLevels?.length) {
+    return [...probedLevels];
+  }
   if (credential?.provider !== OPENAI_COMPATIBLE_PROVIDER_ID || !modelId)
     return entry?.thinkingLevels ?? [];
   return credentialModelSettings(credential, modelId).reasoning
@@ -260,16 +175,20 @@ export function modelThinkingLevels(
 
 /**
  * The levels a model's settings may pick for it to think at, "off" first: the ones a listed model
- * borrows from the catalog, else the ones its live entry offers, else its endpoint's.
+ * borrows from the catalog, else the ones its live entry or CLI offers, else its endpoint's.
  */
 export function modelSettingsThinkingLevels(
-  credential: Pick<ModelCredential, "apiProtocol">,
+  credential: Pick<ModelCredential, "apiProtocol" | "modelThinkingLevels">,
   entry: Pick<ModelCatalogEntry, "defaultCapabilities" | "thinkingLevels"> | undefined,
+  modelId?: string,
 ): ThinkingLevel[] {
+  const probed = ownModelThinkingLevels(credential, modelId);
   const levels =
     (entry?.defaultCapabilities
       ? entry.defaultCapabilities.thinkingLevels
-      : entry?.thinkingLevels) ?? compatibleThinkingLevels(credential.apiProtocol);
+      : entry?.thinkingLevels) ??
+    probed ??
+    compatibleThinkingLevels(credential.apiProtocol);
   return ["off", ...levels.filter((level) => level !== "off")];
 }
 

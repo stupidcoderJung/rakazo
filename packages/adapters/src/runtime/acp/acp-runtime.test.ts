@@ -763,6 +763,32 @@ describe("acpAgentRuntime", () => {
     }
   });
 
+  it.each([3, 4])("checks ownership before configuration write at step %i", async (denyAt) => {
+    let starts = 0;
+    const runtime = acpAgentRuntime(fallback, descriptor(), {
+      ownerAgent: async () => ({
+        descriptor: descriptor({ sessionMeta: () => ({ fake: { thinkingLevels: true } }) }),
+        start: async (write) => {
+          if (++starts === denyAt) throw new ClientError("FORBIDDEN", "Revoked");
+          return write();
+        },
+      }),
+    });
+    const { error } = await collect(
+      runtime,
+      request({
+        model: {
+          ...request().model,
+          thinkingLevel: "low",
+          cliProfile: { ownerId: "user", profileId: "profile", secretId: "fixture" },
+        },
+      }),
+    );
+    expect(error).toMatchObject({ code: "FORBIDDEN" });
+    expect(requests("session/set_config_option")).toHaveLength(denyAt - 3);
+    expect(requests("session/prompt")).toHaveLength(0);
+  });
+
   it("drops unsent context when authorization fails before prompt dispatch", async () => {
     let starts = 0;
     const runtime = acpAgentRuntime(fallback, descriptor(), {
@@ -1314,5 +1340,69 @@ describe("probeAcpAgent", () => {
 
     expect(err).toBeInstanceOf(ConnectionSetupError);
     expect((err as Error).message).toContain("Run `fake-cli login` first.");
+  });
+
+  it("collects per-model thought_level options when the CLI advertises them", async () => {
+    const result = await probeAcpAgent(
+      descriptor({
+        sessionMeta: () => ({ fake: { thinkingLevels: true } }),
+      }),
+    );
+
+    expect(result).toEqual({
+      models: [
+        {
+          id: "fake/default",
+          label: "Default",
+          thinkingLevels: ["low", "medium", "high", "xhigh"],
+        },
+        { id: "fake/large", label: "Large", thinkingLevels: ["low", "medium", "high"] },
+        { id: "fake/plain", label: "Plain", thinkingLevels: [] },
+      ],
+      defaultModelId: "fake/default",
+    });
+  });
+
+  it("applies the requested or clamped thought_level option on a turn", async () => {
+    const runtime = acpAgentRuntime(
+      fallback,
+      descriptor({
+        sessionMeta: () => ({ fake: { thinkingLevels: true } }),
+      }),
+      { accessCheck: allowed },
+    );
+
+    // fake/large offers low/medium/high and defaults to high; requesting max clamps to high (no-op).
+    await collect(
+      runtime,
+      request({
+        model: {
+          provider: "fake-agent",
+          id: "fake/large",
+          thinkingLevel: "max",
+        },
+      }),
+    );
+
+    expect(requests("session/set_config_option").map((entry) => entry.params)).toEqual([
+      expect.objectContaining({ configId: "model", value: "fake/large" }),
+    ]);
+
+    // Switching to low sends thought_level after selecting the model.
+    await collect(
+      runtime,
+      request({
+        runId: "run-low",
+        model: {
+          provider: "fake-agent",
+          id: "fake/large",
+          thinkingLevel: "low",
+        },
+      }),
+    );
+    expect(requests("session/set_config_option").at(-1)?.params).toMatchObject({
+      configId: "thought_level",
+      value: "low",
+    });
   });
 });
