@@ -12,11 +12,16 @@ import type { Prisma } from "@rakazo/db";
 import { accountPreferencesChangesScope, runAsSystem } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import type { RouterDeps } from "../router.js";
-import { modelConnectionTarget, releaseHeldModelRoutines } from "./model-credentials.js";
+import {
+  modelConnectionTarget,
+  probedThinkingLevels,
+  releaseHeldModelRoutines,
+} from "./model-credentials.js";
 
 export function cliCatalog({ models }: Awaited<ReturnType<typeof probeOwnerCliModels>>) {
   return {
     enabledModelIds: models.map(({ id }) => id),
+    modelThinkingLevels: probedThinkingLevels(models),
     modelLabels: Object.fromEntries(models.map(({ id, label }) => [id, label])),
   };
 }

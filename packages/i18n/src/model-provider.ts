@@ -1,8 +1,9 @@
 import { i18n } from "@lingui/core";
-import { ph, t } from "@lingui/core/macro";
 import type { ModelCatalogEntry } from "@rakazo/contracts";
 import { organizationModelProviders, providerDisplayName } from "@rakazo/contracts";
 import { popularModelProvidersFirst } from "@rakazo/core";
+
+import { modelRefreshMessage } from "./model-refresh.js";
 
 export function localizeModelEntry<
   T extends Pick<ModelCatalogEntry, "provider" | "subscriptionName" | "subscriptionNameId">,
@@ -38,17 +39,15 @@ export function organizationProviderChoices(catalog: readonly ModelCatalogEntry[
   );
 }
 
-export function modelRefreshNotice(affectedNames: string[]) {
-  return affectedNames.length
-    ? t`Choose another model for ${ph({ names: affectedNames.join(", ") })}.`
-    : t`Saved.`;
-}
-
 export function modelApiKeyAdvice(): string {
   return i18n._({
     id: "Use a dedicated API key and set a spending limit with your provider if available.",
     message: "Use a dedicated API key and set a spending limit with your provider if available.",
   });
+}
+
+export function modelRefreshNotice(affectedNames: string[]) {
+  return i18n._(modelRefreshMessage(affectedNames));
 }
 
 export function cliSelfHostSetupAdvice(): string {

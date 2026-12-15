@@ -615,7 +615,7 @@ describe("model credential persistence", () => {
       const discard = vi.fn(async () => undefined);
       const login = vi.spyOn(adapters, "signInOwnerCli").mockResolvedValue({
         profileId: "00000000-0000-4000-8000-000000000001",
-        models: [{ id: "model", label: "Fixture" }],
+        models: [{ id: "model", label: "Fixture", thinkingLevels: ["low", "high"] }],
         claim: vi.fn(),
         verifyProfile: vi.fn(),
         discard,
@@ -640,7 +640,10 @@ describe("model credential persistence", () => {
         persist.mockRejectedValue(new ClientError("BAD_REQUEST", message));
       else {
         Object.assign(deps, { jobs: { cancelIn: vi.fn() } });
-        Object.assign(tx, { $queryRaw: async () => [], routine: { findFirst: async () => null } });
+        Object.assign(tx, {
+          $queryRaw: async () => [],
+          routine: { findFirst: async () => null, findMany: async () => [] },
+        });
         publishSpaceChange.mockImplementationOnce(() => {
           throw new Error("offline");
         });
@@ -657,7 +660,8 @@ describe("model credential persistence", () => {
         await call(handler, "models/beginOAuth", {
           provider,
           credentialId,
-          makeDefault: outcome === "refused",
+          makeDefault: outcome === "refused" || outcome === "saved",
+          thinkingLevel: "high",
         });
         const save = await begin.mock.calls[0]![0].cliLogin(vi.fn(), new AbortController().signal);
         if (outcome === "superseded") {
@@ -671,6 +675,12 @@ describe("model credential persistence", () => {
         } else {
           const complete = vi.fn();
           const saved = await save(complete);
+          expect(tx.userModelPreference.upsert).toHaveBeenCalledWith(
+            expect.objectContaining({ update: { modelId: "model", thinkingLevel: "high" } }),
+          );
+          expect(adapters.parseModelSecret(persist.mock.calls[0]![2].plaintext)).toMatchObject({
+            modelThinkingLevels: { model: ["low", "high"] },
+          });
           expect(complete).toHaveBeenCalledWith(expect.anything(), saved);
           expect(publishSpaceChange).toHaveBeenCalledOnce();
           expect(discard).not.toHaveBeenCalled();

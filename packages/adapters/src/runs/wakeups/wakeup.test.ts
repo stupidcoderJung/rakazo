@@ -80,28 +80,102 @@ describe("InMemoryJobQueue", () => {
     replaceKey: "cli.owner.cleanup:fixture",
   };
 
-  it("runs and cancels cleanups without worker tables on a Prisma-only database", async () => {
-    const query = vi.fn(async (_sql: TemplateStringsArray) => [{ installed: false }]);
-    const queue = new InMemoryJobQueue({ $queryRaw: query } as unknown as PrismaClient);
+  it("recovers a peer's committed cleanup after a failed scan without restarting", async () => {
+    vi.useFakeTimers();
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce([{ installed: false }])
+      .mockResolvedValueOnce([])
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue([
+        {
+          key: cleanup.replaceKey,
+          job: { payload: cleanup.payload, attempts: 0, maxAttempts: 25 },
+        },
+      ]);
+    const db = {
+      $queryRaw: query,
+      $executeRaw: vi.fn().mockResolvedValue(1),
+    } as unknown as PrismaClient;
+    const queue = new InMemoryJobQueue(db);
     const target = handlers();
     await queue.start(target);
-    await queue.enqueue(cleanup);
-    await queue.cancel(cleanup.replaceKey);
-    await queue.enqueueIn({} as JobTransaction, cleanup);
+    await vi.advanceTimersByTimeAsync(120000);
     await queue.awaitIdle();
     expect(target["cli.profile.cleanup"]).toHaveBeenCalledOnce();
-    await queue.cancelIn({} as JobTransaction, cleanup.replaceKey);
-    expect(queue.failureCounts()).toEqual([]);
-    expect(query).toHaveBeenCalledOnce();
-    expect(query.mock.calls[0]?.[0]).toEqual(
-      expect.arrayContaining([expect.stringContaining("to_regclass")]),
-    );
     await queue.close();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("recovers a transactional cleanup on a Prisma-only restart and retries through an outage", async () => {
+    vi.useFakeTimers();
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce([{ installed: false }])
+      .mockResolvedValueOnce([]);
+    const execute = vi
+      .fn()
+      .mockResolvedValueOnce(1)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(1);
+    const db = { $queryRaw: query, $executeRaw: execute } as unknown as PrismaClient;
+    const tx = { $executeRawUnsafe: vi.fn() };
+    const first = new InMemoryJobQueue(db);
+    const target = handlers();
+    await first.start(target);
+    const availableAt = new Date(Date.now() + 60000);
+    await first.enqueueIn(tx, { ...cleanup, availableAt });
+    await first.close();
+    expect(tx.$executeRawUnsafe).toHaveBeenCalledWith(
+      expect.stringContaining("INSERT INTO cli_profile_cleanups"),
+      cleanup.replaceKey,
+      expect.any(String),
+    );
+    const job = JSON.parse(tx.$executeRawUnsafe.mock.calls[0]![2]);
+    expect(job).toMatchObject({
+      availableAt: availableAt.toISOString(),
+      attempts: 0,
+      maxAttempts: 25,
+    });
+    query
+      .mockResolvedValueOnce([{ installed: false }])
+      .mockResolvedValueOnce([{ key: cleanup.replaceKey, job }]);
+    const second = new InMemoryJobQueue(db);
+    const remove = vi
+      .fn()
+      .mockRejectedValueOnce(new RetryJobLaterError(60000, { held: true }))
+      .mockResolvedValue(undefined);
+    target["cli.profile.cleanup"] = remove;
+    await second.start(target);
+    await second.awaitIdle();
+    expect(remove).not.toHaveBeenCalled();
+    vi.setSystemTime(availableAt);
+    await second.awaitIdle();
+    expect(remove).toHaveBeenCalledOnce();
+    expect(second.failureCounts()).toHaveLength(1);
+    // The retry write failed. Only the persisted lease can be recovered.
+    const leased = JSON.parse(execute.mock.calls[0]![1]);
+    query.mockResolvedValue([{ key: cleanup.replaceKey, job: leased }]);
+    vi.setSystemTime(new Date(leased.availableAt));
+    await vi.advanceTimersByTimeAsync(60_000);
+    await second.awaitIdle();
+    expect(remove).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenLastCalledWith(
+      expect.arrayContaining([expect.stringContaining("DELETE FROM cli_profile_cleanups")]),
+      cleanup.replaceKey,
+      execute.mock.calls[2]![1],
+    );
+    await second.cancelIn(tx, cleanup.replaceKey);
+    expect(tx.$executeRawUnsafe).toHaveBeenLastCalledWith(
+      expect.stringContaining("DELETE FROM cli_profile_cleanups"),
+      cleanup.replaceKey,
+    );
+    await second.close();
   });
 
   it("persists the remaining cleanup budget and deadline across restarts", async () => {
     vi.useFakeTimers();
-    const update = vi.fn(async () => 1);
+    const update = vi.fn().mockResolvedValue(1);
     const row = {
       key: cleanup.replaceKey,
       payload: cleanup.payload,
@@ -114,11 +188,13 @@ describe("InMemoryJobQueue", () => {
       throw new RetryJobLaterError(60000);
     };
     for (const attempts of [2, 3]) {
+      update.mockClear();
       const queue = new InMemoryJobQueue({
         $queryRaw: vi
           .fn()
           .mockResolvedValueOnce([{ installed: true }])
-          .mockResolvedValue([row]),
+          .mockResolvedValueOnce([row])
+          .mockResolvedValue([]),
         $executeRaw: update,
       } as unknown as PrismaClient);
       await queue.start(target);
@@ -130,6 +206,8 @@ describe("InMemoryJobQueue", () => {
         next.toISOString(),
         row.key,
         JSON.stringify(row.payload),
+        attempts - 1,
+        update.mock.calls[0]?.at(2),
       );
       expect(queue.failureCounts()).toHaveLength(attempts === 3 ? 1 : 0);
       await queue.close();
@@ -141,7 +219,7 @@ describe("InMemoryJobQueue", () => {
 
   it("acknowledges only the original cleanup when its handler queues a replacement", async () => {
     const backups: string[] = [];
-    const acknowledge = vi.fn();
+    const acknowledge = vi.fn().mockResolvedValue(1);
     const queue = new InMemoryJobQueue({
       $queryRaw: vi
         .fn()
@@ -159,7 +237,13 @@ describe("InMemoryJobQueue", () => {
     await queue.awaitIdle();
     expect(backups).toHaveLength(2);
     expect(backups[0]).not.toEqual(backups[1]);
-    expect(acknowledge).toHaveBeenCalledWith(expect.anything(), cleanup.replaceKey, backups[0]);
+    expect(acknowledge).toHaveBeenCalledWith(
+      expect.anything(),
+      cleanup.replaceKey,
+      backups[0],
+      0,
+      expect.any(String),
+    );
     await queue.close();
   });
 

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { SecretStore } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
-import type { Actor, ModelSettings } from "@rakazo/contracts";
+import type { Actor, ModelSettings, ThinkingLevel } from "@rakazo/contracts";
 import {
   ConnectionSetupError,
   canonicalPiProviderId,
@@ -81,7 +81,7 @@ export function isCatalogModelChoice(provider: string, modelId: string) {
 }
 
 async function credentialLiveListsModel(
-  prisma: PrismaClient,
+  prisma: Prisma.TransactionClient,
   secrets: Pick<SecretStore, "load">,
   userId: string,
   secretId: string,
@@ -1084,7 +1084,8 @@ export async function prepareAllowedThinkingLevels(
   enabledModelIds?: string[];
   storedEnabledModelIds?: string[];
 }> {
-  if (provider !== OPENAI_COMPATIBLE_PROVIDER_ID) {
+  const isPersonalCli = connectablePersonalCli(provider) !== undefined;
+  if (provider !== OPENAI_COMPATIBLE_PROVIDER_ID && !isPersonalCli) {
     return {
       allowed: listPiCatalog().find(
         (item) => item.provider === canonicalPiProviderId(provider) && item.id === modelId,
@@ -1099,13 +1100,30 @@ export async function prepareAllowedThinkingLevels(
     modelId,
     resolution,
   );
-  if (!credential) return { allowed: ["off"] };
+  if (!credential) return { allowed: isPersonalCli ? undefined : ["off"] };
   const secret = await loadStoredModelSecret(
     deps.prisma,
     deps.secretStore,
     actor.userId,
     credential.secretId,
   );
+  if (isPersonalCli) {
+    let parsed: StoredModelSecret | undefined;
+    if (secret.status === "loaded") {
+      try {
+        parsed = parseModelSecret(secret.plaintext);
+      } catch {
+        // Unreadable connections must not advertise reasoning support.
+      }
+    }
+    return {
+      allowed: cliThinkingLevels(parsed, modelId),
+      secret:
+        secret.status === "missing"
+          ? undefined
+          : { id: credential.secretId, ciphertext: secret.ciphertext },
+    };
+  }
   return {
     ...compatibleThinkingLevels(
       credential,
@@ -1117,6 +1135,22 @@ export async function prepareAllowedThinkingLevels(
         ? undefined
         : { id: credential.secretId, ciphertext: secret.ciphertext },
   };
+}
+
+/**
+ * Thinking levels probed for `modelId` on a personal CLI connection: the model's own levels when
+ * probed, `"off"` when the model was probed and offered none, and undefined when the model was
+ * not probed (or the connection predates probing).
+ */
+export function cliThinkingLevels(
+  secret: StoredModelSecret | undefined,
+  modelId: string,
+): ThinkingLevel[] | undefined {
+  if (secret?.kind !== "cli" || !secret.modelThinkingLevels) return undefined;
+  const key = modelId.trim();
+  if (!Object.hasOwn(secret.modelThinkingLevels, key)) return undefined;
+  const levels = secret.modelThinkingLevels[key] ?? [];
+  return levels.length > 0 ? [...levels] : ["off"];
 }
 
 /**
@@ -1153,7 +1187,7 @@ export function compatibleThinkingLevels(
 }
 
 export async function validateConnectedModelChoice(
-  prisma: PrismaClient,
+  prisma: Prisma.TransactionClient,
   secretStore: Pick<SecretStore, "load">,
   actor: Pick<Actor, "userId" | "spaceId">,
   provider: string,
@@ -1189,7 +1223,7 @@ export async function validateConnectedModelChoice(
 }
 
 async function validateSelectedModelChoice(
-  prisma: PrismaClient,
+  prisma: Prisma.TransactionClient,
   secretStore: Pick<SecretStore, "load">,
   actor: Pick<Actor, "userId" | "spaceId">,
   provider: string,
@@ -1385,7 +1419,7 @@ export function pinnedModelCredentialError(
  * A personal connection takes precedence over hosted credits in every funding mode.
  */
 export async function hasHostedModelCredits(
-  prisma: PrismaClient,
+  prisma: Prisma.TransactionClient,
   scope: { userId: string; spaceId: string },
   provider: string,
   allowPersonal = false,

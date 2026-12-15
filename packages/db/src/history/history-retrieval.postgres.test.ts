@@ -94,8 +94,8 @@ postgres("history retrieval (PostgreSQL)", () => {
         { includeToolHistory: false, inboundSources: [{ runId: "delayed-run", messageId }] },
       );
     expect((await delayed("single")).firstSiblingSeq).toBeUndefined();
-    expect((await delayed("split")).firstSiblingSeq).toBeDefined();
-    expect((await delayed("other")).firstSiblingSeq).toBeDefined();
+    expect((await delayed("split")).firstSiblingSeq).toBe(3);
+    expect((await delayed("other")).firstSiblingSeq).toBe(2);
   });
 
   it("hides sibling deliveries from search, direct reads and adjacent messages after assignment", async () => {
@@ -217,6 +217,15 @@ postgres("history retrieval (PostgreSQL)", () => {
       .soft(await inboundHistorySources(prisma, cloud))
       .toEqual([{ runId: "other-turn", messageId: "own" }]);
     await pool.query(`UPDATE cloud_agents SET "messageId" = 'queued-reply' WHERE id = 'agent'`);
+    // An older worker advanced the generation without recording the reply run.
+    await pool.query(`UPDATE runs SET "delegatedFromRunId" = NULL WHERE id = 'cloud-return'`);
+    expect
+      .soft(await inboundHistorySources(prisma, cloud))
+      .toEqual([{ runId: "assigned", messageId: "new-event" }]);
+    expect.soft(ids(await readHistory(prisma, target, { messageId: "cloud-reply" }))).toEqual([]);
+    await pool.query(
+      `UPDATE runs SET "delegatedFromRunId" = 'other-turn' WHERE id = 'cloud-return'`,
+    );
     const inboundSources = await inboundHistorySources(prisma, cloud);
     const both = await loadRunHistory(prisma, cloud, 15, undefined, undefined, {
       includeToolHistory: false,

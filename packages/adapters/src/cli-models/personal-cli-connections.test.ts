@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { hash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -396,10 +397,13 @@ describe("cliModelRuntime", () => {
     "turn",
     "stop",
     "retry",
+    "expired",
     "ticket",
     "archive",
     "archived sum",
     "catalog",
+    "retained",
+    "replaced",
     "routine",
   ];
   it.skipIf(process.platform !== "linux").each(dispatchCases)(
@@ -421,6 +425,7 @@ describe("cliModelRuntime", () => {
         let archived = false;
         let status = "running";
         let fence = 3;
+        let leaseExpiresAt = new Date(Date.now() + 300_000);
         let botLocked = false;
         let refreshed = false;
         let deleted = false;
@@ -430,7 +435,8 @@ describe("cliModelRuntime", () => {
             expect(botLocked).toBe(true);
             expect(sql).toContain("JOIN secrets");
             expect(sql).toContain("FOR SHARE OF c, u, s");
-            return [{ version: refreshed ? "new" : "original" }];
+            const ciphertext = refreshed ? "new" : "original";
+            return [{ ciphertext }];
           }
           if (sql.includes("FROM routines")) {
             expect(sql).toContain("FOR SHARE");
@@ -444,6 +450,7 @@ describe("cliModelRuntime", () => {
             expect(sql).toContain('"leaseFence" =');
             expect(values).toEqual(["run-1", "worker", 3]);
             if (status !== "running" || values[2] !== fence) return [];
+            return [{ leaseExpiresAt }];
           }
           if (sql.includes("page_revision_requests")) {
             expect(currentDbContext()?.kind).toBe("system");
@@ -485,7 +492,20 @@ describe("cliModelRuntime", () => {
         const runtime = cliModelRuntime(
           { defaultProvider: "fixture", defaultModel: "default", deploymentModelConfigured: false },
           fallback,
-          { prisma, billingEnabled: false },
+          {
+            prisma,
+            billingEnabled: false,
+            secretStore: {
+              load: async (ref: string) => {
+                expect(ref).toBe("new");
+                return serializeModelSecret({
+                  kind: "cli",
+                  profileId: kind === "replaced" ? "other" : "fixture",
+                  enabledModelIds: kind === "catalog" ? ["other-model"] : ["gemini-3-pro"],
+                });
+              },
+            },
+          },
         );
         const request = sampleRequest(ANTIGRAVITY_CLI_PROVIDER_ID);
         request.model.connectionId = "connection";
@@ -493,7 +513,7 @@ describe("cliModelRuntime", () => {
           ownerId: "member",
           profileId: "fixture",
           secretId: "sealed",
-          catalogVersion: "original",
+          catalogVersion: hash("sha256", "original"),
         };
         if (kind === "summary" || kind === "archived sum") {
           request.auxiliaryResource = {
@@ -528,7 +548,8 @@ describe("cliModelRuntime", () => {
               else if (kind === "archive" || kind === "archived sum") archived = true;
               else if (kind === "stop") status = "cancelled";
               else if (kind === "retry") fence++;
-              else if (kind === "catalog") refreshed = true;
+              else if (kind === "expired") leaseExpiresAt = new Date(0);
+              else if (["catalog", "retained", "replaced"].includes(kind)) refreshed = true;
               else if (kind === "routine") deleted = true;
               else member = false;
             }
@@ -545,9 +566,14 @@ describe("cliModelRuntime", () => {
           notify: vi.fn(),
           stop: vi.fn(),
         }));
-        await expect(run()).rejects.toMatchObject({ kind: "FORBIDDEN" });
+        if (kind === "retained") {
+          await run();
+          expect(calls).toContain("session/prompt");
+        } else {
+          await expect(run()).rejects.toMatchObject({ kind: "FORBIDDEN" });
+          expect(calls).not.toContain("session/prompt");
+        }
         expect(calls).toContain("session/new");
-        expect(calls).not.toContain("session/prompt");
       } finally {
         start.mockRestore();
         await rm(root, { recursive: true, force: true });
