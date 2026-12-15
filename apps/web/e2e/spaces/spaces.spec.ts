@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { LAB_FEATURES } from "@rakazo/contracts";
 import {
   captureScreenshot,
   completeOnboarding,
@@ -224,7 +225,7 @@ test("deleting every bot leaves an empty space instead of a new Chief", async ({
   expect(await rpc<unknown[]>(page, "bots/list", {})).toEqual([]);
 });
 
-test("the space Calendar shows Spanish weekdays and all-day entry details", async ({
+test("the Spanish calendar respects availability and localizes all-day entries", async ({
   page,
 }, testInfo) => {
   await signup(page, `calendar-es-${Date.now()}@rakazo.test`, "password12", "Calendar Tester");
@@ -247,7 +248,16 @@ test("the space Calendar shows Spanish weekdays and all-day entry details", asyn
     };
   });
   const title = "Jornada de planificación";
-  await rpc(page, "calendar/createEntry", { title, startsAt, allDay: true, status: "planned" });
+  const entryInput = { title, startsAt, allDay: true, status: "planned" };
+  // Account archives cannot carry calendar data yet. A preference must not bypass that restriction.
+  if (!LAB_FEATURES.includes("calendar")) {
+    const response = await page.request.post("/rpc/calendar/createEntry", {
+      data: { json: entryInput },
+    });
+    expect(response.status()).toBe(403);
+    return;
+  }
+  await rpc(page, "calendar/createEntry", entryInput);
   await page.goto("/app/calendar");
   await expect(page.getByRole("heading", { name: "Calendario", exact: true })).toBeVisible();
 

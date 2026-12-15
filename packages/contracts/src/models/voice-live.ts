@@ -12,7 +12,9 @@ export function buildLiveVoiceWsUrl(params: {
   spaceId?: string | null;
   language?: string;
 }): string {
-  const base = params.baseUrl.replace(/\/+$/, "");
+  let end = params.baseUrl.length;
+  while (end > 0 && params.baseUrl[end - 1] === "/") end--;
+  const base = params.baseUrl.slice(0, end);
   const wsBase = base.startsWith("https://")
     ? `wss://${base.slice("https://".length)}`
     : base.startsWith("http://")

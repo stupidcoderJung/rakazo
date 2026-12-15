@@ -50,14 +50,14 @@ describe("mobile live voice client", () => {
   it("builds a wss URL with space and language params", () => {
     expect(
       liveVoiceWsUrl({
-        apiBase: "https://app.rakazo.com/",
+        apiBase: "https://app.rakazo.com/prefix///",
         botId: "bot-1",
         callId: "call-1",
         spaceId: "space-1",
         language: "en-US",
       }),
     ).toBe(
-      "wss://app.rakazo.com/api/voice/live?botId=bot-1&callId=call-1&spaceId=space-1&language=en-US",
+      "wss://app.rakazo.com/prefix/api/voice/live?botId=bot-1&callId=call-1&spaceId=space-1&language=en-US",
     );
   });
 
