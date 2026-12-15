@@ -25,17 +25,6 @@ export type PiOAuthConnected = {
  *  process that holds the provider exchange, after the request that started it has ended. */
 export type PiOAuthPersist<T> = (login: PiOAuthConnected) => Promise<T>;
 
-export type PiOAuthComplete =
-  | { status: "pending" }
-  | { status: "connected"; provider: string }
-  /** The provider is known once a session existed, so the failure can be attributed. */
-  | { status: "error"; error: string; provider?: string };
-
-export type PiOAuthFinish<T> =
-  | { status: "pending" }
-  | { status: "connected"; value: T; provider: string }
-  | { status: "error"; error: string; provider?: string };
-
 export type PiOAuthBegin = ModelOAuthBegin;
 
 type WithoutLogin<T> = T extends unknown ? Omit<T, "loginId" | "provider"> : never;
