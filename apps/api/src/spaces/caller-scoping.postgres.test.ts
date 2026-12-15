@@ -237,7 +237,7 @@ describePostgres("caller and tenant scoping (PostgreSQL)", () => {
       data: { role: "member" },
     });
     const sharedBot = await bot(spaceId, userB, { name: "Shared" });
-    await bot(other, userB, { name: "Separate Space" });
+    await bot(spaceId, userB, { name: "Restricted", access: "selected" });
     await bot(spaceId, userA, { name: "Archived", archivedAt: new Date() });
     await bot(spaceId, userA, { name: "Pinned", ...TEXT_ONLY });
     const routine = { ...member, botId: sharedBot.id, prompt: "fixture", crons: [] };
@@ -313,6 +313,7 @@ describePostgres("caller and tenant scoping (PostgreSQL)", () => {
     const deps = {
       prisma: runtime.prisma,
       secrets: {
+        put: async (ciphertext: string) => ({ ciphertext }),
         load: async () =>
           JSON.stringify({ kind: "cli", profileId: "fixture", enabledModelIds: ["old"] }),
       },
@@ -331,7 +332,32 @@ describePostgres("caller and tenant scoping (PostgreSQL)", () => {
     await bot(other, userB, pin);
     const teammate = await bot(defaultSpaceId, userB, { ...pin, archivedAt: new Date() });
     await expect(reconnect()).resolves.toBeUndefined();
-    await system.bot.update({ where: { id: teammate.id }, data: { archivedAt: null } });
+    await system.bot.update({
+      where: { id: teammate.id },
+      data: { archivedAt: null, access: "selected" },
+    });
+    // Space owners can see a restricted bot. Other members need the bot shared with them.
+    await expect(reconnect()).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await system.spaceMember.update({
+      where: { spaceId_userId: { spaceId: defaultSpaceId, userId: userA } },
+      data: { role: "member" },
+    });
+    const refresh = () =>
+      runAsTenant(actor, () =>
+        refreshCliModels(
+          deps,
+          actor,
+          { provider, credentialId: current.id },
+          undefined,
+          async () => ({ models: [{ id: "new", label: "New" }] }),
+        ),
+      );
+    expect.soft((await refresh()).affectedNames).toEqual([]);
+    await expect.soft(reconnect()).resolves.toBeUndefined();
+    await system.botMember.create({
+      data: { spaceId: defaultSpaceId, userId: userA, botId: teammate.id },
+    });
+    expect((await refresh()).affectedNames).toEqual([teammate.name]);
     await expect(reconnect()).rejects.toMatchObject({ code: "BAD_REQUEST" });
     // A teammate's preferred login cannot run this member's turn either.
     const teammateLogin = await login(userB);

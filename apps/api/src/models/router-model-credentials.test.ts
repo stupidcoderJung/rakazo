@@ -1622,7 +1622,8 @@ describe("model disconnect", () => {
       name: "Shared",
       modelCredentialId: "login",
       userId: "owner",
-      conversationMode: "private",
+      access: "selected",
+      members: [{ role: "user" }],
       space: { memberships: [{ role: "member" }] },
     };
     const enqueueIn = vi.fn();

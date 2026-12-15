@@ -236,7 +236,17 @@ test("the Spanish calendar respects availability and localizes all-day entries",
   await page.getByRole("option", { name: "Español", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("lang", "es");
 
-  await rpc(page, "preferences/update", { labToggle: { feature: "calendar", enabled: true } });
+  if (LAB_FEATURES.includes("calendar")) {
+    await settings.getByTestId("settings-nav-labs").click();
+    const calendarLab = settings.getByTestId("lab-calendar-toggle");
+    await calendarLab.click();
+    await expect(calendarLab).toBeChecked();
+    await expect(calendarLab).toBeEnabled();
+    await page.keyboard.press("Escape");
+    await expect(settings).toBeHidden();
+  } else {
+    await rpc(page, "preferences/update", { labToggle: { feature: "calendar", enabled: true } });
+  }
   const { startsAt, weekdays } = await page.evaluate(() => {
     const now = new Date();
     const formatter = new Intl.DateTimeFormat("es", { weekday: "short" });
@@ -258,7 +268,7 @@ test("the Spanish calendar respects availability and localizes all-day entries",
     return;
   }
   await rpc(page, "calendar/createEntry", entryInput);
-  await page.goto("/app/calendar");
+  await page.getByTestId("app-rail").getByRole("link", { name: "Calendario", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Calendario", exact: true })).toBeVisible();
 
   const calendar = page.getByRole("main");
