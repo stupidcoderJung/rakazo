@@ -217,12 +217,7 @@ async function main() {
     provider: meetingProvider,
     meetings,
     calendar: meetingCalendar,
-  } = await createMeetingServices({
-    prisma,
-    jobs,
-    events,
-    webOrigin: env.webOrigin,
-  });
+  } = await createMeetingServices({ prisma, jobs, events, env });
   const phoneCalls = await configuredPhoneCalls({ prisma, events, jobs, realtime, notifications });
   const { executor, jobHandlers, messagingDelivery, teamChat } = createRunRuntime(env, connectors, {
     analytics,
@@ -230,8 +225,7 @@ async function main() {
     pageRevisionRuntime: new PiAgentRuntime(),
     mediaGeneration,
     meetingWork: meetingProvider && meetings.work.bind(meetings),
-    meetingCalendarSync:
-      meetingCalendar && (({ connectionId }) => meetingCalendar.sync(connectionId)),
+    meetingCalendar,
     prisma,
     runtime,
     // Live per-account Codex catalog; never refreshes or writes credentials.
@@ -287,6 +281,7 @@ async function main() {
     {
       prisma,
       secretStore: secrets,
+      phoneCalls,
       jobs,
       events,
       notifications,

@@ -76,6 +76,11 @@ export const ES_MESSAGES: Record<string, string> = {
   "Could not reach the update server.": "No se pudo conectar con el servidor de actualizaciones.",
 
   // Computer access
+  "Let your voice provider read and control {app} while you talk?":
+    "¿Permitir que tu proveedor de voz lea el contenido de {app} y controle la aplicación mientras hablas?",
+  "It will receive your audio and window text, and may see images of the whole app window.":
+    "Recibirá tu audio y el texto de la ventana y podrá ver imágenes de toda la ventana de la aplicación.",
+  "Start live control": "Iniciar control en vivo",
   "Allow local computer access?": "¿Permitir el acceso a la computadora local?",
   "Allow bots to use this computer?": "¿Permitir que los bots usen esta computadora?",
   "Let a bot browse through this computer?":
@@ -278,6 +283,8 @@ export const ES_MESSAGES: Record<string, string> = {
   "{name} was removed.": "{name} se eliminó.",
   "Move to Trash": "Trasladar a la papelera",
   "Can't read this part of the screen.": "No se puede leer esta parte de la pantalla.",
+  "Point and Ask works in other apps. Move Rakazo out of the way.":
+    "«Señalar y preguntar» funciona en otras aplicaciones. Mueve la ventana de Rakazo a un lado.",
   "Can't tell which window is on top here.": "No se puede saber qué ventana está delante aquí.",
   "Password fields can't be picked.": "Los campos de contraseña no se pueden seleccionar.",
   "Picking isn't available on this desktop. Press Enter to ask without picking.":

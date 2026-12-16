@@ -1,6 +1,6 @@
 import type { SecretStore } from "@rakazo/adapter-kit";
 import type { Prisma, PrismaClient } from "@rakazo/db";
-import { GUEST_ROLE, modelCredentialProviderFilter, organizationForMember } from "@rakazo/db";
+import { GUEST_ROLE, organizationForMember, personalModelIn } from "@rakazo/db";
 import { approvedModelCreditOffering, modelCreditOfferings } from "../model-credits/offerings.js";
 import { availableModelCreditOfferings } from "../model-credits/routing.js";
 import type { CatalogReads } from "../runtime/pi/models/pi-live-catalog.js";
@@ -46,7 +46,7 @@ export async function hasHostedModelCredits(
   if (credits?.mode !== "credits" && (!credits || credits.balanceMicros <= 0n)) return false;
   if (allowPersonal) return true;
   return !(await prisma.userModelCredential.findFirst({
-    where: { userId: scope.userId, provider: modelCredentialProviderFilter(provider) },
+    where: personalModelIn(scope, provider),
     select: { id: true },
   }));
 }

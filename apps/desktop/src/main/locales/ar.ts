@@ -73,6 +73,11 @@ export const AR_MESSAGES: Record<string, string> = {
   "Could not reach the update server.": "تعذّر الوصول إلى خادم التحديثات.",
 
   // Computer access
+  "Let your voice provider read and control {app} while you talk?":
+    "هل تسمح لمزوّد الخدمة الصوتية بقراءة محتوى {app} والتحكم فيه أثناء حديثك؟",
+  "It will receive your audio and window text, and may see images of the whole app window.":
+    "سيتلقى المزوّد صوتك ونص النافذة، وقد يرى صورًا لنافذة التطبيق بأكملها.",
+  "Start live control": "بدء التحكم المباشر",
   "Allow local computer access?": "هل تسمح بالوصول إلى الحاسوب المحلي؟",
   "Allow bots to use this computer?": "هل تسمح للبوتات باستخدام هذا الحاسوب؟",
   "Let a bot browse through this computer?": "هل تسمح لبوت بتصفح الويب عبر هذا الكمبيوتر؟",
@@ -264,6 +269,8 @@ export const AR_MESSAGES: Record<string, string> = {
   "{name} was removed.": "تمت إزالة {name}.",
   "Move to Trash": "نقل إلى سلة المهملات",
   "Can't read this part of the screen.": "تتعذر قراءة هذا الجزء من الشاشة.",
+  "Point and Ask works in other apps. Move Rakazo out of the way.":
+    "تعمل ميزة «أشِر واسأل» في التطبيقات الأخرى. حرّك نافذة Rakazo جانبًا.",
   "Can't tell which window is on top here.": "يتعذر معرفة النافذة التي في المقدمة هنا.",
   "Password fields can't be picked.": "لا يمكن اختيار حقول كلمات السر.",
   "Picking isn't available on this desktop. Press Enter to ask without picking.":

@@ -71,6 +71,11 @@ export const JA_MESSAGES: Record<string, string> = {
   "The update could not be completed. Try again later.":
     "アップデートを完了できませんでした。しばらくしてからもう一度お試しください。",
   "Could not reach the update server.": "アップデートサーバに接続できませんでした。",
+  "Let your voice provider read and control {app} while you talk?":
+    "会話中に音声サービスの提供元が {app} の内容を読み取り、操作することを許可しますか？",
+  "It will receive your audio and window text, and may see images of the whole app window.":
+    "音声とウィンドウ内のテキストが提供元に送信されます。アプリのウィンドウ全体の画像も提供元に表示される場合があります。",
+  "Start live control": "ライブ操作を開始",
   "Allow local computer access?": "ローカルコンピュータへのアクセスを許可しますか？",
   "Allow bots to use this computer?": "ボットにこのコンピュータの使用を許可しますか？",
   "Let a bot browse through this computer?":
@@ -265,6 +270,8 @@ export const JA_MESSAGES: Record<string, string> = {
   "{name} was removed.": "{name}は削除されました。",
   "Move to Trash": "ゴミ箱に入れる",
   "Can't read this part of the screen.": "画面のこの部分は読み取れません。",
+  "Point and Ask works in other apps. Move Rakazo out of the way.":
+    "「指して質問」は他のアプリで使えます。Rakazo のウインドウを横に移動してください。",
   "Can't tell which window is on top here.": "ここでどのウインドウが最前面か判断できません。",
   "Password fields can't be picked.": "パスワード欄は選択できません。",
   "Picking isn't available on this desktop. Press Enter to ask without picking.":

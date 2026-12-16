@@ -59,6 +59,8 @@ import {
 } from "./setup/setup-window.js";
 import { createClipboardHandler } from "./system/clipboard.js";
 import "./system/desktop-push-install.js";
+import { liveWindowFrames } from "./point-ask/point-backend.js";
+import { liveWindowTarget } from "./point-ask/point-controller.js";
 import {
   configureDesktopMonitoring,
   desktopReportsErrors,
@@ -219,6 +221,7 @@ const localComputerChoice = createLocalComputerChoice({
 const persistHostChoice = localComputerChoice.persist;
 const revokeLocalComputerAccess = localComputerChoice.revoke;
 const installApplicationMenu = applicationMenuInstaller({
+  activatePointAsk: () => deepLinks?.activatePointAsk(),
   revokeLocalComputerAccess,
   updaterEnvironment,
 });
@@ -671,6 +674,8 @@ app.whenReady().then(async () => {
     },
   });
   const createScreen = desktopScreenFactory({
+    liveTarget: liveWindowTarget,
+    watch: liveWindowFrames,
     platform: process.platform,
     dir: path.join(userDataDir, "screen-driver", "bin"),
     fetch: (url) => net.fetch(url),

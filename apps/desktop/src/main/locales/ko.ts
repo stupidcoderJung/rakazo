@@ -70,6 +70,11 @@ export const KO_MESSAGES: Record<string, string> = {
   "The update could not be completed. Try again later.":
     "업데이트를 완료할 수 없습니다. 나중에 다시 시도하세요.",
   "Could not reach the update server.": "업데이트 서버에 연결할 수 없습니다.",
+  "Let your voice provider read and control {app} while you talk?":
+    "대화하는 동안 음성 서비스 제공업체가 {app}의 내용을 읽고 앱을 제어하도록 허용할까요?",
+  "It will receive your audio and window text, and may see images of the whole app window.":
+    "제공업체에 음성과 창의 텍스트가 전송되며, 제공업체가 앱 창 전체의 이미지를 볼 수도 있습니다.",
+  "Start live control": "실시간 제어 시작",
   "Allow local computer access?": "로컬 컴퓨터 접근을 허용할까요?",
   "Allow bots to use this computer?": "봇이 이 컴퓨터를 사용하도록 허용할까요?",
   "Let a bot browse through this computer?": "봇이 이 컴퓨터를 통해 웹을 탐색하도록 허용할까요?",
@@ -258,6 +263,8 @@ export const KO_MESSAGES: Record<string, string> = {
   "{name} was removed.": "{name}이(가) 제거되었습니다.",
   "Move to Trash": "휴지통으로 이동",
   "Can't read this part of the screen.": "화면의 이 부분을 읽을 수 없습니다.",
+  "Point and Ask works in other apps. Move Rakazo out of the way.":
+    "‘가리키고 질문’은 다른 앱에서 사용할 수 있습니다. Rakazo 창을 옆으로 옮기세요.",
   "Can't tell which window is on top here.": "여기서 어떤 윈도우가 맨 위에 있는지 알 수 없습니다.",
   "Password fields can't be picked.": "암호 필드는 선택할 수 없습니다.",
   "Picking isn't available on this desktop. Press Enter to ask without picking.":

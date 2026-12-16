@@ -70,6 +70,11 @@ export const NL_MESSAGES: Record<string, string> = {
   "The update could not be completed. Try again later.":
     "De update kon niet worden voltooid. Probeer het later opnieuw.",
   "Could not reach the update server.": "De updateserver is niet bereikbaar.",
+  "Let your voice provider read and control {app} while you talk?":
+    "Mag je spraakdienst tijdens het gesprek de inhoud van {app} lezen en de app bedienen?",
+  "It will receive your audio and window text, and may see images of the whole app window.":
+    "De dienst ontvangt je audio en de tekst in het venster en kan afbeeldingen van het hele appvenster zien.",
+  "Start live control": "Livebediening starten",
   "Allow local computer access?": "Toegang tot de lokale computer toestaan?",
   "Allow bots to use this computer?": "Bots toestaan deze computer te gebruiken?",
   "Let a bot browse through this computer?": "Een bot toestaan om via deze computer te surfen?",
@@ -265,6 +270,8 @@ export const NL_MESSAGES: Record<string, string> = {
   "{name} was removed.": "{name} is verwijderd.",
   "Move to Trash": "Verplaats naar prullenmand",
   "Can't read this part of the screen.": "Dit deel van het scherm kan niet worden gelezen.",
+  "Point and Ask works in other apps. Move Rakazo out of the way.":
+    "‘Aanwijzen en vragen’ werkt in andere apps. Schuif het Rakazo-venster opzij.",
   "Can't tell which window is on top here.": "Hier is niet te zien welk venster bovenaan ligt.",
   "Password fields can't be picked.": "Wachtwoordvelden kunnen niet worden gekozen.",
   "Picking isn't available on this desktop. Press Enter to ask without picking.":

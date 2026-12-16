@@ -69,6 +69,11 @@ export const VI_MESSAGES: Record<string, string> = {
   "The update could not be completed. Try again later.":
     "Không hoàn tất được bản cập nhật. Thử lại sau.",
   "Could not reach the update server.": "Không kết nối được máy chủ cập nhật.",
+  "Let your voice provider read and control {app} while you talk?":
+    "Cho phép nhà cung cấp dịch vụ giọng nói đọc nội dung và điều khiển {app} trong khi bạn nói?",
+  "It will receive your audio and window text, and may see images of the whole app window.":
+    "Nhà cung cấp sẽ nhận âm thanh của bạn và văn bản trong cửa sổ, đồng thời có thể xem hình ảnh toàn bộ cửa sổ ứng dụng.",
+  "Start live control": "Bắt đầu điều khiển trực tiếp",
   "Allow local computer access?": "Cho phép truy cập máy tính cục bộ?",
   "Allow bots to use this computer?": "Cho phép trợ lý dùng máy tính này?",
   "Let a bot browse through this computer?": "Cho phép bot duyệt web qua máy tính này?",
@@ -255,6 +260,8 @@ export const VI_MESSAGES: Record<string, string> = {
   "{name} was removed.": "Đã gỡ {name}.",
   "Move to Trash": "Chuyển vào Thùng rác",
   "Can't read this part of the screen.": "Không thể đọc phần này của màn hình.",
+  "Point and Ask works in other apps. Move Rakazo out of the way.":
+    "“Chỉ và hỏi” hoạt động trong các ứng dụng khác. Hãy di chuyển cửa sổ Rakazo sang một bên.",
   "Can't tell which window is on top here.": "Không thể biết cửa sổ nào đang ở trên cùng tại đây.",
   "Password fields can't be picked.": "Không thể chọn trường mật khẩu.",
   "Picking isn't available on this desktop. Press Enter to ask without picking.":

@@ -43,13 +43,13 @@ import { InstalledConnectorProvider } from "../../integrations/installed-connect
 import { IntegrationProviderSettings } from "../../integrations/integration-provider-settings.js";
 import { McpEventClient } from "../../mcp/events/event-client.js";
 import { McpConnector, mcpStdioOptionsFromEnv } from "../../mcp/mcp-connector.js";
-import { McpOAuthBroker } from "../../mcp/mcp-oauth.js";
-import type { McpOAuthDefaultClients } from "../../mcp/mcp-oauth-default-clients.js";
+import { McpOAuthBroker } from "../../mcp/oauth/mcp-oauth.js";
+import type { McpOAuthDefaultClients } from "../../mcp/oauth/mcp-oauth-default-clients.js";
 import {
   defaultListsServer,
   McpOAuthDefaultClientSettings,
   parseMcpOAuthDefaultClients,
-} from "../../mcp/mcp-oauth-default-clients.js";
+} from "../../mcp/oauth/mcp-oauth-default-clients.js";
 import { reconcileMediaVideos } from "../../media/media-video-poll.js";
 import { createMessagingContextLoader } from "../../messaging/messaging-context.js";
 import { MessagingDelivery } from "../../messaging/messaging-delivery.js";
@@ -65,6 +65,7 @@ import { ExpoPushProvider } from "../../notifications/expo-push.js";
 import { createPageRevisions } from "../../pages/page-revision.js";
 import { reconcilePurchases } from "../../payments/purchase-poll.js";
 import { pruneExpiredNativeCalendarRequests } from "../../personal-calendar/native-calendar.js";
+import { createPhoneCallWakeReconciler } from "../../phone-calls/phone-call-wakes.js";
 import { T3CodeConnections } from "../../providers/cloud-agent/t3code/t3code-connections.js";
 import type { ComposioProvider } from "../../providers/integration/composio/composio-connector.js";
 import {
@@ -317,7 +318,6 @@ export function createRunRuntime(
     /** Whether a connected workspace still has its bot installed. */
     isMessagingInstallationActive?: (installationId: string) => Promise<boolean>;
     /** Answers the lifecycle-mail job where account mail is configured. */
-    meetingCalendarSync?: (job: BackgroundJobPayloads["meeting.calendar-sync"]) => Promise<void>;
     meetingWork?: (job: BackgroundJobPayloads["meeting.work"]) => Promise<unknown>;
     lifecycleEmail?: (job: BackgroundJobPayloads["email.lifecycle"]) => Promise<void>;
   },
@@ -327,10 +327,10 @@ export function createRunRuntime(
     isMessagingInstallationActive,
     lifecycleEmail,
     meetingWork,
-    meetingCalendarSync,
     pageRevisionRuntime,
     ...executorDeps
   } = deps;
+  const { meetingCalendar } = deps;
   const runtime = cliModelRuntime(env, deps.runtime, deps);
   const messagingDelivery = messaging
     ? new MessagingDelivery({
@@ -462,7 +462,8 @@ export function createRunRuntime(
     maxUploadSizeBytes: env.maxUploadSizeBytes,
     lifecycleEmail,
     meetingWork,
-    meetingCalendarSync,
+    meetingCalendarSync:
+      meetingCalendar && (({ connectionId }) => meetingCalendar.sync(connectionId)),
     taskCallbackRootKey: callbackRootKey,
   });
   return { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions };
@@ -474,6 +475,7 @@ type JobReconcilerDeps = Parameters<typeof createJobReconciler>[0];
 export function createRunReconciler(
   deps: Pick<
     ExecutorDeps,
+    | "phoneCalls"
     | "prisma"
     | "jobs"
     | "events"
@@ -506,6 +508,9 @@ export function createRunReconciler(
     events: deps.events,
     notifications: deps.notifications,
     ...workerOnly,
+    reconcilePhoneCallWakes: deps.phoneCalls
+      ? createPhoneCallWakeReconciler(prisma, jobs)
+      : undefined,
     reconcileChatDelivery:
       messagingDelivery && teamChat
         ? async () => {
