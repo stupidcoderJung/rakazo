@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { SecretStore } from "@rakazo/adapter-kit";
 import { SecretStoreUnavailableError } from "@rakazo/adapter-kit";
-import type { Actor, ModelSettings, ThinkingLevel } from "@rakazo/contracts";
+import type { Actor, ModelSettings } from "@rakazo/contracts";
 import {
   ConnectionSetupError,
   canonicalPiProviderId,
@@ -10,7 +10,12 @@ import {
 } from "@rakazo/contracts";
 import { MODEL_UNPRICED_FOR_CREDITS_ERROR } from "@rakazo/core";
 import type { Prisma, PrismaClient, ValidatedCliConnection } from "@rakazo/db";
-import { chooseModelCredential, findModelCredential, findModelCredentialById } from "@rakazo/db";
+import {
+  chooseModelCredential,
+  findModelCredential,
+  findModelCredentialById,
+  personalModelIn,
+} from "@rakazo/db";
 import {
   assertPersonalCliAvailable,
   connectablePersonalCli,
@@ -60,7 +65,10 @@ import {
 } from "./model-provider-allowlist.js";
 import { modelProviderDefinition } from "./model-provider-registry.js";
 import type { StoredModelSecret } from "./model-secret.js";
-import { parseModelSecret } from "./model-secret.js";
+
+export { cliThinkingLevels } from "./model-secret.js";
+
+import { cliThinkingLevels, parseModelSecret } from "./model-secret.js";
 import { connectionModelSettings } from "./model-settings.js";
 import { catalogKnowsModel, modelAcceptsImageInput } from "./model-vision.js";
 
@@ -290,7 +298,7 @@ export async function modelCredentialAuthKindsForSpace(
   const hosted = hostedProvider && managedProviders.includes(hostedProvider);
   // Start with connections so a concurrent detach can only leave an empty list of preferences.
   const accountRows = await prisma.userModelCredential.findMany({
-    where: { userId: scope.userId },
+    where: personalModelIn(scope),
     select: {
       id: true,
       provider: true,
@@ -788,7 +796,7 @@ export async function findConnectedModelCredential(
   };
   if (preferred.enabledModelIds?.includes(id)) return selected;
   const credentials = await prisma.userModelCredential.findMany({
-    where: { userId: actor.userId, provider },
+    where: { ...personalModelIn(actor), provider },
     orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }],
   });
   const candidates = [];
@@ -1129,22 +1137,6 @@ export async function prepareAllowedThinkingLevels(
         ? undefined
         : { id: credential.secretId, ciphertext: secret.ciphertext },
   };
-}
-
-/**
- * Thinking levels probed for `modelId` on a personal CLI connection: the model's own levels when
- * probed, `"off"` when the model was probed and offered none, and undefined when the model was
- * not probed (or the connection predates probing).
- */
-export function cliThinkingLevels(
-  secret: StoredModelSecret | undefined,
-  modelId: string,
-): ThinkingLevel[] | undefined {
-  if (secret?.kind !== "cli" || !secret.modelThinkingLevels) return undefined;
-  const key = modelId.trim();
-  if (!Object.hasOwn(secret.modelThinkingLevels, key)) return undefined;
-  const levels = secret.modelThinkingLevels[key] ?? [];
-  return levels.length > 0 ? [...levels] : ["off"];
 }
 
 /**

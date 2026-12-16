@@ -65,6 +65,11 @@ export const ZH_CN_MESSAGES: Record<string, string> = {
     "无法验证此更新。请从可信来源重新下载并安装 Rakazo。",
   "The update could not be completed. Try again later.": "无法完成更新。请稍后重试。",
   "Could not reach the update server.": "无法连接更新服务器。",
+  "Let your voice provider read and control {app} while you talk?":
+    "允许语音服务提供商在你说话时读取 {app} 的内容并控制该应用吗？",
+  "It will receive your audio and window text, and may see images of the whole app window.":
+    "服务提供商将收到你的音频和窗口中的文本，还可能看到整个应用窗口的图像。",
+  "Start live control": "开始实时控制",
   "Allow local computer access?": "允许访问本地电脑？",
   "Allow bots to use this computer?": "允许 Bot 使用这台电脑？",
   "Let a bot browse through this computer?": "允许机器人通过这台电脑浏览网页吗？",
@@ -243,6 +248,8 @@ export const ZH_CN_MESSAGES: Record<string, string> = {
   "{name} was removed.": "“{name}”已被移除。",
   "Move to Trash": "移到废纸篓",
   "Can't read this part of the screen.": "无法读取屏幕的这一部分。",
+  "Point and Ask works in other apps. Move Rakazo out of the way.":
+    "“指向提问”可用于其他应用。请将 Rakazo 窗口移到一边。",
   "Can't tell which window is on top here.": "无法判断这里哪个窗口在最上层。",
   "Password fields can't be picked.": "无法选择密码栏。",
   "Picking isn't available on this desktop. Press Enter to ask without picking.":

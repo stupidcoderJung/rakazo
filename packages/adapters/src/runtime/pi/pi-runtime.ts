@@ -7,7 +7,6 @@ import type {
   AgentRunRequest,
   AgentRuntime,
   AgentRuntimeEvent,
-  AgentSteeringMessage,
   AgentUsage,
   ModelCallObserver,
 } from "@rakazo/adapter-kit";
@@ -16,6 +15,7 @@ import {
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   MODEL_IMAGE_INPUT_ERROR,
   MODEL_OUTPUT_CUT_ERROR,
+  MODEL_RETRY_ACTIVITY,
   modelFallbackFailure,
 } from "@rakazo/core";
 import { getLogger } from "@rakazo/logging";
@@ -33,10 +33,7 @@ import {
   SILENT_ALLOWED_TOOL_CONTINUATION_PROMPT,
   SILENT_TOOL_CONTINUATION_PROMPT,
 } from "../../runs/assembly/continuation.prompt.js";
-import {
-  midTaskMessageFromPrompt,
-  midTaskMessagePrompt,
-} from "../../runs/assembly/run-replies.prompt.js";
+
 import { runToolCallIds, uniqueToolCallIdStream } from "../../runs/turn/tool-call-ids.js";
 import type { ComputerModeCheckpoint } from "../../runs/turn/turn-checkpoint.js";
 import {
@@ -47,7 +44,6 @@ import {
 } from "../../runs/turn/turn-checkpoint.js";
 import { imagePartCount } from "../context/context-pruning.js";
 import { ContextBudgetError } from "../context/context-selection.js";
-import { neutralizeSpeakerLabels } from "../context/history-speakers.js";
 import type { RuntimeContextDecision } from "../context/runtime-context.js";
 import { createRuntimeContextPolicy, withLeadingUser } from "../context/runtime-context.js";
 import type { RejectedProviderRequest } from "../provider-request-shape.js";
@@ -65,6 +61,7 @@ import {
 } from "./in-run-checkpoint.js";
 import { withModelServerCheck } from "./models/pi-model-server-check.js";
 import { estimatePiImageTokens } from "./pi-image-context.js";
+import { replayRoutineScript } from "./pi-routine-script.js";
 import {
   buildTurnCheckpoint,
   isAnsweredOnResumeCall,
@@ -91,7 +88,6 @@ import {
 } from "./pi-runtime-fallback.js";
 import {
   isHistoryReply,
-  speakerText,
   toHistory,
   toPiImages,
   withoutSteeringMessages,
@@ -109,6 +105,7 @@ import {
 import { captureTurnTranscript } from "./pi-runtime-transcript.js";
 import type { PiSessionHandle, PiSessionRecorder } from "./pi-session.js";
 import { PiJsonlSessionRecorder } from "./pi-session.js";
+import { turnSteering } from "./pi-steering.js";
 import { conversationSessionId, reliableModelStream } from "./stream/pi-runtime-stream.js";
 import { withPiThinkingActivity } from "./stream/pi-thinking-activity.js";
 import {
@@ -404,22 +401,8 @@ export class PiAgentRuntime implements AgentRuntime {
                 ...initialSteering.map((item) => item.messageId),
               ],
         );
-        // In a group the person's mid-run messages carry the same label as their history and
-        // prompt; the raw text stays what ids and content are matched on.
-        const steeringText = (item: AgentSteeringMessage) =>
-          !request.promptSpeaker
-            ? item.text
-            : item.origin === "user"
-              ? speakerText(request.promptSpeaker, item.text)
-              : neutralizeSpeakerLabels(item.text);
-        const promptWithSteering = (
-          text: (item: AgentSteeringMessage) => string,
-          prompt = request.prompt,
-        ) =>
-          initialSteering.length
-            ? `${prompt}\n\nAdditional user context:\n${initialSteering.map(text).join("\n")}`
-            : prompt;
-        const initialPrompt = promptWithSteering((item) => item.text);
+        const steering = turnSteering(request, initialSteering);
+        const { prompt, initialPrompt, steeringText, midTurn } = steering;
         const systemPrompt =
           restored?.systemPrompt ??
           (request.instructions ||
@@ -515,6 +498,19 @@ export class PiAgentRuntime implements AgentRuntime {
         // Whether ending now would leave the user nothing: no text shown, no tools run, and the run
         // may not stay silent. Such a run answers with the empty-response text, so an empty model
         // reply is repeated first.
+        let retrying = false;
+        const onRetrying = (active: boolean) => {
+          // A resumed stream may repeat only the text already shown. Wait for the join
+          // to release its buffered text before removing the retry indicator.
+          if (retrying === active || (!active && joinCutReply)) return;
+          retrying = active;
+          queue.push({
+            type: "progress",
+            activity: true,
+            modelRetry: true,
+            text: active ? MODEL_RETRY_ACTIVITY : "",
+          });
+        };
         const wouldEndEmpty = () =>
           !request.allowSilentEmpty && toolCalls === 0 && !streamed.trim();
         let toolCalls = 0;
@@ -545,21 +541,8 @@ export class PiAgentRuntime implements AgentRuntime {
           }
           if (steering.some((item) => item.images?.length && !item.imageFileFallback))
             hasCurrentImages = true;
-          const messages = steering.map((item): Message => {
-            const images = toPiImages(item.images);
-            const text =
-              item.origin === "user"
-                ? midTaskMessagePrompt(
-                    steeringText(item),
-                    toolDefs.some((tool) => tool.name === "message_user"),
-                  )
-                : midTaskMessageFromPrompt(steeringText(item), item.origin);
-            return {
-              role: "user",
-              content: images.length ? [{ type: "text", text }, ...images] : text,
-              timestamp: Date.now(),
-            };
-          });
+          const canMessage = toolDefs.some((tool) => tool.name === "message_user");
+          const messages = steering.map((item) => midTurn(item, canMessage));
           queue.push({
             type: "steered",
             fromRunUser: steering.some((item) => item.origin === "user"),
@@ -587,6 +570,7 @@ export class PiAgentRuntime implements AgentRuntime {
           selfRecoveries: 0,
           cutReplies: new WeakMap(),
           retriesEmptyReply: wouldEndEmpty,
+          onRetrying,
           requiresImageInput: () => hasCurrentImages,
           stream: (target, ctx, options) => {
             let accepted = false;
@@ -1076,6 +1060,7 @@ export class PiAgentRuntime implements AgentRuntime {
           return buildTurnCheckpoint({
             sentContext,
             stateMessages: agent.state.messages,
+            routineReplay: host.routineReplay,
             restoringCalls,
             tools,
             pendingToolCallId,
@@ -1125,6 +1110,7 @@ export class PiAgentRuntime implements AgentRuntime {
           if (!joinCutReply) return;
           const { tail, held, requested } = joinCutReply;
           joinCutReply = undefined;
+          onRetrying(false);
           joinDropped = held.slice(0, continuationRepeat(tail, held, requested));
           const text = held.slice(joinDropped.length);
           if (!text) return;
@@ -1547,18 +1533,32 @@ export class PiAgentRuntime implements AgentRuntime {
             }
           } else {
             // Only the person's messages go under their label; anyone else's is framed by origin.
-            await agent.prompt(
-              promptWithSteering(
-                (item) =>
-                  item.origin === "user"
-                    ? steeringText(item)
-                    : midTaskMessageFromPrompt(steeringText(item), item.origin),
-                request.promptSpeaker
-                  ? speakerText(request.promptSpeaker, request.prompt)
-                  : request.prompt,
-              ),
-              images?.length ? images : undefined,
-            );
+            if (initialSteering.length || images?.length) request.routineScript = undefined;
+            const script = request.routineScript;
+            const tool = script?.code && tools.find((t) => t.name === "code_mode");
+            if (!tool || !script?.code) {
+              await agent.prompt(prompt, images?.length ? images : undefined);
+            } else {
+              const replay = await replayRoutineScript(
+                host,
+                prompt,
+                tool,
+                offeredToolNames,
+                toolCallIds.used,
+                signal,
+              );
+              if (replay?.terminated) terminatedReply = replay.reply ?? terminatedReply;
+              else if (replay) {
+                const { messages } = replay;
+                for (const message of messages) {
+                  agent.state.messages.push(message);
+                  await piSession?.appendMessage(withoutSavedToolEvidence(message));
+                }
+                toolCalls += 1;
+                toolWorkPendingFinal = true;
+                await agent.continue();
+              }
+            }
           }
         } finally {
           try {

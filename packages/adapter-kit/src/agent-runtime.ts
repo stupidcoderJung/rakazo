@@ -180,6 +180,7 @@ export interface AgentRunRequest {
     | { kind: "speechSummary"; requesterId: string; spaceId: string }
     | { kind: "compaction"; requesterId: string; spaceId: string; sourceRunId?: string }
     | { kind: "pageRevision"; requestId: string };
+  routineScript?: { code?: string; save: (code: string) => void };
   /** Awaited producer-side accounting, independent of event-consumer cancellation. */
   onUsage?: (event: Extract<AgentRuntimeEvent, { type: "usage" }>) => void | Promise<void>;
   contextStrategy?: AgentContextStrategy;
@@ -428,6 +429,7 @@ export type AgentRuntimeEvent =
       text: string;
       /** Provider-generated tool status rather than assistant-authored narration. */
       activity?: true;
+      modelRetry?: true;
     }
   | {
       type: "tool";

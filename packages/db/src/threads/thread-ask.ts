@@ -57,11 +57,15 @@ import { choiceAskCheckpoint, resumeChoiceLabel, resumePrompt } from "./ask-resu
 import { notifyCommittedEvent, notifyRealtime } from "./event-stream.js";
 import type { FinalizeRunResult } from "./events.js";
 import { appendEventInTransaction, transientRunEventsWhere } from "./events.js";
-import { changeMessageBlocks, isRunStatusEcho, readMessageBlocks } from "./message-blocks.js";
+import {
+  changeMessageBlocks,
+  isRecordingTurn,
+  isRunStatusEcho,
+  readMessageBlocks,
+} from "./message-blocks.js";
 import { createThreadMessageInTransaction, loadMessageAuthor } from "./messages.js";
 import { editOutgoingDraft } from "./outgoing-draft.js";
 import { createPendingSteeringRun, releaseUnreadHandovers } from "./thread-steering.js";
-
 export const STRATEGIC_INITIATIVE_NONCE_PREFIX = "strategic-initiative";
 
 /** A one-time answer longer than a saved value may be. Nothing is stored or echoed. */
@@ -773,7 +777,6 @@ export async function eligibleWaitingTextAnswer(
     answeredByUserId: string;
     answer: string;
     beforeMessageSeq?: number;
-    /** A user message accepted by the composer in the same transaction. */
     answerMessageId?: string;
     /** Strict reaction target, which must identify this run's pending question. */
     messageId?: string;
@@ -781,15 +784,12 @@ export async function eligibleWaitingTextAnswer(
     replyToMessageId?: string;
   },
 ): Promise<string | null> {
-  const answer = input.answer.trim();
-  if (!answer) return null;
+  if (!input.answer.trim()) return null;
   const found = await findTextAnswerableAsk(tx, input);
   if (!found) return null;
   if (input.messageId !== undefined) {
     if (input.messageId !== found.messageId) return null;
   } else if (input.replyToMessageId !== found.messageId) {
-    // Reactions are projected beneath their target, not new transcript messages, and an unquoted
-    // message also passes over newer questions that wait on other members.
     let beforeSeq = input.beforeMessageSeq;
     let canSkipWaitNotice = input.replyToMessageId === undefined;
     while (true) {
@@ -810,9 +810,8 @@ export async function eligibleWaitingTextAnswer(
         },
       });
       if (!latest) return null;
-      const { blocks, intact } = readMessageBlocks(latest);
       if (latest.id === found.messageId) break;
-      // A delegated run echoes one status into its own chat after asking.
+      const { blocks, intact } = readMessageBlocks(latest);
       if (!intact) return null;
       if (canSkipWaitNotice && isRunStatusEcho(latest, blocks, input.runId)) {
         canSkipWaitNotice = false;
@@ -820,6 +819,7 @@ export async function eligibleWaitingTextAnswer(
         continue;
       }
       const passedOver =
+        (await isRecordingTurn(tx, latest, blocks, input.runId)) ||
         messageReaction({ ...latest, blocks }) ||
         (input.replyToMessageId === undefined &&
           (await waitsOnAnotherMember(tx, input, latest, blocks)));

@@ -207,3 +207,8 @@ export async function startRunModel(
     },
   };
 }
+
+export function restoredModelSelection(model: AgentRunModel) {
+  const { provider, id, thinkingLevel, connectionId, fixedPersonalConnection } = model;
+  return { provider, id, thinkingLevel, connectionId, fixedPersonalConnection, credential: null };
+}

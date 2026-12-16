@@ -70,6 +70,11 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "The update could not be completed. Try again later.":
     "Não foi possível concluir a atualização. Tente novamente mais tarde.",
   "Could not reach the update server.": "Não foi possível acessar o servidor de atualizações.",
+  "Let your voice provider read and control {app} while you talk?":
+    "Permitir que seu provedor de voz leia o conteúdo de {app} e controle o aplicativo enquanto você fala?",
+  "It will receive your audio and window text, and may see images of the whole app window.":
+    "Ele receberá seu áudio e o texto da janela e poderá ver imagens de toda a janela do aplicativo.",
+  "Start live control": "Iniciar controle ao vivo",
   "Allow local computer access?": "Permitir acesso ao computador local?",
   "Allow bots to use this computer?": "Permitir que os bots usem este computador?",
   "Let a bot browse through this computer?":
@@ -263,6 +268,8 @@ export const PT_BR_MESSAGES: Record<string, string> = {
   "{name} was removed.": "{name} foi removido.",
   "Move to Trash": "Mover para o Lixo",
   "Can't read this part of the screen.": "Não é possível ler esta parte da tela.",
+  "Point and Ask works in other apps. Move Rakazo out of the way.":
+    "“Apontar e perguntar” funciona em outros aplicativos. Mova a janela do Rakazo para o lado.",
   "Can't tell which window is on top here.":
     "Não é possível saber qual janela está na frente aqui.",
   "Password fields can't be picked.": "Campos de senha não podem ser selecionados.",
