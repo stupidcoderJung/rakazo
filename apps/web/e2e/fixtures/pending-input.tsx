@@ -101,6 +101,7 @@ function Fixture() {
           artifactTarget={{ botId: "bot-1" }}
           activeName="Shopping assistant"
           running={false}
+          stopping={false}
           pendingAttachments={[]}
           attachmentNotice={null}
           sendError={null}
