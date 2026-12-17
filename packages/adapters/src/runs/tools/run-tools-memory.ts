@@ -431,7 +431,7 @@ export const memoryTools: ToolHandlers = {
       return call.finish({ error: "Use a search phrase of 1–500 characters." });
     // Read through the same member and expiry filters as the prompt, including edits in this turn.
     const local = ctx.memory.native
-      ? await searchMemoryNotes(
+      ? searchMemoryNotes(
           await readAgentMemory(
             ctx.deps.memory,
             bot.id,
@@ -441,7 +441,6 @@ export const memoryTools: ToolHandlers = {
           ),
           redactSecrets(query, ctx.secrets),
           (content) => redactSecrets(content, ctx.secrets),
-          context,
         )
       : [];
     if (local.length) await markReadOutsideContent(ctx, local);

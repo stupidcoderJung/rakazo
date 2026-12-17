@@ -26,8 +26,7 @@ growth requires making room first. The default overall memory prompt cap is 32 K
 
 The bot uses `recall_memory` to look up saved facts outside the current selection.
 It can choose several search terms. Keyword lookup works without any extra setup.
-[Optional embeddings](./self-host-models.md#optional-memory-embeddings) combine
-matches by meaning with keyword hits. An external memory provider can add its own results.
+An external memory provider can add its own results.
 For past arrangements the same tool reads the archive separately. Searching the original
 messages is a different operation with its own access controls. A changing note or an
 entry moving to the archive does not change the system instructions or the list of tools.

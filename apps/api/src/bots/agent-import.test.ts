@@ -348,7 +348,7 @@ describe("importing several Grok Bots at once", () => {
         name: "Bramble",
         instructions: "Manage inbox and PRs.",
         apps: [
-          { name: "GitHub", mcp_url: "https://api.githubcopilot.com/mcp/" },
+          { name: "GitHub", mcp_url: "https://api.githubcopilot.com/mcp/readonly" },
           { name: "Gmail", mcp_url: "https://gmailmcp.googleapis.com/mcp/v1" },
           { name: "Gmail (Joanne)", mcp_url: "https://gmailmcp.googleapis.com/mcp/v1" },
           { name: "Gmail (xai)", mcp_url: "https://gmailmcp.googleapis.com/mcp/v1" },

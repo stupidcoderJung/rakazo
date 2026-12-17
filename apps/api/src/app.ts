@@ -194,9 +194,8 @@ export interface AppHandles extends AppLifecycle {
   warmPluginMarketplace: () => Promise<void>;
 }
 
-// Startup and everything it schedules (pollers, team chat, the in-memory job
-// queue, retries) runs across tenants. Requests start without a context and get
-// one per route: tenant for signed-in procedures, system for auth and webhooks.
+// Startup and background work span tenants. Each request gets its own route context
+// for tenant procedures or system operations such as auth and webhooks.
 export function createApp(overrides: CreateAppOverrides = {}): Promise<AppHandles> {
   return runAsSystem("api startup and background work", () => buildApp(overrides));
 }

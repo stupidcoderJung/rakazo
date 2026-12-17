@@ -954,7 +954,7 @@ export async function writeImportedBot<PreparedKey>(
 
 /** The provider's own error text is never passed on: it can echo details of the request. */
 function keyCheckFailure(error: unknown, providerName: string) {
-  if (signalAborted(error)) return error;
+  if (isAbortError(error) || isTimeoutError(error)) return error;
   const message = error instanceof Error ? error.message.toLowerCase() : "";
   const reason: AgentImportErrorReason = message.includes("rejected")
     ? "key_rejected"
@@ -965,10 +965,6 @@ function keyCheckFailure(error: unknown, providerName: string) {
     message: `The ${providerName} API key could not be connected.`,
     data: { reason, provider: providerName },
   });
-}
-
-function signalAborted(error: unknown): boolean {
-  return isAbortError(error) || isTimeoutError(error);
 }
 
 function refused(

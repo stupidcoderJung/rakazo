@@ -67,13 +67,10 @@ const EMAIL_WINDOW_MS = 24 * HOUR_MS;
 const SUBMISSIONS_PER_IP_PER_HOUR = 10;
 // Anyone can type any address, so one inbox gets at most a few confirmations a day.
 const CONFIRMATIONS_PER_EMAIL_PER_DAY = 3;
-// Submissions are public and each one mails every admin, so one operator inbox gets a bounded
-// number of review notices a day. Past it the submission is still queued for review; only the
-// mail is skipped, which keeps a flood from burying the operator's inbox.
+// Cap admin email from public submissions. Excess submissions still enter the review queue.
 const ADMIN_NOTICES_PER_EMAIL_PER_DAY = 20;
 const CLAIM_LINK_MS = 24 * HOUR_MS;
-// Previews spend the server's anonymous GitHub quota (60 calls an hour, a few per preview), so
-// they share a cap that leaves room for installs on deployments without a GitHub token.
+// Reserve some of the anonymous request quota for installs on servers without a token.
 const PREVIEWS_PER_HOUR = 15;
 
 /** These endpoints accept public requests and read no cookies. */

@@ -1,12 +1,8 @@
-import type { AdapterContext } from "@rakazo/adapter-kit";
 import { byteLength } from "@rakazo/core";
-import { getLogger } from "@rakazo/logging";
-import { resolveDeploymentEmbedding } from "../models/deployment-model.js";
 import type { MemoryPromptDocument } from "./memory-context.prompt.js";
 import { withoutStamp } from "./memory-expiry.js";
 
 const maxMatches = 5;
-const strongSimilarity = 0.4;
 const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 
 export function memoryQueryTokens(query: string): string[] {
@@ -43,31 +39,10 @@ function rankedMatches<T extends { fact: string }>(rows: T[], query: string) {
     .sort((a, b) => b.score - a.score || b.index - a.index);
 }
 
-function semanticMatches(scores: number[]) {
-  const ranked = scores
-    .map((score, index) => ({ score, index }))
-    .filter(({ score }) => score > 0)
-    .sort((a, b) => b.score - a.score);
-  const best = ranked[0];
-  if (!best) return [];
-  if (best.score >= strongSimilarity)
-    return ranked.filter(({ score }) => score >= strongSimilarity);
-
-  // Similarity scales vary across languages and encoders. Below the usual cutoff,
-  // surface one tentative lead only when it stands out from the other candidates.
-  const runnerUp = ranked[1];
-  if (!runnerUp) return [best];
-  const last = Math.min(ranked.length, maxMatches) - 1;
-  const averageGap = last > 1 ? (best.score - ranked[last]!.score) / last : 0;
-  return best.score - runnerUp.score > averageGap ? [best] : [];
-}
-
-export async function searchMemoryNotes(
+export function searchMemoryNotes(
   documents: MemoryPromptDocument[],
   query: string,
   hide: (text: string) => string,
-  context: Pick<AdapterContext, "spaceId" | "botId" | "userId" | "signal">,
-  transport?: typeof fetch,
 ) {
   const rows = documents.flatMap(({ scope, content, path }) =>
     hide(content)
@@ -75,44 +50,14 @@ export async function searchMemoryNotes(
       .filter((line) => line.trim())
       .map((line) => ({ scope, path, fact: withoutStamp(line), line })),
   );
-  const lexical = rankedMatches(rows, query).filter((hit) => hit.score > 0);
-  let matches = lexical;
-  let weakMatch: number | undefined;
-  if (rows.length) {
-    try {
-      const connection = resolveDeploymentEmbedding();
-      if (connection) {
-        const { memorySimilarities } = await import(
-          "../providers/model/openai-compatible/memory-embeddings.js"
-        );
-        const scores = await memorySimilarities(
-          connection,
-          rows.map((row) => row.fact),
-          query,
-          context,
-          transport,
-        );
-        // Reciprocal rank fusion keeps lexical matches for names and exact codes.
-        const ranks = new Map(lexical.map((hit, i) => [hit.index, 1 / (10 + i)]));
-        semanticMatches(scores).forEach(({ index, score }, i) => {
-          if (score < strongSimilarity && !ranks.has(index)) weakMatch = index;
-          ranks.set(index, (ranks.get(index) ?? 0) + 1 / (10 + i));
-        });
-        matches = [...ranks]
-          .map(([index, score]) => ({ index, score, row: rows[index]! }))
-          .sort((a, b) => b.score - a.score);
-      }
-    } catch {
-      context.signal?.throwIfAborted();
-      getLogger().warn("Memory embeddings unavailable, using keyword search");
-    }
-  }
-  return matches.slice(0, maxMatches).map(({ row, index }) => ({
-    ...(index === weakMatch && { weakMatch: true }),
-    scope: row.scope,
-    path: hide(row.path),
-    memory: Array.from(row.line).slice(0, 500).join(""),
-  }));
+  return rankedMatches(rows, query)
+    .filter((hit) => hit.score > 0)
+    .slice(0, maxMatches)
+    .map(({ row }) => ({
+      scope: row.scope,
+      path: hide(row.path),
+      memory: Array.from(row.line).slice(0, 500).join(""),
+    }));
 }
 
 /**
