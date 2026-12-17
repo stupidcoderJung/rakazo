@@ -111,6 +111,7 @@ import { createAuthResponseAudit } from "./auth/security-audit.js";
 import { accountLifecycleHooks } from "./auth/session-hooks.js";
 import { isTrustedOrigin, mobileAuthOrigins } from "./auth/trusted-origins.js";
 import { mountUserDeviceRoutes } from "./auth/user-devices.js";
+import { mountWatchCallRoute, watchCallAccess } from "./auth/watch-call-access.js";
 import { createBillingService } from "./billing/billing.js";
 import { mountBillingRoutes } from "./billing/billing-webhook.js";
 import { localBillingProvider } from "./billing/provider.js";
@@ -193,9 +194,8 @@ export interface AppHandles extends AppLifecycle {
   warmPluginMarketplace: () => Promise<void>;
 }
 
-// Startup and everything it schedules (pollers, team chat, the in-memory job
-// queue, retries) runs across tenants. Requests start without a context and get
-// one per route: tenant for signed-in procedures, system for auth and webhooks.
+// Startup and background work span tenants. Each request gets its own route context
+// for tenant procedures or system operations such as auth and webhooks.
 export function createApp(overrides: CreateAppOverrides = {}): Promise<AppHandles> {
   return runAsSystem("api startup and background work", () => buildApp(overrides));
 }
@@ -479,6 +479,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     webOrigin: env.webOrigin,
     signupsEnabled: env.signupsEnabled,
     signupAllowlist: env.signupAllowlist,
+    blockDisposableEmails: env.blockDisposableEmails,
     admitsSignup: env.desktopStackToken ? localSignupAdmitter(env.desktopStackToken) : undefined,
     phonePairingEnabled: env.desktopPhonePairing === true,
     email,
@@ -764,10 +765,8 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       exposeHeaders: [SERVER_BUILD_HEADER, "x-voice-id"],
     }),
   );
-  const { readSession, sendRenewedCookies, requestSession, sessionActor } = requestSessions({
-    auth,
-    prisma,
-  });
+  const sessions = requestSessions({ auth, prisma });
+  const { readSession, sendRenewedCookies, requestSession, sessionActor } = sessions;
   app.use("*", sendRenewedCookies);
   preventSessionResponseCaching(app);
   mountAppAssociation(app, env);
@@ -861,6 +860,8 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   mountExportRoutes(app, { prisma, auth, artifacts, home, sessionActor, env });
   mountArtifactHttpRoutes(app, routerDeps, sessionActor, env);
   mountVoiceHttpRoutes(app, { prisma, secrets, env }, (c) => sessionActor(c.req.raw), env);
+  const watch = watchCallAccess({ prisma, authSecret: env.authSecret, sessions });
+  if (env.phoneCallsEnabled) mountWatchCallRoute(app, watch, env);
   mountAccountImportRoute(
     app,
     { ...spaceDeletionDeps, maxArtifactBytes: env.maxUploadSizeBytes, realtime },
@@ -933,7 +934,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       databaseProbe(prisma),
     ),
   );
-  const phoneHandlers = phoneCalls.serve(app, deviceUpgrade, sessionActor, botUserDevices);
+  const phoneHandlers = phoneCalls.serve(app, deviceUpgrade, watch.callActor, botUserDevices);
   app.use("*", logRouteMiss);
 
   let stopped: Promise<void> | undefined;

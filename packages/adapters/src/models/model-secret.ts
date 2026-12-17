@@ -16,7 +16,6 @@ import {
   ModelSettingsSchema,
   parseModelHeaders,
   parseThinkingLevels,
-  ThinkingLevelSchema,
 } from "@rakazo/contracts";
 import { z } from "zod";
 import type { ListedModelDetails } from "./endpoints/listed-model-details.js";
@@ -103,7 +102,6 @@ export type StoredModelSecret =
       headers?: Record<string, string>;
       apiKey?: string;
       reasoning?: boolean;
-      thinkingLevel?: ThinkingLevel | null;
       maxTokens?: number;
       contextWindow?: number;
       visionModelIds?: string[];
@@ -230,8 +228,6 @@ export function parseModelSecret(plaintext: string): StoredModelSecret {
         : ModelApiProtocolSchema.parse(parsed.apiProtocol);
     const headers = parsed.headers === undefined ? undefined : parseModelHeaders(parsed.headers);
     const apiKey = typeof parsed.apiKey === "string" ? parsed.apiKey : undefined;
-    const parsedThinkingLevel = ThinkingLevelSchema.nullable().safeParse(parsed.thinkingLevel);
-    const thinkingLevel = parsedThinkingLevel.success ? parsedThinkingLevel.data : undefined;
     const maxTokens = parsedMaxTokens(parsed.maxTokens);
     const contextWindow =
       typeof parsed.contextWindow === "number" &&
@@ -257,7 +253,6 @@ export function parseModelSecret(plaintext: string): StoredModelSecret {
       ...(headers !== undefined ? { headers } : {}),
       ...(apiKey ? { apiKey } : {}),
       ...(typeof parsed.reasoning === "boolean" ? { reasoning: parsed.reasoning } : {}),
-      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
       ...(maxTokens !== undefined ? { maxTokens } : {}),
       ...(contextWindow !== undefined ? { contextWindow } : {}),
       ...(visionModelIds ? { visionModelIds } : {}),
@@ -382,7 +377,6 @@ export function serializeModelSecret(secret: StoredModelSecret): string {
       ...(secret.headers !== undefined ? { headers: parseModelHeaders(secret.headers) } : {}),
       ...(secret.apiKey ? { apiKey: secret.apiKey } : {}),
       ...(secret.reasoning !== undefined ? { reasoning: secret.reasoning } : {}),
-      ...(secret.thinkingLevel !== undefined ? { thinkingLevel: secret.thinkingLevel } : {}),
       ...(secret.maxTokens !== undefined ? { maxTokens: secret.maxTokens } : {}),
       ...(secret.contextWindow !== undefined ? { contextWindow: secret.contextWindow } : {}),
       ...(secret.visionModelIds !== undefined ? { visionModelIds: secret.visionModelIds } : {}),

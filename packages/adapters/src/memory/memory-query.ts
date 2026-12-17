@@ -1,0 +1,103 @@
+import { byteLength } from "@rakazo/core";
+import type { MemoryPromptDocument } from "./memory-context.prompt.js";
+import { withoutStamp } from "./memory-expiry.js";
+
+const maxMatches = 5;
+const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+
+export function memoryQueryTokens(query: string): string[] {
+  const tokens: string[] = [];
+  const runs =
+    query
+      .toLowerCase()
+      .match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]+|[\p{L}\p{N}]+/gu) ?? [];
+  for (const run of runs) {
+    if (CJK_CHAR.test(run) && run.length > 1) {
+      for (let i = 0; i < run.length - 1; i += 1) tokens.push(run.slice(i, i + 2));
+    } else {
+      tokens.push(run);
+    }
+  }
+  return [...new Set(tokens)];
+}
+
+// Weight rare terms more heavily. Keep the source order as a recency tiebreaker.
+function rankedMatches<T extends { fact: string }>(rows: T[], query: string) {
+  const terms = new Set(memoryQueryTokens(query));
+  const frequency = new Map<string, number>();
+  const matching = rows.map((row, index) => {
+    const hits = memoryQueryTokens(row.fact).filter((term) => terms.has(term));
+    for (const term of hits) frequency.set(term, (frequency.get(term) ?? 0) + 1);
+    return { row, index, hits };
+  });
+  return matching
+    .map(({ row, index, hits }) => ({
+      row,
+      index,
+      score: hits.reduce((sum, term) => sum + 1 / frequency.get(term)!, 0),
+    }))
+    .sort((a, b) => b.score - a.score || b.index - a.index);
+}
+
+export function searchMemoryNotes(
+  documents: MemoryPromptDocument[],
+  query: string,
+  hide: (text: string) => string,
+) {
+  const rows = documents.flatMap(({ scope, content, path }) =>
+    hide(content)
+      .split("\n")
+      .filter((line) => line.trim())
+      .map((line) => ({ scope, path, fact: withoutStamp(line), line })),
+  );
+  return rankedMatches(rows, query)
+    .filter((hit) => hit.score > 0)
+    .slice(0, maxMatches)
+    .map(({ row }) => ({
+      scope: row.scope,
+      path: hide(row.path),
+      memory: Array.from(row.line).slice(0, 500).join(""),
+    }));
+}
+
+/**
+ * Select complete bot-written entries. Handwritten lines (including headings)
+ * keep their place. Rare matches such as a project name outrank common terms.
+ */
+export function selectMemoryLines(
+  text: string,
+  query: string,
+  budget: number,
+  measure = byteLength,
+): string {
+  if (measure(text) <= budget) return text;
+  const lines = text.split("\n");
+  const candidates = [];
+  // Keep the opening profile stable across unrelated requests. The extra unit
+  // accounts for the last line having no separator after it.
+  let opening = Math.floor(budget / 4);
+  let remaining = budget + 1;
+  for (const [index, line] of lines.entries()) {
+    const fact = withoutStamp(line);
+    const size = measure(line) + 1;
+    opening -= size;
+    if (fact === line || opening >= 0) {
+      remaining -= size;
+      continue;
+    }
+    candidates.push({ index, size, fact });
+  }
+  // Never hide all new notes behind a large, manually maintained index.
+  // Unstamped content still counts against the overall prompt budget.
+  if (!candidates.length) return text;
+  remaining = Math.max(remaining, Math.floor(budget / 4));
+  const ranked = rankedMatches(candidates, query.slice(0, budget));
+  const omitted = new Set<number>();
+  for (const {
+    row: { index, size },
+  } of ranked) {
+    if (size <= remaining) remaining -= size;
+    else omitted.add(index);
+  }
+  return lines.filter((_, index) => !omitted.has(index)).join("\n");
+}

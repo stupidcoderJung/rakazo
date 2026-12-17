@@ -39,6 +39,7 @@ import {
   McpRemoteEndpointSchema,
   PLUGIN_SUBMISSION_PREVIEW_PATH,
   PLUGIN_SUBMISSIONS_PATH,
+  PluginCategorySchema,
   PluginSubmissionInputSchema,
   PluginSubmissionPreviewInputSchema,
   PluginSubmissionPreviewSchema,
@@ -51,6 +52,7 @@ import { readJsonColumn } from "@rakazo/db";
 import { bestEffort, getLogger } from "@rakazo/logging";
 import type { Context } from "hono";
 import { Hono } from "hono";
+import { adminRecipients } from "../auth/admins.js";
 import { readBoundedBody } from "../http/http-body.js";
 import { throttleKey, windowCounter } from "../http/window-counter.js";
 import type { RouterDeps } from "../router.js";
@@ -65,13 +67,10 @@ const EMAIL_WINDOW_MS = 24 * HOUR_MS;
 const SUBMISSIONS_PER_IP_PER_HOUR = 10;
 // Anyone can type any address, so one inbox gets at most a few confirmations a day.
 const CONFIRMATIONS_PER_EMAIL_PER_DAY = 3;
-// Submissions are public and each one mails every admin, so one operator inbox gets a bounded
-// number of review notices a day. Past it the submission is still queued for review; only the
-// mail is skipped, which keeps a flood from burying the operator's inbox.
+// Cap admin email from public submissions. Excess submissions still enter the review queue.
 const ADMIN_NOTICES_PER_EMAIL_PER_DAY = 20;
 const CLAIM_LINK_MS = 24 * HOUR_MS;
-// Previews spend the server's anonymous GitHub quota (60 calls an hour, a few per preview), so
-// they share a cap that leaves room for installs on deployments without a GitHub token.
+// Reserve some of the anonymous request quota for installs on servers without a token.
 const PREVIEWS_PER_HOUR = 15;
 
 /** These endpoints accept public requests and read no cookies. */
@@ -215,6 +214,7 @@ function pluginSubmissionDto(
     id: row.id,
     email: row.email,
     name: row.name,
+    category: row.category ? PluginCategorySchema.parse(row.category) : undefined,
     website: row.website,
     logo: row.logo,
     claim: row.claim,
@@ -282,6 +282,7 @@ function submissionData(body: unknown) {
   try {
     const listing = {
       ...input,
+      category: input.category ?? null,
       website: input.website ?? null,
       logo: input.logo ?? null,
       testing: input.testing || null,
@@ -389,9 +390,9 @@ export function pluginSubmissionRoutes(
   const confirmations = windowCounter(EMAIL_WINDOW_MS);
   const receipts = windowCounter(EMAIL_WINDOW_MS);
   const adminNotices = windowCounter(EMAIL_WINDOW_MS);
-  const notifyAdmins = (row: PluginSubmissionRow) => {
+  const notifyAdmins = async (row: PluginSubmissionRow) => {
     const reviewUrl = new URL("/admin/plugins", deps.env.webOrigin).href;
-    for (const admin of deps.env.adminEmails) {
+    for (const admin of await adminRecipients(deps.prisma, deps.env.adminEmails)) {
       if (adminNotices(admin.trim().toLowerCase()) > ADMIN_NOTICES_PER_EMAIL_PER_DAY) continue;
       sendLater(deps, pluginSubmissionAdminEmail(admin, row, reviewUrl));
     }
@@ -542,7 +543,7 @@ export function pluginSubmissionRoutes(
         sendLater(deps, pluginSubmissionReceivedEmail(email, locale));
       }
     }
-    if (result.plugin && !updated) notifyAdmins(row);
+    if (result.plugin && !updated) await notifyAdmins(row);
     return c.json(
       {
         id: row.id,
@@ -571,7 +572,7 @@ export function pluginSubmissionRoutes(
       where: { id: row.id, status: "unconfirmed", confirmToken: row.confirmToken },
       data: { status: "pending", confirmToken: null, confirmExpiresAt: null },
     });
-    if (confirmed.count > 0) notifyAdmins(row);
+    if (confirmed.count > 0) await notifyAdmins(row);
     return c.redirect(`${integrationPageUrl(row.claim)}claim/?confirmed`, 303);
   });
 
@@ -828,7 +829,7 @@ export async function approvedPluginEntries(
         displayName: row.name,
         description: row.description,
         keywords: [],
-        category: pluginCategory({ name, category: null }),
+        category: row.category ?? pluginCategory({ name, category: null }),
         logo: row.logo,
         homepage: row.website,
         domains: [],
@@ -974,7 +975,7 @@ async function approvedPublicPluginListings(
         description: row.description,
         logo: row.logo,
         website: row.website,
-        category: pluginCategory({ name: slug, category: null }),
+        category: row.category ?? pluginCategory({ name: slug, category: null }),
         hasConnector: row.hasConnector,
         skillCount: row.skillCount,
         actions,

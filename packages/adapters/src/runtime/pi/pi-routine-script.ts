@@ -9,7 +9,6 @@ export async function replayRoutineScript(
   host: ToolHost,
   prompt: string,
   tool: AgentTool,
-  offeredToolNames: Set<string>,
   used: Set<string>,
   signal: AbortSignal,
 ) {
@@ -34,10 +33,9 @@ export async function replayRoutineScript(
       timestamp,
     },
   ];
-  host.routineReplay = {
+  host.scriptExecution = {
     id,
     start: messages,
-    offered: offeredToolNames,
     completed: [],
   };
   let result: AgentToolResult<unknown>;
@@ -52,7 +50,7 @@ export async function replayRoutineScript(
       details: undefined,
     };
   } finally {
-    host.routineReplay = undefined;
+    host.scriptExecution = undefined;
   }
   if (host.pausePending) return;
   signal.throwIfAborted();

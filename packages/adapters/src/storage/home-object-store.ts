@@ -26,6 +26,7 @@ import {
 } from "./home-archive.js";
 import type { HomeCacheOptions, HomeCacheState } from "./home-cache-lock.js";
 import { canDetachHome, sameComputer, withHomeEvictionLock } from "./home-cache-lock.js";
+import { HOMES_PREFIX, objectKey, sealedId } from "./home-object.js";
 import type { AgentHomeRecords, MountedHomeCheckpoint, StoredHome } from "./home-records.js";
 import type { HomeVersion } from "./home-versions.js";
 import {
@@ -54,7 +55,6 @@ function teamEntries(key: string) {
 
 type FileEdit = { filePath: string; content: string };
 
-const HOMES_PREFIX = "homes/";
 /** A remote computer's cached copy nothing has read for this long is removed. */
 export const IDLE_CACHE_MS = 60 * 60_000;
 /** An export in progress marks its copy as used this often. */
@@ -964,13 +964,4 @@ export { PrismaAgentHomeRecords } from "./home-records.js";
 
 export function unwrapObjectAgentHomeStore(home: AgentHomeStore): ObjectAgentHomeStore | undefined {
   return home instanceof ObjectAgentHomeStore ? home : undefined;
-}
-
-function objectKey(storageId: string, revision: string) {
-  return `${HOMES_PREFIX}${storageId}/${revision}`;
-}
-
-/** Bound into every sealed segment, so an object moved to another home or revision fails. */
-function sealedId(storageId: string, revision: string) {
-  return `home/${storageId}/${revision}`;
 }

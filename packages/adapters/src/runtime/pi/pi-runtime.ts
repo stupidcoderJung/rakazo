@@ -33,7 +33,10 @@ import {
   SILENT_ALLOWED_TOOL_CONTINUATION_PROMPT,
   SILENT_TOOL_CONTINUATION_PROMPT,
 } from "../../runs/assembly/continuation.prompt.js";
-
+import {
+  isAnsweredOnResumeCall,
+  isAnsweredOnResumeResult,
+} from "../../runs/turn/answered-on-resume.js";
 import { runToolCallIds, uniqueToolCallIdStream } from "../../runs/turn/tool-call-ids.js";
 import type { ComputerModeCheckpoint } from "../../runs/turn/turn-checkpoint.js";
 import {
@@ -64,8 +67,6 @@ import { estimatePiImageTokens } from "./pi-image-context.js";
 import { replayRoutineScript } from "./pi-routine-script.js";
 import {
   buildTurnCheckpoint,
-  isAnsweredOnResumeCall,
-  isAnsweredOnResumeResult,
   isTurnEndingAfterToolBatch,
   serializeCapturedTurnCheckpoint,
   shouldRecordFinishedToolCall,
@@ -120,7 +121,6 @@ import type { ToolCallBudget, ToolHost } from "./tools/pi-runtime-tools.js";
 import {
   agentToolDefinitions,
   createQueue,
-  describeToolActivity,
   maxToolCallsPerTurn,
   redactAskUserDetailInMessage,
   releaseToolCallBudget,
@@ -129,8 +129,9 @@ import {
   toolCallBudgetFor,
   WRAP_UP_STOPPED_NOTE,
 } from "./tools/pi-runtime-tools.js";
+import { describeToolActivity } from "./tools/tool-activity.js";
 import { turnBudget } from "./tools/turn-budget.js";
-import { withPiTelemetry } from "./usage/pi-telemetry.js";
+import { omitRunContent, withPiTelemetry } from "./usage/pi-telemetry.js";
 import { observedPiStream } from "./usage/pi-usage.js";
 
 const MAX_REJECTED_REQUESTS = 5;
@@ -411,7 +412,7 @@ export class PiAgentRuntime implements AgentRuntime {
         let piSession: PiSessionHandle | undefined;
         // Never write an unscoped transcript. Production requests carry userId;
         // callers without an authenticated context simply skip optional recording.
-        if (this.sessionRecorder && context?.userId) {
+        if (this.sessionRecorder && context?.userId && !omitRunContent(request)) {
           try {
             piSession = await this.sessionRecorder.start({
               runId: request.runId,
@@ -1060,7 +1061,7 @@ export class PiAgentRuntime implements AgentRuntime {
           return buildTurnCheckpoint({
             sentContext,
             stateMessages: agent.state.messages,
-            routineReplay: host.routineReplay,
+            scriptExecution: host.scriptExecution,
             restoringCalls,
             tools,
             pendingToolCallId,
@@ -1079,7 +1080,7 @@ export class PiAgentRuntime implements AgentRuntime {
           if (!request.onCheckpoint) return;
           const checkpoint = turnCheckpointAt(toolCallId);
           await request.onCheckpoint(
-            () => serializeCapturedTurnCheckpoint(checkpoint, toolCallId, finishedCalls),
+            () => serializeCapturedTurnCheckpoint(checkpoint, finishedCalls),
             executionId,
           );
         };
@@ -1543,7 +1544,6 @@ export class PiAgentRuntime implements AgentRuntime {
                 host,
                 prompt,
                 tool,
-                offeredToolNames,
                 toolCallIds.used,
                 signal,
               );

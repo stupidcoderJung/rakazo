@@ -48,6 +48,7 @@ describe("account preferences", () => {
       );
     const prisma = {
       user: {
+        findFirst: async () => null,
         update,
         updateMany,
         findUnique: vi.fn(async () => ({ timezone: user.timezone })),
@@ -184,6 +185,28 @@ describe("account preferences", () => {
       });
     },
   );
+
+  it("records voice timings without accepting conversation content", async () => {
+    const { deps, actor } = preferencesDeps("robot");
+    const capture = vi.fn();
+    deps.analytics = { capture, setPersonProperties: vi.fn(), flush: async () => undefined };
+    const client = createRouterClient(createRouter(deps), { context: { actor } as never });
+    const event = {
+      surface: "ios",
+      mode: "fallback",
+      outcome: "playing",
+      elapsedMs: 350,
+      playbackStartMs: 350,
+    } as const;
+    await client.analytics.voiceTiming(event);
+    await expect(
+      client.analytics.voiceTiming({ ...event, text: "private" } as never),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    expect(capture).toHaveBeenCalledExactlyOnceWith(actor.userId, {
+      name: "voice_timing",
+      ...event,
+    });
+  });
 
   it("marks the connection running the main role as the default", async () => {
     const { deps, actor } = preferencesDeps("robot");
@@ -714,6 +737,7 @@ describe("billing", () => {
   ) {
     const prisma = {
       user: {
+        findFirst: async () => null,
         findUniqueOrThrow: vi.fn().mockResolvedValue({
           email: "user@rakazo.test",
           name: "Test User",
@@ -917,6 +941,7 @@ describe("updater owner gate", () => {
   function updaterDeps() {
     const prisma = {
       user: {
+        findUnique: async () => null,
         findUniqueOrThrow: vi.fn().mockResolvedValue({
           email: "user@rakazo.test",
           name: "Test User",
@@ -1013,7 +1038,11 @@ describe("server operation authorization", () => {
   it.each([false, true])(
     "rejects server administration even with legacy owner flag %s",
     async (isDeploymentOwner) => {
-      const prisma = { deploymentSettings: { update: vi.fn() }, $transaction: vi.fn() };
+      const prisma = {
+        user: { findUnique: async () => null },
+        deploymentSettings: { update: vi.fn() },
+        $transaction: vi.fn(),
+      };
       const client = createRouterClient(
         createRouter({
           prisma,
