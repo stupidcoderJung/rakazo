@@ -543,7 +543,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       token: env.sandboxOptions.hostComputerToken,
     });
   const phoneCalls = await apiPhoneCalls({ ...foundation, jobs, notifications, env });
-  const { runtime, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions } =
+  const { runtime, auxiliary, executor, jobHandlers, messagingDelivery, teamChat, pageRevisions } =
     createRunRuntime(runtimeEnv, connectors, {
       billingEnabled: modelCreditsEnabled,
       phoneCalls: phoneCalls.service,
@@ -654,7 +654,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     }),
     (error) => getLogger().error("stalled organization deletion failed", error),
   );
-  const meetingRuntime = new PiAgentRuntime();
   const meetingMedia =
     meetingMediaConfig &&
     meetingProvider &&
@@ -662,7 +661,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       prisma,
       secrets,
       env,
-      runtime: meetingRuntime,
+      runtime: auxiliary,
       resolveModel: executor.resolveModel,
       config: meetingMediaConfig,
       billingEnabled: modelCreditsEnabled,
@@ -683,7 +682,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     meetingCalendar,
     meetingAnswers: createMeetingAnswers({
       prisma,
-      runtime: meetingRuntime,
+      runtime: auxiliary,
       resolveModel: executor.resolveModel,
       offline: meetingProvider?.describe().capabilities.offline === true,
       billingEnabled: modelCreditsEnabled,
