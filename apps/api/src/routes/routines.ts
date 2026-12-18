@@ -632,12 +632,7 @@ export function routinesRoutes(ctx: RouterContext) {
             crons,
             watch: keepsUnreadableWatch ? existing.watch : watch,
             nextRunAt,
-            events: hasRoutineEvents({
-              webhookEnabled,
-              githubEnabled,
-              messageProvider,
-              emailSenders,
-            }),
+            events: hasRoutineEvents(triggers),
           },
           {
             end: input.endsAt !== undefined && endChanged,

@@ -1044,6 +1044,28 @@ describe("creator-only inbound event triggers", () => {
   }
 
   it.skipIf(process.platform !== "linux")(
+    "rejects a personal model and a webhook whichever is added last",
+    async () => {
+      const { client, update, existing } = fixture("owner", "owner");
+      const model = { modelProvider: "antigravity-cli", modelId: "personal" };
+      vi.stubEnv("RAKAZO_CLI_PROFILE_ROOT", "/fixture");
+      try {
+        Object.assign(existing, { crons: [], webhookEnabled: true });
+        await expect(client.routines.update({ routineId: existing.id, ...model })).rejects.toThrow(
+          "Choose a different model",
+        );
+        Object.assign(existing, { crons: ["0 9 * * *"], webhookEnabled: false, ...model });
+        await expect(
+          client.routines.update({ routineId: existing.id, webhookEnabled: true }),
+        ).rejects.toThrow("Choose a different model");
+        expect(update).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== "linux")(
     "creates a paused webhook inheriting a personal model but rejects activation",
     async () => {
       const { client, create, update, existing, deps } = fixture("owner", "owner");
