@@ -2,7 +2,12 @@ import { taskCallbackRootKey } from "@rakazo/adapters";
 import type { Auth } from "@rakazo/auth";
 import { mcpOAuthConfig } from "@rakazo/auth/mcp-oauth-config";
 import type { PublicTask } from "@rakazo/contracts";
-import { BOT_MCP_PATH, CreateTaskInputSchema, TaskMessageInputSchema } from "@rakazo/contracts";
+import {
+  BOT_MCP_PATH,
+  CreateTaskInputSchema,
+  TaskMessageInputSchema,
+  taskSettled,
+} from "@rakazo/contracts";
 import { ClientError } from "@rakazo/core";
 import type { PrismaClient } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
@@ -266,12 +271,17 @@ export function mountPublicApiRoutes(
     "/api/v1/tasks/:id/events",
     withCaller(access, taskError, async (c, caller) => {
       const started = await access.getTask(caller, taskIdParam(c));
+      const release = taskSettled(started.task.status) ? undefined : access.reserveFollow(caller);
       return eventStream(
         c.req.raw.signal,
         async (signal, send, ping) => {
-          for await (const task of access.followTask(caller, started, signal)) {
-            if (task) send(task, "task");
-            else ping();
+          try {
+            for await (const task of access.followTask(caller, started, signal, Boolean(release))) {
+              if (task) send(task, "task");
+              else ping();
+            }
+          } finally {
+            release?.();
           }
         },
         (send, failure) => send(taskError(failure.status, failure.message), "error"),

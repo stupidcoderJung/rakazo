@@ -62,7 +62,7 @@ export async function replayRoutineScript(
     toolCallId: id,
     toolName: tool.name,
     content: result.content,
-    isError: failed,
+    isError: failed || result.isError === true,
     timestamp: Date.now(),
   });
 

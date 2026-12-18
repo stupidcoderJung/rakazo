@@ -48,6 +48,8 @@ export const DesktopSsoEvent = z.enum([
   "desktop_sso_timed_out",
   "desktop_sso_cancelled",
   "desktop_sso_setup_failed",
+  "desktop_sso_rate_limited",
+  "desktop_sso_account_not_linked",
   "desktop_sso_handoff_failed",
   "desktop_sso_return_failed",
   "desktop_sso_invalid_code",
@@ -66,6 +68,7 @@ export const VoiceTiming = z
       "consent_blocked",
       "startup_failed",
       "playing",
+      "ducked",
       "superseded",
     ]),
     provider: z.enum(["google", "openai", "other"]).optional(),
@@ -122,6 +125,8 @@ export const AnalyticsOnboardingChecklistInput = z
   })
   .strict();
 const AnalyticsBotCreateOrigin = z.enum(["custom", "template", "duplicate", "import"]);
+/** Where a routine was made: the routines page, a bot, or the first bot in its first days. */
+const AnalyticsRoutineOrigin = z.enum(["page", "bot", "first_bot"]);
 const AnalyticsRoutineTriggerKind = z.enum([
   "schedule",
   "webhook",
@@ -247,6 +252,7 @@ export type LifecycleEmailKind = z.infer<typeof LifecycleEmailKind>;
 
 export const AnalyticsEvent = z.discriminatedUnion("name", [
   SignupAttribution.extend({ name: z.literal("account_created") }).strict(),
+  z.object({ name: z.literal("trial_model_picker_assigned") }).strict(),
   z.object({ name: z.literal("signed_in") }).strict(),
   z.object({ name: DesktopSsoEvent }).strict(),
   AnalyticsVoiceTimingInput.extend({ name: z.literal("voice_timing") }),
@@ -275,6 +281,7 @@ export const AnalyticsEvent = z.discriminatedUnion("name", [
     .object({
       name: z.literal("routine_created"),
       triggerKind: AnalyticsRoutineTriggerKind,
+      origin: AnalyticsRoutineOrigin,
     })
     .strict(),
   z.object({ name: z.literal("routine_toggled"), active: z.boolean() }).strict(),

@@ -2,6 +2,7 @@ import { ORPCError } from "@orpc/server";
 import { routineJobKey, routineWakeupJob } from "@rakazo/adapter-kit";
 import {
   botsWithEventRoutines,
+  captureRoutineCreated,
   eventFiltersAfterUpdate,
   firstWatchCheck,
   hasRoutineEvents,
@@ -392,20 +393,7 @@ export function routinesRoutes(ctx: RouterContext) {
             : null,
           (tx) => tx.routine.create({ data }),
         );
-        const triggerKind = row.webhookEnabled
-          ? "webhook"
-          : row.githubEnabled
-            ? "github"
-            : row.emailSenders
-              ? "email"
-              : row.watch
-                ? "watch"
-                : row.messageProvider
-                  ? "message"
-                  : row.crons.length > 0
-                    ? "schedule"
-                    : "manual";
-        deps.analytics?.capture(context.actor.userId, { name: "routine_created", triggerKind });
+        captureRoutineCreated(deps.analytics, context.actor.userId, row, "page");
         await announceRoutine(context.actor, bot, row);
         await postRoutineNotice(deps, {
           ...routineNoticeTarget(row),
@@ -712,6 +700,7 @@ export function routinesRoutes(ctx: RouterContext) {
               ...(input.active !== undefined ? { resumeOnRestore: false } : {}),
               notify: input.notify,
               inChat,
+              sendToMessagingApp: input.sendToMessagingApp,
               rememberItems: input.rememberItems,
               // Changing the prompt without this clears it (see the routines table's trigger).
               ...(computerPromptHash === undefined ? {} : { computerPromptHash }),

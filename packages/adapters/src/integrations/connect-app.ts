@@ -10,8 +10,8 @@ import {
   MCP_PRESET_CONNECTOR_ID,
   matchAppCatalog,
   matchesAppConnection,
-  mcpEndpointRequiresOAuthClient,
   mcpPresetCatalogItem,
+  mcpPresetClientRequirement,
   normalizeMcpEndpoint,
   presetsOutsideCatalog,
 } from "@rakazo/core";
@@ -323,15 +323,23 @@ export async function connectApp(
   }
   // A saved secret may already contain a client. Let sign-in discover whether setup is needed.
   const presetUrl = parent?.secretId ? undefined : preset?.url;
+  const requirement = mcpPresetClientRequirement(presetUrl);
   const hasDefaultClient =
-    presetUrl && mcpEndpointRequiresOAuthClient(presetUrl) && deps.hasDefaultMcpOAuthClient
+    presetUrl && requirement && deps.hasDefaultMcpOAuthClient
       ? ((await bestEffort(
           "check default MCP OAuth client",
           deps.hasDefaultMcpOAuthClient(presetUrl),
         )) ?? false)
       : false;
-  const needsOAuthClient =
-    Boolean(presetUrl && mcpEndpointRequiresOAuthClient(presetUrl)) && !hasDefaultClient;
+  const needsOAuthClient = Boolean(requirement && !hasDefaultClient);
+  if (requirement && !hasDefaultClient && !requirement.requiresClientSecret) {
+    const shown =
+      committed !== "pending" ? "Connection card shown." : "Connection card already shown.";
+    return {
+      status: "pending",
+      message: `${shown} The user needs an OAuth client ID only. Connect opens setup with the redirect URI and provider guide. Wait for the user to finish setup.`,
+    };
+  }
   return {
     status: "pending",
     message: connectionCardPrompt(

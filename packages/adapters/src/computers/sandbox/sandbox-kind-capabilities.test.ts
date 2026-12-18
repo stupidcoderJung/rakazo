@@ -78,6 +78,7 @@ const OPTIONAL_BROWSERS: KnownSandboxKind[] = [
 const OFFERS_HOST_COMPUTER: string[] = ["docker", "local-vm"];
 const UNAVAILABLE: string[] = ["none"];
 const DEV_SANDBOXES: string[] = ["boat", "fake"];
+const FORCE_RESTART: string[] = ["boat", "daytona", "docker", "fake"];
 const UNDECLARED: Row = [false, true, false, false, DEFAULT_SCREEN, "never", false, false];
 
 function capabilities([
@@ -103,6 +104,7 @@ function capabilities([
     serverHomeMount,
     serverOwnsStoredTeamHome,
     storedHomeIsBackup,
+    forceRestart: false,
     ...(readStoppedFiles ? { readStoppedFiles } : {}),
     ...(sizedUsage ? { sizedUsage } : {}),
     ...(maxFileBytes ? { maxFileBytes } : {}),
@@ -118,6 +120,7 @@ describe("sandbox kind capabilities", () => {
   it.each(knownSandboxKinds)("%s declares the pinned values", (kind) => {
     expect(sandboxKindCapabilities(kind)).toEqual({
       ...capabilities(EXPECTED[kind]),
+      forceRestart: FORCE_RESTART.includes(kind),
       ...(OPTIONAL_BROWSERS.includes(kind)
         ? { browsers: [{ id: "camouwolf", name: "Camouwolf", experimental: true }] }
         : {}),
@@ -138,6 +141,7 @@ describe("sandbox kind capabilities", () => {
   });
 
   it("lists the kinds with a capability", () => {
+    expect(sandboxKindsWhere((entry) => entry.forceRestart).sort()).toEqual(FORCE_RESTART);
     expect(sandboxKindsWhere((entry) => entry.storedHomeIsBackup).sort()).toEqual([
       "desktop",
       "docker",
