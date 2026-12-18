@@ -61,9 +61,7 @@ import {
   resolveDeploymentModel,
   ScriptedAgentRuntime,
   SpaceMemoryProviderResolver,
-  StripeBillingProvider,
   startServerFoundation,
-  stripeBillingConfigFromEnv,
   taskCallbackRootKey,
   UserDevices,
   verifyModelServesAgents,
@@ -114,7 +112,7 @@ import { mountUserDeviceRoutes } from "./auth/user-devices.js";
 import { mountWatchCallRoute, watchCallAccess } from "./auth/watch-call-access.js";
 import { createBillingService } from "./billing/billing.js";
 import { mountBillingRoutes } from "./billing/billing-webhook.js";
-import { localBillingProvider } from "./billing/provider.js";
+import { billingProviders } from "./billing/provider.js";
 import { migratedSeatPool, startSeatWorker } from "./billing/seat-count.js";
 import { mountBotAccess, prepareMcpAuthorization } from "./bot-access/public-api-routes.js";
 import { mountBotAvatarFiles } from "./bots/bot-avatar-file.js";
@@ -258,10 +256,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
   const runtimeEnv: RunRuntimeEnv = { ...env, inboundEmailDomain: env.inboundEmail?.domain };
   const logger = loggerOverride ?? createServiceLogger({ service: SERVICE_NAMES.api });
   installLogger(logger);
-  const stripeBilling = stripeBillingConfigFromEnv(env);
-  const billingProvider =
-    billingOverride ??
-    (stripeBilling ? new StripeBillingProvider(stripeBilling) : localBillingProvider(env));
+  const { store, billingProvider } = billingProviders(env, billingOverride);
   // Graphile holds one LISTEN connection for the lifetime of the billing worker.
   const seatUrl = env.realtimeDatabaseUrl === env.databaseUrl ? undefined : env.realtimeDatabaseUrl;
   const seatListener = billingProvider && !seatUrl ? 1 : 0;
@@ -373,6 +368,8 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     ? createBillingService({
         prisma,
         provider: billingProvider,
+        experiments,
+        ...(store && { store }),
         seatBackups: Boolean(seatPool),
         sandbox,
         mediaGeneration,
@@ -548,6 +545,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       billingEnabled: modelCreditsEnabled,
       phoneCalls: phoneCalls.service,
       analytics,
+      experiments,
       mediaGeneration,
       meetingWork: meetingProvider && meetings.work.bind(meetings),
       meetingCalendar,
@@ -888,6 +886,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     mountBillingRoutes(app, {
       billing,
       provider: billingProvider,
+      ...(store && { store: { provider: store, sync: billing.syncStorePurchase } }),
       webOrigin: env.webOrigin,
       authenticate: sessionActor,
     });

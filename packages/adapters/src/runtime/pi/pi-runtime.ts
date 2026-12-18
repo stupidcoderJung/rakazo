@@ -141,9 +141,8 @@ const running = new Map<string, { controller: AbortController; work: Promise<voi
 // that provider quirk from making a long task look complete after one step.
 const MAX_SILENT_TOOL_CONTINUATIONS = 3;
 
-// Shown as a failed-run error, not an assistant message. Asking the user to
-// continue stores that sentence as the reply, and the next "continue" runs
-// tools and misses a final answer again.
+// Asking the user to continue stores the instruction as the reply, so the next
+// "continue" misses a final answer again. Report a failed run instead.
 export { MISSING_TOOL_FINAL_RESPONSE_ERROR } from "@rakazo/core";
 
 export interface PiAgentRuntimeOptions {
@@ -1762,6 +1761,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 terminalMessage,
                 [...turnMessageIds],
                 request.sourceMessageId,
+                contextPolicy.turnCache(),
               );
           if (transcript) request.onTranscript(transcript);
         }

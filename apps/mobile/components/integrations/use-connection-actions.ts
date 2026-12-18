@@ -1,5 +1,6 @@
 import { useLingui } from "@lingui/react/macro";
 import type { Connection, ConnectionCatalogItem } from "@rakazo/contracts";
+import { MCP_OAUTH_CLIENT_REQUIRED } from "@rakazo/contracts";
 import type { CatalogConnectionTarget } from "@rakazo/core";
 import {
   catalogConnectionBegin,
@@ -7,9 +8,11 @@ import {
   catalogItemKey,
   connectCatalogItem,
   connectCatalogMcpApp,
+  errorCode,
 } from "@rakazo/core";
 import { bestEffort } from "@rakazo/logging/best-effort";
 import type { DataTag, QueryKey } from "@tanstack/react-query";
+import { useRouter } from "expo-router";
 import type { Dispatch, SetStateAction } from "react";
 import { useCallback, useRef } from "react";
 import { Alert, Linking } from "react-native";
@@ -243,8 +246,21 @@ export function useConnectionActions({
     },
   });
 
+  const router = useRouter();
   const authorize = useSave({
-    save: (serverId: string, send) => signInToMcpServer(send, serverId),
+    save: async (serverId: string, send) => {
+      const focused = captureFocus();
+      try {
+        await signInToMcpServer(send, serverId);
+      } catch (error) {
+        if (errorCode(error) !== MCP_OAUTH_CLIENT_REQUIRED) throw error;
+        return { serverId, focused };
+      }
+    },
+    onSaved: (setup) => {
+      if (setup?.focused())
+        router.push({ pathname: "/mcp-server", params: { id: setup.serverId } });
+    },
     stale,
   });
 

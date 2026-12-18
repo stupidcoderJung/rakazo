@@ -119,6 +119,7 @@ export function ChatComposerArea({
       <Composer
         key={draftKey}
         draftKey={point ? "" : draftKey}
+        groupMembers={inGroup ? (activeSnapshot?.members ?? activeGroup?.members ?? []) : undefined}
         {...pointProps}
         enterToSend={enterToSend}
         sendColors={sendColors}

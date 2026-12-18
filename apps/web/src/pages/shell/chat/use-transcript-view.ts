@@ -7,6 +7,7 @@ import {
   isActive,
   isRunWorking,
   pendingInputMessages,
+  shownBotThreadId,
   withoutPendingInputs,
   workingRoutineName,
 } from "@rakazo/core";
@@ -108,6 +109,9 @@ export function useTranscriptView({
   return {
     activeSnapshot,
     composerProps: { activeSnapshot, pendingInputs, running: composerRunning },
+    shownThreadId: inGroup
+      ? activeSnapshot?.threadId
+      : shownBotThreadId(active?.id, activeSnapshot, active?.threadId),
     transcript,
     artifactTarget,
     composerRunning,

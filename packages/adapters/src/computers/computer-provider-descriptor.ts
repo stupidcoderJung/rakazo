@@ -48,6 +48,7 @@ export interface SandboxProviderOptions {
   kubernetesMemoryLimit?: string;
   kubernetesDevelopmentSpaces?: string;
   kubernetesDevelopmentRequests?: KubernetesSandboxOptions["developmentRequests"];
+  kubernetesEphemeralStorageLimit?: string;
   kubernetesPodAnnotations?: KubernetesSandboxOptions["podAnnotations"];
   kubernetesPodLabels?: KubernetesSandboxOptions["podLabels"];
   kubernetesReadyTimeoutMs?: number;

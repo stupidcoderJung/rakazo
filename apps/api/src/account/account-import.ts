@@ -19,7 +19,7 @@ import type {
   Actor,
 } from "@rakazo/contracts";
 import { resolveBotAvatarSet } from "@rakazo/contracts";
-import { organicAvatarFamily, STOPPED_HELPER_RESULT } from "@rakazo/core";
+import { organicAvatarFamily } from "@rakazo/core";
 import { restoredAvatarColor } from "@rakazo/core/illustrated-avatar";
 import {
   createRepos,
@@ -51,45 +51,14 @@ import {
   unreadable,
 } from "./account-import-archive.js";
 
+import { remapPageLinks, settleRunningHelpers } from "./account-import-blocks.js";
+
 const MESSAGE_BATCH_SIZE = 500;
 
 const outOfOrder = () => new AccountImportError("The export's files are out of order.");
 const missingRecord = () => new AccountImportError("The export refers to a missing record.");
 
 export type AccountImportDeps = SpaceDeletionDeps & { maxArtifactBytes: number };
-
-/**
- * Bots name pages inside their words as `[title](page:id)`, which whole-value ids miss. Any
- * block's text can carry one (a reply, an ask, a message to another bot), so every string is
- * rewritten.
- */
-function remapPageLinks(value: unknown, ids: ReadonlyMap<string, string>): unknown {
-  if (typeof value === "string")
-    return value.replace(
-      /\(page:([A-Za-z0-9_-]{1,64})\)/g,
-      (_link, id: string) => `(page:${ids.get(id) ?? id})`,
-    );
-  if (Array.isArray(value)) return value.map((item) => remapPageLinks(item, ids));
-  if (value && typeof value === "object")
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, remapPageLinks(item, ids)]),
-    );
-  return value;
-}
-
-/** No run comes across with an archive, so a helper card still working there shows as stopped. */
-function settleRunningHelpers(blocks: unknown[]): unknown[] {
-  return blocks.map((block) =>
-    block &&
-    typeof block === "object" &&
-    "kind" in block &&
-    block.kind === "subagent" &&
-    "status" in block &&
-    block.status === "running"
-      ? { ...block, status: "failed", result: STOPPED_HELPER_RESULT }
-      : block,
-  );
-}
 
 /** Replaces every string that is exactly a mapped id; ids are random, so text never collides. */
 export function remapIds(value: unknown, ids: ReadonlyMap<string, string>): unknown {
@@ -654,6 +623,7 @@ class AccountImporter implements ArchiveSink {
             // Nothing fires on the new install until its owner turns the routine on.
             active: false,
             notify: record.notify,
+            sendToMessagingApp: record.sendToMessagingApp,
             // What a watch read is not the owner's words, so it never runs as a turn in the chat.
             inChat: record.inChat && !record.watch,
             messageProvider: record.messageProvider,
