@@ -61,8 +61,6 @@ export function registerDesktopTrayQuickAsk(
     systemRelease?: string;
     pointAsk?: {
       activate: () => void;
-      startLive?: () => void;
-      liveShortcut: () => boolean;
       accelerator: () => string | undefined;
       inTray: () => boolean;
       onChange: (refresh: () => void) => void;
@@ -170,20 +168,10 @@ export function registerDesktopTrayQuickAsk(
         ? [
             {
               label: t("Point and Ask"),
-              accelerator: pointAsk.liveShortcut() ? undefined : pointAsk.accelerator(),
+              accelerator: pointAsk.accelerator(),
               registerAccelerator: false,
               click: () => pointAsk.activate(),
             },
-            ...(pointAsk.startLive
-              ? [
-                  {
-                    label: t("Live control"),
-                    accelerator: pointAsk.liveShortcut() ? pointAsk.accelerator() : undefined,
-                    registerAccelerator: false,
-                    click: pointAsk.startLive,
-                  },
-                ]
-              : []),
           ]
         : []),
       { label: t("Open Rakazo"), click: () => reveal(false) },

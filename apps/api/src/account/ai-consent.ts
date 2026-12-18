@@ -5,7 +5,6 @@ import {
   cloudAgentsForActor,
   findEffectiveMemoryProvider,
   modelAiRecipient,
-  OPENAI_COMPATIBLE_VOICE_PROVIDER_ID,
   ORGANIZATION_MODEL_CONNECTION_PREFIX,
   resolveMemberMainModel,
   selectConfiguredModel,
@@ -28,7 +27,7 @@ import {
   modelRoleTarget,
   voicePreferenceTarget,
 } from "@rakazo/db";
-import { includedVoice, voiceCredentialServer } from "../calls/voice.js";
+import { includedVoice } from "../calls/voice.js";
 import { getPageRevisionRecipient } from "../content/page-revisions.js";
 import type { RouterDeps } from "../router.js";
 import { deploymentModelAccess } from "../routes/shared.js";
@@ -277,18 +276,7 @@ export async function aiConsentStatus(
       );
     }
   }
-  const personalVoice = voices.find((voice) => voice.isDefault)?.credential;
-  // A personal connection already covers audio. Live still needs the recipient
-  // to scope the separate desktop approval for sharing and controlling windows.
-  if (query.liveVoice && personalVoice) {
-    const { provider } = personalVoice;
-    const server = await voiceCredentialServer(deps, actor, personalVoice);
-    if (provider !== OPENAI_COMPATIBLE_VOICE_PROVIDER_ID || server?.endpoint) {
-      const recipient = aiRecipient({ provider, use: "voice", baseUrl: server?.endpoint });
-      if (recipient) recipients.set(recipient.key, { ...recipient, allowed: true });
-    }
-  }
-  if (uses.includes("voice") && !personalVoice) {
+  if (uses.includes("voice") && !voices.some((voice) => voice.isDefault)) {
     const included = await includedVoice(deps, actor, query.settingsScope);
     if (included) {
       for (const recipient of deploymentVoiceRecipients(included.deployment, {

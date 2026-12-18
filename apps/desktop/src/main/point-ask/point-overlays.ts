@@ -190,15 +190,15 @@ export function createPointOverlays(deps: {
     for (const display of displays) if (!pool.has(display.id)) create(display);
   }
 
-  function open(displays: readonly PointDisplay[], focusDisplayId: number | null, passive = false) {
+  function open(displays: readonly PointDisplay[], focusDisplayId: number | null) {
     close();
     prepare(displays);
     at = cursor();
-    focusId = passive ? null : focusDisplayId;
+    focusId = focusDisplayId;
     active = true;
     for (const { win } of pool.values()) {
-      win.setIgnoreMouseEvents(passive);
-      win.setFocusable(!passive);
+      win.setIgnoreMouseEvents(false);
+      win.setFocusable(true);
     }
     reveal();
   }

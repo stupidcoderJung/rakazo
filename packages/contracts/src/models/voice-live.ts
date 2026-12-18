@@ -33,7 +33,7 @@ export type LiveVoiceResume = "offer" | "return";
 /** Builds the authenticated WebSocket URL for an in-app live voice call. */
 export function buildLiveVoiceWsUrl(params: {
   baseUrl: string;
-  botId?: string;
+  botId: string;
   callId: string;
   spaceId?: string | null;
   language?: string;
@@ -49,7 +49,7 @@ export function buildLiveVoiceWsUrl(params: {
       ? `ws://${base.slice("http://".length)}`
       : base;
   const url = new URL(`${wsBase}${VOICE_LIVE_WS_PATH}`);
-  if (params.botId) url.searchParams.set("botId", params.botId);
+  url.searchParams.set("botId", params.botId);
   url.searchParams.set("callId", params.callId);
   if (params.spaceId) url.searchParams.set("spaceId", params.spaceId);
   if (params.language) url.searchParams.set("language", params.language);
@@ -66,14 +66,13 @@ export type LiveScreenTarget = {
   alternateApp?: string;
 };
 
-export type ScreenApproval = { switchApp?: boolean; id: string; control: string; value?: string };
+export type ScreenApproval = { id: string; control: string; value?: string };
 export type LiveVoiceClientMessage =
   /** Playback is ready even when the caller has muted the microphone. */
   | { type: "playback_ready" }
   | { type: "decision"; id: string; allow: boolean }
   | { type: "screen"; target: LiveScreenTarget }
-  | { type: "recognizing"; turn: number }
-  | { type: "text"; text: string; turn?: number }
+  | { type: "text"; text: string }
   /**
    * Base64 PCM16 little-endian mono at `VOICE_LIVE_SAMPLE_RATE`. A client that can take its call
    * back numbers the chunks from 1 and keeps each until the server confirms it.
@@ -92,7 +91,6 @@ export type LiveVoiceClientMessage =
 
 /** What the call's screen and speaker get. */
 export type LiveVoiceCallMessage =
-  | { type: "active_app"; name: string }
   | { type: "text_accepted"; text: string }
   | { type: "approval"; action?: ScreenApproval }
   | { type: "highlight"; label: string; window?: string }

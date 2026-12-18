@@ -180,15 +180,7 @@ export function openRealtimeSocket<T>(
   });
 }
 
-type ResponseItem = {
-  type?: string;
-  status?: string;
-  call_id?: string;
-  name?: string;
-  arguments?: string;
-};
 interface ServerEvent {
-  item?: ResponseItem;
   usage?: unknown;
   response_id?: string;
   item_id?: string;
@@ -201,7 +193,7 @@ interface ServerEvent {
     usage?: unknown;
     id?: string;
     status?: string;
-    output?: ResponseItem[];
+    output?: { type?: string; call_id?: string; name?: string; arguments?: string }[];
   };
 }
 
@@ -252,11 +244,9 @@ export function openOpenAiStyleRealtimeSession(
   let inputCaption = "";
   let outputCaption = "";
   const pendingCalls = new Set<string>();
-  const dispatched = new Set<string>();
   let needsResponse = false;
   function resetCalls() {
     pendingCalls.clear();
-    dispatched.clear();
     needsResponse = false;
   }
   let responseId: string | undefined;
@@ -386,34 +376,6 @@ export function openOpenAiStyleRealtimeSession(
               });
             return;
           }
-          // A completed tool item can precede the end of the audio response. Partial
-          // arguments are never executable, and only the current response can act.
-          case "response.output_item.done": {
-            const call = event.item;
-            if (
-              !config.screen ||
-              !responseActive ||
-              !event.response_id ||
-              interrupted ||
-              call?.type !== "function_call" ||
-              call.status !== "completed" ||
-              call.name !== "screen" ||
-              !call.call_id ||
-              !call.arguments ||
-              dispatched.has(call.call_id)
-            )
-              return;
-            dispatched.add(call.call_id);
-            pendingCalls.add(call.call_id);
-            emit({
-              type: "tool_call",
-              currentResponse: true,
-              callId: call.call_id,
-              name: call.name,
-              arguments: call.arguments,
-            });
-            return;
-          }
           case "response.done": {
             if (
               config.screen &&
@@ -425,18 +387,11 @@ export function openOpenAiStyleRealtimeSession(
             if (
               event.response?.status === "cancelled" ||
               (config.screen && event.response?.status && event.response.status !== "completed")
-            ) {
-              resetCalls();
+            )
               return;
-            }
             const calls = (event.response?.output ?? []).filter(
-              (item) =>
-                item.type === "function_call" &&
-                item.call_id &&
-                item.name &&
-                !dispatched.has(item.call_id),
+              (item) => item.type === "function_call" && item.call_id && item.name,
             );
-            dispatched.clear();
             if (config.screen) for (const item of calls) pendingCalls.add(item.call_id!);
             for (const item of calls) {
               emit({
@@ -446,10 +401,6 @@ export function openOpenAiStyleRealtimeSession(
                 name: item.name!,
                 arguments: item.arguments ?? "{}",
               });
-            }
-            if (config.screen && !pendingCalls.size && needsResponse) {
-              needsResponse = false;
-              createResponse(handle);
             }
             return;
           }
@@ -563,7 +514,7 @@ export function openOpenAiStyleRealtimeSession(
         if (sent && id) screenOutputs.add(id);
         if (config.screen) {
           needsResponse ||= respond;
-          if (responseActive || pendingCalls.size || !needsResponse) return;
+          if (pendingCalls.size || !needsResponse) return;
           needsResponse = false;
         } else if (!respond) return;
         createResponse(handle);

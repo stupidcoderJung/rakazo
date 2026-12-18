@@ -44,18 +44,19 @@ export function createComputerPermissionSetup(deps: {
     if (!screen)
       await bestEffort("request Mac screen permission", deps.permissions.requestScreenCapture());
 
-    const ready = () =>
-      deps.permissions.isTrustedAccessibilityClient(false) &&
-      deps.permissions.getMediaAccessStatus("screen") === "granted";
-    if (!valid()) return;
-    let action = await deps.showSetup(ready());
-    if (!valid()) return;
-    if (action === "settings") {
+    while (valid()) {
+      const accessibility = deps.permissions.isTrustedAccessibilityClient(false);
+      const screen = deps.permissions.getMediaAccessStatus("screen") === "granted";
+      const action = await deps.showSetup(accessibility && screen);
+      if (!valid()) return;
+      if (action === "later") return;
+      if (action === "restart") {
+        deps.restart();
+        return;
+      }
+      // Resolves only when the person returns to Rakazo.
       await deps.openSettings();
-      if (!valid() || !ready()) return;
-      action = await deps.showSetup(true);
     }
-    if (valid() && action === "restart") deps.restart();
   }
 
   return async (valid: () => boolean = () => true) => {

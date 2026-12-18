@@ -144,9 +144,6 @@ export function PointAskLayout({
     }
   });
 
-  // The first render precedes the desktop session and can have an empty bot roster.
-  if (state.phase === "picking") return null;
-
   if (composing) {
     return (
       <div style={{ padding: inset }}>
@@ -158,51 +155,35 @@ export function PointAskLayout({
             "point-muted",
           )}
         >
-          {state.startLive || bots.length ? (
+          {bots.length ? (
             <div className="flex items-center">
-              {!state.startLive && <div className="point-composer min-w-0 flex-1">{composer}</div>}
+              <div className="point-composer min-w-0 flex-1">{composer}</div>
               {pointAsk.live &&
-              (state.startLive || (active && state.botId === active.id)) &&
+              active &&
+              state.botId === active.id &&
               state.liveDeviceId &&
-              (state.sources.length === 1 || (state.startLive && !state.sources.length)) &&
+              state.sources.length === 1 &&
               state.phase === "composing" &&
               state.sources[0]?.source.role !== "region" ? (
                 <PointLive
-                  key={JSON.stringify([state.session, state.botId, state.liveDeviceId, picked])}
-                  autoStart={state.startLive}
-                  localSpeech={state.localSpeech}
+                  key={JSON.stringify([state.session, active.id, state.liveDeviceId, picked])}
                   alternateApp={state.liveAlternate}
-                  shareWindow={(enabled, consent) =>
-                    bridge.shareWindow?.(state.session, enabled, consent)
-                  }
+                  shareWindow={(enabled) => bridge.shareWindow?.(state.session, enabled)}
                   onHighlight={(label, window) =>
                     void bridge.highlight?.(state.session, label, window)
                   }
-                  selection={state.sources[0]?.source.label}
-                  targetApp={state.liveApp ?? state.sources[0]?.source.app ?? ""}
-                  app={state.sources[0]?.source.app ?? ""}
+                  selection={state.sources[0]!.source.label}
+                  targetApp={state.liveApp ?? state.sources[0]!.source.app}
+                  app={state.sources[0]!.source.app}
                   deviceId={state.liveDeviceId}
-                  botId={state.startLive ? undefined : active?.id}
+                  botId={active.id}
                   close={close}
                 />
-              ) : state.startLive ? (
-                <div className="flex w-full items-center gap-2 py-2 ps-4 pe-2 text-body-sm">
-                  <span className="flex-1">
-                    {!state.liveDeviceId
-                      ? t`Enable computer access in Live control settings.`
-                      : !pointAsk.live
-                        ? t`Check that live calls are ready in Voice settings.`
-                        : t`Connecting…`}
-                  </span>
-                  <Button variant="ghost" size="icon" aria-label={t`Close`} onClick={close}>
-                    <X />
-                  </Button>
-                </div>
               ) : null}
             </div>
           ) : (
             <div className="flex items-center gap-2 py-2 ps-4 pe-2 text-body-sm">
-              <span className="flex-1">{t`Point and Ask needs a private chat. For voice control, choose Live control from the Rakazo menu.`}</span>
+              <span className="flex-1">{t`Screen selections need a private chat. Click a bot’s name in Rakazo, then choose Settings → Conversations → Private per member.`}</span>
               <Button variant="ghost" size="icon" aria-label={t`Close`} onClick={close}>
                 <X />
               </Button>

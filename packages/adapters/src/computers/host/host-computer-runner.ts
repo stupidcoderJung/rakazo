@@ -98,10 +98,6 @@ export function createHostComputerRunner(options: {
         if (!options.browserEgress) throw new Error("Browser routing is unavailable");
         await options.browserEgress(input, context.signal);
         break;
-      case "screenSession":
-        yield (await screen().liveSession?.(input.liveGrant, context.signal, input.switchTo)) ??
-          null;
-        break;
       case "screenCheck":
         yield screen().hasLiveGrant?.(input.liveGrant, input.app) === true;
         break;

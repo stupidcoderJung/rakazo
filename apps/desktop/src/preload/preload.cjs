@@ -86,7 +86,6 @@ contextBridge.exposeInMainWorld("rakazoDesktop", {
   },
   settings: {
     onOpen: queuedSignal("desktop.settings.open"),
-    onComputer: queuedSignal("desktop.settings.computer"),
   },
   device: {
     state: () => ipcRenderer.invoke("desktop.device.state"),
@@ -159,10 +158,8 @@ contextBridge.exposeInMainWorld("rakazoDesktop", {
           onState: subscribePayload("desktop.pointAsk.state"),
           setBots: (bots, current, owner) =>
             ipcRenderer.invoke("desktop.pointAsk.setBots", bots, current, owner),
-          transcribe: (language, pcm) =>
-            ipcRenderer.invoke("desktop.pointAsk.transcribe", language, pcm),
-          shareWindow: (id, enabled, consent) =>
-            ipcRenderer.invoke("desktop.pointAsk.shareWindow", id, enabled, consent),
+          shareWindow: (id, enabled) =>
+            ipcRenderer.invoke("desktop.pointAsk.shareWindow", id, enabled),
           highlight: (id, label, window) =>
             ipcRenderer.invoke("desktop.pointAsk.highlight", id, label, window),
           layout: (height) => ipcRenderer.invoke("desktop.pointAsk.layout", height),

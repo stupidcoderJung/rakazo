@@ -91,9 +91,5 @@ export async function openPointPermission(kind: "accessibility" | "screen", send
 }
 
 export function dragPointApp(sender: WebContents) {
-  const win = guide;
-  if (!dragItem || !win || win.isDestroyed() || win.webContents !== sender) return;
-  sender.startDrag(dragItem);
-  // Keep the native drag source alive until focus returns, but clear the guide immediately.
-  if (!win.isDestroyed()) win.hide();
+  if (dragItem) sender.startDrag(dragItem);
 }
