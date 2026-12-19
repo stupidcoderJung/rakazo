@@ -126,6 +126,7 @@ export function useTranscriptView({
       dismissableAskIds,
       running: workingRuns.length > 0,
       workingBots,
+      workingStartedAt: workingRuns.length === 1 ? workingRuns[0]?.startedAt : undefined,
       workingRoutine: workingRoutineName(workingRuns),
       memberName: resolveMemberName,
       peerBot: resolveBot,

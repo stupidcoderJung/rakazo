@@ -192,7 +192,7 @@ export function continuationRepeat(cut: string, continuation: string, requested 
   if (requested) cut = cut.trimEnd();
   // Short requested repeats must cover the whole final word or cut fragment.
   const minimum = requested
-    ? Math.min(MIN_CONTINUATION_OVERLAP, /\S+$/.exec(cut)?.[0].length ?? MIN_CONTINUATION_OVERLAP)
+    ? cut.slice(-MIN_CONTINUATION_OVERLAP).split(/\s/).at(-1)?.length || MIN_CONTINUATION_OVERLAP
     : MIN_CONTINUATION_OVERLAP;
   const marker = CONTINUATION_MARKER.exec(continuation)?.[0] ?? "";
   const afterMarker = marker

@@ -35,7 +35,6 @@ import {
 import { useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AccessibilityInfo,
   ActivityIndicator,
   Alert,
   Keyboard,
@@ -48,6 +47,10 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { CliConnectionSection } from "../../components/models/cli-connection-section";
 import { CompatibleEndpointForm } from "../../components/models/compatible-endpoint-form";
 import { ConnectionModelList } from "../../components/models/connection-model-list";
+import {
+  StarterCreditRecoveryButton,
+  useModelConnectionFeedback,
+} from "../../components/models/model-connection-feedback";
 import { DisclosureRow } from "../../components/models/model-connection-fields";
 import { createModelsStyles } from "../../components/models/model-connection-styles";
 import { NativeActionButton } from "../../components/native/native-action-button";
@@ -77,8 +80,6 @@ import { ACCOUNT_SETTINGS, settingsRpc } from "../../lib/query/settings-target";
 type ModelSelection = {
   modelId?: string;
 };
-
-type FeedbackAnchor = "model" | "connection";
 
 /** Connects or manages one provider for the model list that opened it. */
 export default function ModelConnection() {
@@ -122,8 +123,8 @@ export default function ModelConnection() {
   const [showApiKey, setShowApiKey] = useState(false);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState<"connect" | "disconnect" | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const { error, setError, savedNotice, feedbackAnchor, publishFeedback, clearFeedback } =
+    useModelConnectionFeedback();
 
   const credential = credentials.find((entry) => entry.id === credentialId);
   const focused = useIsFocused();
@@ -155,23 +156,6 @@ export default function ModelConnection() {
 
   const meRef = useRef<MobileMe | null>(null);
   meRef.current = me;
-  const [feedbackAnchor, setFeedbackAnchor] = useState<FeedbackAnchor>("connection");
-
-  function publishFeedback(
-    anchor: FeedbackAnchor,
-    next: { error?: string | null; notice?: string | null },
-  ) {
-    const nextError = next.error ?? null;
-    setFeedbackAnchor(anchor);
-    setError(nextError);
-    setSavedNotice(next.notice ?? null);
-    const message = nextError ?? next.notice ?? null;
-    // VoiceOver keeps focus on the tapped button, so speak the result from here.
-    if (message) AccessibilityInfo.announceForAccessibility(message);
-  }
-
-  const clearFeedback = () => publishFeedback("connection", {});
-
   const loadGeneration = useRef(0);
 
   const load = useCallback(
@@ -540,7 +524,12 @@ export default function ModelConnection() {
   }
 
   const feedback = error ? (
-    <Text style={styles.error}>{error}</Text>
+    <>
+      <Text style={styles.error}>{error}</Text>
+      {me?.starterCredits && target.scope === "account" && makeDefault && !credentialId && !busy ? (
+        <StarterCreditRecoveryButton />
+      ) : null}
+    </>
   ) : savedNotice ? (
     <Text style={styles.secondary}>{savedNotice}</Text>
   ) : null;

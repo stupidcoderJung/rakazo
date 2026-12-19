@@ -20,6 +20,7 @@ import {
   listPiCatalog,
   liveCatalogEntry,
   loadStoredModelSecret,
+  ModelCheckError,
   modelCredentialDto,
   modelDisplay,
   ownerCliCleanupJob,
@@ -648,6 +649,13 @@ export async function prepareModelReconnectSettings(
   };
 }
 
+export function modelConnectionRefusal(error: unknown, ...attempted: ConnectionCredentials[]) {
+  const message = modelConnectionErrorMessage(error, "Invalid model connection", ...attempted);
+  return error instanceof ModelCheckError
+    ? new ModelCheckError(error.probeKind, message)
+    : new ClientError("BAD_REQUEST", message);
+}
+
 /** The key and headers a saved connection holds, which a request that leaves them out reuses. */
 function savedConnectionCredentials(plaintext: string): ConnectionCredentials {
   try {
@@ -854,9 +862,7 @@ export function createModelConnector(deps: RouterDeps, codexCatalog: CodexLiveCa
         throw new ClientError("SERVICE_UNAVAILABLE", "Service Unavailable", undefined, {
           cause: error,
         });
-      throw new ORPCError("BAD_REQUEST", {
-        message: modelConnectionErrorMessage(error, "Invalid model connection", ...attempted),
-      });
+      throw modelConnectionRefusal(error, ...attempted);
     }
     if (input.provider === OPENAI_COMPATIBLE_PROVIDER_ID || cliInfo) {
       // Known race: this runs before persistModelCredential's transaction, so a pin saved in

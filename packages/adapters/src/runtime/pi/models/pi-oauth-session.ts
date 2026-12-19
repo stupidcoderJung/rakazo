@@ -125,7 +125,7 @@ export type Session<T> = {
 export type Outcome<T> =
   | { status: "pending"; savingCli?: boolean }
   | { status: "connected"; provider: string; value: T }
-  | { status: "failed"; provider: string; error: string };
+  | { status: "failed"; provider: string; error: string; measure?: PiOAuthMeasure };
 
 export function deferred<T>() {
   let resolve!: (value: T) => void;
