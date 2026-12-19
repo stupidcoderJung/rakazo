@@ -21,11 +21,8 @@ export async function openExternalUrl(url: string): Promise<void> {
 }
 
 /**
- * Opens a model provider's web page. Android hands provider links to the provider's own app
- * (chatgpt.com opens the ChatGPT app), which has neither the web security settings nor the
- * device-code page, so they open in a browser tab there: a sheet over the lower half of the
- * screen where the browser supports it, so Rakazo stays readable above the page. Resolves true
- * while that sheet is open; `onClose` runs once it closes.
+ * Keep device sign-in in a browser on Android. A partial tab leaves the code visible above it.
+ * Returns true when the native tab opens and calls onClose when it closes.
  */
 export async function openProviderPage(url: string, onClose?: () => void): Promise<boolean> {
   if (Platform.OS !== "android") {

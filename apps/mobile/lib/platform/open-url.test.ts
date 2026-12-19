@@ -58,13 +58,13 @@ it("settles without a browser fallback when nothing can open the link", async ()
 });
 
 it("opens provider pages in a browser tab on Android, where the provider's app would take them", async () => {
-  await openProviderPage("https://chatgpt.com/#settings/Security");
-  expect(mocks.openURL).toHaveBeenCalledWith("https://chatgpt.com/#settings/Security");
+  await openProviderPage("https://example.test/security");
+  expect(mocks.openURL).toHaveBeenCalledWith("https://example.test/security");
   mocks.platform.OS = "android";
   mocks.openURL.mockClear();
-  await openProviderPage("https://chatgpt.com/#settings/Security");
+  await openProviderPage("https://example.test/security");
   expect(mocks.openURL).not.toHaveBeenCalled();
-  expect(mocks.openBrowserAsync).toHaveBeenCalledWith("https://chatgpt.com/#settings/Security");
+  expect(mocks.openBrowserAsync).toHaveBeenCalledWith("https://example.test/security");
 });
 
 it("keeps Rakazo visible above an Android sheet and reports when it closes", async () => {
@@ -79,15 +79,13 @@ it("keeps Rakazo visible above an Android sheet and reports when it closes", asy
     }),
   };
   const onClose = vi.fn();
-  await expect(openProviderPage("https://auth.openai.com/codex/device", onClose)).resolves.toBe(
-    true,
-  );
+  await expect(openProviderPage("https://example.test/device", onClose)).resolves.toBe(true);
   expect(mocks.openBrowserAsync).not.toHaveBeenCalled();
   close();
   expect(onClose).toHaveBeenCalledOnce();
   expect(remove).toHaveBeenCalledOnce();
 
   mocks.sheet.open.mockResolvedValue(false);
-  await expect(openProviderPage("https://auth.openai.com/codex/device")).resolves.toBe(false);
-  expect(mocks.openBrowserAsync).toHaveBeenCalledWith("https://auth.openai.com/codex/device");
+  await expect(openProviderPage("https://example.test/device")).resolves.toBe(false);
+  expect(mocks.openBrowserAsync).toHaveBeenCalledWith("https://example.test/device");
 });
