@@ -3,7 +3,6 @@ import { deferred } from "@rakazo/core/test-async";
 import { describe, expect, it, vi } from "vitest";
 import {
   DigitalOceanConnector,
-  digitalOceanActionGatewayTokenFromEnv,
   digitalOceanConfigFromEnv,
   isDigitalOceanEnabled,
 } from "./digitalocean-connector.js";
@@ -183,19 +182,6 @@ describe("digitalOceanConfigFromEnv", () => {
     expect(isDigitalOceanEnabled(config)).toBe(true);
     expect(isDigitalOceanEnabled({ ...config, token: "" })).toBe(false);
     vi.unstubAllEnvs();
-  });
-
-  it("uses the deployment's DigitalOcean token unless Action Gateway has its own", () => {
-    expect(digitalOceanActionGatewayTokenFromEnv({ DIGITALOCEAN_TOKEN: " shared " })).toBe(
-      "shared",
-    );
-    expect(
-      digitalOceanActionGatewayTokenFromEnv({
-        DIGITALOCEAN_TOKEN: "shared",
-        DIGITALOCEAN_ACTION_GATEWAY_TOKEN: "gateway",
-      }),
-    ).toBe("gateway");
-    expect(digitalOceanActionGatewayTokenFromEnv({ DIGITALOCEAN_TOKEN: " " })).toBeUndefined();
   });
 });
 

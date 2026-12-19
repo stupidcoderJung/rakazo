@@ -4,7 +4,6 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completio
 import { inputModalities } from "../../../models/model-modalities.js";
 
 export const DIGITALOCEAN_MODEL_PROVIDER_ID = "digitalocean";
-export const DIGITALOCEAN_TOKEN_ENV = "DIGITALOCEAN_TOKEN";
 const BASE_URL = "https://inference.do-ai.run/v1";
 
 type Price = Model<"openai-completions">["cost"];
@@ -105,12 +104,11 @@ function digitalOceanModelProvider(): Provider {
     auth: {
       apiKey: {
         name: "DigitalOcean API token",
-        resolve: async ({ ctx, credential, signal }) => {
+        resolve: async ({ credential, signal }) => {
           signal.throwIfAborted();
           if (credential?.key)
             return { auth: { apiKey: credential.key }, source: "stored credential" };
-          const value = await ctx.env(DIGITALOCEAN_TOKEN_ENV);
-          return value ? { auth: { apiKey: value }, source: DIGITALOCEAN_TOKEN_ENV } : undefined;
+          return undefined;
         },
       },
     },

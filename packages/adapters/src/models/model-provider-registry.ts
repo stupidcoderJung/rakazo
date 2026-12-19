@@ -40,10 +40,7 @@ import {
 } from "../providers/media/openai-codex/openai-codex-media.js";
 import { OpenRouterMediaGenerationProvider } from "../providers/media/openrouter/openrouter-media.js";
 import { openRouterMediaModels } from "../providers/media/openrouter/openrouter-media-models.js";
-import {
-  DIGITALOCEAN_MODEL_PROVIDER_ID,
-  DIGITALOCEAN_TOKEN_ENV,
-} from "../providers/model/digitalocean/digitalocean-model-provider.js";
+import { DIGITALOCEAN_MODEL_PROVIDER_ID } from "../providers/model/digitalocean/digitalocean-model-provider.js";
 import { groqRequestContextWindow } from "../providers/model/groq/request-budget.js";
 import { OpenRouterUsageLookup } from "./endpoints/openrouter-usage.js";
 
@@ -314,7 +311,6 @@ export const modelProviders = {
       headers: bearer,
       rejection: unauthorized,
     },
-    deployment: { keyEnv: DIGITALOCEAN_TOKEN_ENV, defaultModel: "kimi-k2.6" },
   },
   "cloudflare-workers-ai": { recommendedModel: "@cf/openai/gpt-oss-20b" },
   azure: { displayName: "Azure OpenAI", recommendedModel: "gpt-6-luna" },
