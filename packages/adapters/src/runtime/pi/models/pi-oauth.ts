@@ -14,7 +14,7 @@ import { cliSignInTopic, readCliSignInCode, sendCliSignInCode } from "./cli-sign
 import { logModelSignIn } from "./model-sign-in-log.js";
 import { createManualAnthropicOAuthLogin } from "./pi-anthropic-oauth.js";
 import { createChatGptDeviceCodeLogin } from "./pi-chatgpt-device-code.js";
-import type { PiOAuthEnd, PiOAuthEnded, PiOAuthPending } from "./pi-oauth-ended.js";
+import type { PiOAuthEnd, PiOAuthEnded, PiOAuthMeasure, PiOAuthPending } from "./pi-oauth-ended.js";
 import {
   PENDING_SIGN_IN_COLUMNS,
   pendingSignInOfRow,
@@ -106,12 +106,12 @@ export type PiOAuthComplete =
   | { status: "pending" }
   | { status: "connected"; provider: string }
   /** The provider is known once a session existed, so the failure can be attributed. */
-  | { status: "error"; error: string; provider?: string };
+  | { status: "error"; error: string; provider?: string; measure?: PiOAuthMeasure };
 
 export type PiOAuthFinish<T> =
   | { status: "pending" }
   | { status: "connected"; value: T; provider: string }
-  | { status: "error"; error: string; provider?: string };
+  | { status: "error"; error: string; provider?: string; measure?: PiOAuthMeasure };
 
 function isOAuthCredential(value: Credential): value is OAuthCredential {
   return value.type === "oauth";
@@ -890,8 +890,7 @@ export class PiOAuthLogins<T = unknown> {
     if (!outcome) return { status: "error", error: SIGN_IN_NOT_FOUND };
     if (outcome.status === "failed") {
       await this.forget(loginId, actor);
-      const { error, provider } = outcome;
-      return { status: "error", error, provider };
+      return { ...outcome, status: "error" };
     }
     if (outcome.status === "connected") return { status: "connected", provider: outcome.provider };
     return { status: "pending" };
@@ -904,11 +903,7 @@ export class PiOAuthLogins<T = unknown> {
     await this.forget(loginId, actor);
     return outcome.status === "connected"
       ? { status: "connected", value: outcome.value, provider: outcome.provider }
-      : {
-          status: "error",
-          error: outcome.error,
-          provider: outcome.provider,
-        };
+      : { ...outcome, status: "error" };
   }
 
   /** The stored row is the outcome when there is a store: another process may hold the sign-in. */
@@ -925,6 +920,7 @@ export class PiOAuthLogins<T = unknown> {
           status: "failed",
           provider: session.provider,
           error: session.error ?? "Subscription sign-in failed.",
+          ...(!session.left && session.measure && { measure: session.measure }),
         };
       }
       return { status: "pending" };
@@ -937,16 +933,18 @@ export class PiOAuthLogins<T = unknown> {
     if (row.status === "connected") {
       return { status: "connected", provider, value: row.result as unknown as T };
     }
+    const measure = row.leftAt ? undefined : pendingSignInOfRow(row).measure;
     if (row.status === "failed") {
       return {
         status: "failed",
         provider,
+        ...(measure && { measure }),
         error: row.error ?? "Subscription sign-in failed.",
       };
     }
     if (row.leaseExpiresAt) {
       return !agentCli(provider)?.signInOwner && row.leaseExpiresAt.getTime() < Date.now()
-        ? { status: "failed", provider, error: SIGN_IN_INTERRUPTED }
+        ? { status: "failed", provider, ...(measure && { measure }), error: SIGN_IN_INTERRUPTED }
         : {
             status: "pending",
             savingCli: row.status === "saving" && !!agentCli(provider)?.signInOwner,
@@ -954,7 +952,7 @@ export class PiOAuthLogins<T = unknown> {
     }
     // A pasted-code sign-in nobody finished in time, on a process that has since stopped.
     return row.createdAt < pastedCodeCutoff()
-      ? { status: "failed", provider, error: SIGN_IN_EXPIRED }
+      ? { status: "failed", provider, ...(measure && { measure }), error: SIGN_IN_EXPIRED }
       : { status: "pending" };
   }
 

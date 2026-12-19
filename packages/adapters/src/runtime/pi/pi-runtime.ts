@@ -46,9 +46,7 @@ import {
   withoutSavedToolEvidence,
 } from "../../runs/turn/turn-checkpoint.js";
 import { imagePartCount } from "../context/context-pruning.js";
-import { ContextBudgetError } from "../context/context-selection.js";
 import type { RuntimeContextDecision } from "../context/runtime-context.js";
-import { createRuntimeContextPolicy, withLeadingUser } from "../context/runtime-context.js";
 import type { RejectedProviderRequest } from "../provider-request-shape.js";
 import { attachRejectedRequests, rejectedRequestsOf } from "../provider-request-shape.js";
 import { fallbackSystemPrompt } from "../runtime.prompt.js";
@@ -63,7 +61,7 @@ import {
   shouldCreateInRunCheckpoint,
 } from "./in-run-checkpoint.js";
 import { withModelServerCheck } from "./models/pi-model-server-check.js";
-import { estimatePiImageTokens } from "./pi-image-context.js";
+import { quotaRetry } from "./pi-quota-retry.js";
 import { replayRoutineScript } from "./pi-routine-script.js";
 import {
   buildTurnCheckpoint,
@@ -107,6 +105,7 @@ import { captureTurnTranscript } from "./pi-runtime-transcript.js";
 import type { PiSessionHandle, PiSessionRecorder } from "./pi-session.js";
 import { PiJsonlSessionRecorder } from "./pi-session.js";
 import { turnSteering } from "./pi-steering.js";
+import { createTurnContext } from "./pi-turn-context.js";
 import { conversationSessionId, reliableModelStream } from "./stream/pi-runtime-stream.js";
 import { withPiThinkingActivity } from "./stream/pi-thinking-activity.js";
 import {
@@ -246,13 +245,14 @@ export class PiAgentRuntime implements AgentRuntime {
       let yielded = false;
       let handBackFailed = false;
       // Ends the turn only once the run's executor has saved it and handed the run back.
-      const handBack = (checkpoint: string) =>
+      const handBack = (checkpoint: string, retryAt?: number) =>
         new Promise<boolean>((resolve) => {
           if (signal.aborted) return resolve(false);
           const stop = () => resolve(false);
           signal.addEventListener("abort", stop, { once: true });
           queue.push({
             type: "yielded",
+            retryAt,
             checkpoint,
             answer: (handedBack) => {
               signal.removeEventListener("abort", stop);
@@ -322,7 +322,9 @@ export class PiAgentRuntime implements AgentRuntime {
               computer: turnModelSelection(computer.config),
             }
           : undefined;
-        let streamed = "";
+        let streamed = saved?.quotaContinuation?.text ?? "";
+        let lastAssistantText = streamed;
+        let assistantTextStart = 0;
         const host: ToolHost = {
           queue,
           context,
@@ -437,54 +439,8 @@ export class PiAgentRuntime implements AgentRuntime {
           }
         }
 
-        let contextPolicy = createRuntimeContextPolicy(request, context, {
-          credentialScope: apiKey,
-          imageTokens: estimatePiImageTokens,
-          toolResultRecoveryNotice: host.toolResultRecovery?.notice,
-        });
-        const contextPolicyFor = (target: RuntimeModelTarget) =>
-          createRuntimeContextPolicy({ ...request, model: target.config }, context, {
-            credentialScope: target.credentials?.accessToken ?? target.apiKey,
-            imageTokens: estimatePiImageTokens,
-            toolResultRecoveryNotice: host.toolResultRecovery?.notice,
-          });
-        let sentContext: { context: Context; sourceLength: number } | undefined;
-        const prepareContext = (
-          ctx: Context,
-          target: RuntimeModelTarget,
-          outputTokens?: number,
-        ) => {
-          try {
-            const prepared = contextPolicy.prepareContext(ctx, target.model, outputTokens);
-            // The checkpoint keeps what the policy chose; the opening turn is added to each call.
-            sentContext = { context: prepared, sourceLength: ctx.messages.length };
-            return withLeadingUser(prepared);
-          } catch (error) {
-            if (error instanceof ContextBudgetError) {
-              getLogger().warn("model.context_limit.exceeded", {
-                runId: request.runId,
-                provider: target.config.provider,
-                model: target.config.id,
-                ...error.budget,
-              });
-            }
-            throw error;
-          }
-        };
-        const usageHooks = {
-          imageTokens: estimatePiImageTokens,
-          recordUsage: request.onUsage,
-          onUsage: (usage: AgentUsage) => {
-            contextPolicy.onUsage(usage);
-            const decision = contextPolicy.getDecision();
-            if (decision)
-              this.onContextDecision?.({
-                ...decision,
-                runId: request.runId,
-                usage,
-              });
-          },
-        };
+        const turnContext = createTurnContext(host, () => activeStreamTarget);
+        const { prepareContext, wireContext, usageHooks, contextPolicyFor } = turnContext;
         // The idle watchdog may clone a terminal message, preserving its content array. Each
         // failure records whether the provider had accepted that request before it failed.
         const providerFailures = new WeakMap<AssistantMessage["content"], boolean>();
@@ -634,7 +590,7 @@ export class PiAgentRuntime implements AgentRuntime {
             host.activeModel = target;
             host.model = target.model;
             agent.state.model = target.model;
-            contextPolicy = contextPolicyFor(target);
+            turnContext.reset(target);
             resetCheckpointBaselineForTarget();
           },
           // A throwaway policy, so judging a backup leaves the active policy's sent transcript
@@ -644,14 +600,14 @@ export class PiAgentRuntime implements AgentRuntime {
             const policy = contextPolicyFor(target);
             const prepared = policy.prepareContext(ctx, target.model, outputTokens);
             return {
-              context: { ...ctx, ...withLeadingUser(prepared) },
+              context: { ...ctx, ...wireContext(prepared) },
               bounded: policy.getDecision()?.strategy !== "current",
             };
           },
           onSwitch: async (target) => {
             await request.onModelChange?.(target.config.provider, target.config.id);
             activeStreamTarget = target;
-            contextPolicy = contextPolicyFor(target);
+            turnContext.reset(target);
             resetCheckpointBaselineForTarget();
             host.activeModel = target;
             // A backup keeps its own effort.
@@ -686,7 +642,7 @@ export class PiAgentRuntime implements AgentRuntime {
           host.models = target.models;
           host.model = target.model;
           host.apiKey = target.credentials?.accessToken ?? target.apiKey;
-          contextPolicy = contextPolicyFor(target);
+          turnContext.reset(target);
           resetCheckpointBaselineForTarget();
           if (agent) {
             agent.state.model = target.model;
@@ -910,7 +866,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 ),
               };
             }
-            const checkpointDecision = contextPolicy.getDecision();
+            const checkpointDecision = turnContext.policy.getDecision();
             if (checkpointNeedsBaseline && checkpointDecision) {
               checkpointBaselineTokens = checkpointDecision.estimatedInputTokens;
               checkpointNeedsBaseline = false;
@@ -996,7 +952,7 @@ export class PiAgentRuntime implements AgentRuntime {
               checkpointNeedsBaseline = true;
               checkpointBaselineTokens = undefined;
               toolCalls = 0;
-              contextPolicy = contextPolicyFor(activeStreamTarget);
+              turnContext.reset(activeStreamTarget);
               update = {
                 ...update,
                 context: { ...compacted, tools },
@@ -1016,7 +972,7 @@ export class PiAgentRuntime implements AgentRuntime {
               checkpointPhase = "idle";
               checkpointText = "";
               checkpointSource = undefined;
-              contextPolicy = contextPolicyFor(activeStreamTarget);
+              turnContext.reset(activeStreamTarget);
               return {
                 context: { ...recovered, tools: [] },
                 messages: [inRunCheckpointRecoveryPrompt()],
@@ -1058,7 +1014,7 @@ export class PiAgentRuntime implements AgentRuntime {
               ? turnModelSelection(active)
               : undefined;
           return buildTurnCheckpoint({
-            sentContext,
+            sentContext: turnContext.sent,
             stateMessages: agent.state.messages,
             scriptExecution: host.scriptExecution,
             restoringCalls,
@@ -1100,7 +1056,10 @@ export class PiAgentRuntime implements AgentRuntime {
         let silentToolContinuations = 0;
         // A reply cut off by a dropped connection continues in the same bubble: no turn break,
         // and a continuation that starts by repeating the end of the cut text loses that repeat.
-        let joinCutReply: { tail: string; held: string; requested: boolean } | undefined;
+        let joinCutReply: { tail: string; held: string; requested: boolean } | undefined =
+          saved?.quotaContinuation
+            ? { tail: saved.quotaContinuation.text, held: "", requested: false }
+            : undefined;
         let limitContinuation: { tail: string; start: number } | undefined;
         let outputCutFailed = false;
         // What the last join dropped from the start of a continuation, which the completed
@@ -1190,7 +1149,10 @@ export class PiAgentRuntime implements AgentRuntime {
             // A later assistant turn supersedes a terminating result's carried reply,
             // except the empty aborted message of a turn the result itself ended.
             if (event.message.stopReason !== "aborted") terminatedReply = undefined;
-            if (!joinCutReply) joinDropped = "";
+            if (!joinCutReply) {
+              joinDropped = "";
+              assistantTextStart = streamed.length;
+            }
             // A later message (after a finished shell or steering, not only a tool call)
             // must not run its text straight on from the previous one.
             if (checkpointPhase === "idle" && streamed && !joinCutReply)
@@ -1303,6 +1265,7 @@ export class PiAgentRuntime implements AgentRuntime {
               streamed = text;
               queue.push({ type: "text", text });
             }
+            lastAssistantText = streamed.slice(assistantTextStart);
             let cutBy = fallbackState.cutReplies?.get(event.message.content);
             let tail = text;
             // A normal stop only finishes the cut reply if the join added new text.
@@ -1583,7 +1546,7 @@ export class PiAgentRuntime implements AgentRuntime {
           checkpointDisabled = true;
           checkpointRecoveryLocked = true;
           checkpointPhase = "idle";
-          contextPolicy = contextPolicyFor(activeStreamTarget);
+          turnContext.reset(activeStreamTarget);
           signal.addEventListener("abort", onAbort, { once: true });
           try {
             await agent.prompt(
@@ -1606,6 +1569,21 @@ export class PiAgentRuntime implements AgentRuntime {
         releaseJoin();
         if (yielded) return;
 
+        if (!terminatedReply && mode === "main") {
+          const retry = await quotaRetry(
+            host,
+            signal,
+            agent.state.messages.at(-1),
+            providerFailures,
+            lastAssistantText,
+            saved,
+            turnCheckpointAt,
+          );
+          if (retry) {
+            yielded = await handBack(retry.checkpoint, retry.retryAt);
+            if (yielded) return;
+          }
+        }
         // Budget abort stops the agent underneath the model, which leaves
         // errorMessage set. Treat that as a soft stop so the turn still ends
         // with a durable assistant message instead of a failed run.
@@ -1757,11 +1735,11 @@ export class PiAgentRuntime implements AgentRuntime {
           const transcript = host.pausePending
             ? undefined
             : captureTurnTranscript(
-                sentContext?.context.messages,
+                turnContext.sent?.context.messages,
                 terminalMessage,
                 [...turnMessageIds],
                 request.sourceMessageId,
-                contextPolicy.turnCache(),
+                turnContext.policy.turnCache(),
               );
           if (transcript) request.onTranscript(transcript);
         }

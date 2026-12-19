@@ -40,6 +40,7 @@ import {
 } from "../providers/media/openai-codex/openai-codex-media.js";
 import { OpenRouterMediaGenerationProvider } from "../providers/media/openrouter/openrouter-media.js";
 import { openRouterMediaModels } from "../providers/media/openrouter/openrouter-media-models.js";
+import { DIGITALOCEAN_MODEL_PROVIDER_ID } from "../providers/model/digitalocean/digitalocean-model-provider.js";
 import { groqRequestContextWindow } from "../providers/model/groq/request-budget.js";
 import { OpenRouterUsageLookup } from "./endpoints/openrouter-usage.js";
 
@@ -301,6 +302,15 @@ export const modelProviders = {
     keyCheck: { url: "https://api.deepseek.com/models", headers: bearer, rejection: unauthorized },
     deployment: { keyEnv: "DEEPSEEK_API_KEY", defaultModel: "deepseek-flash" },
     reviewModel: "deepseek-flash",
+  },
+  [DIGITALOCEAN_MODEL_PROVIDER_ID]: {
+    recommendedModel: "kimi-k2.6",
+    reviewModel: "glm-5.3-flash",
+    keyCheck: {
+      url: "https://inference.do-ai.run/v1/models",
+      headers: bearer,
+      rejection: unauthorized,
+    },
   },
   "cloudflare-workers-ai": { recommendedModel: "@cf/openai/gpt-oss-20b" },
   azure: { displayName: "Azure OpenAI", recommendedModel: "gpt-6-luna" },

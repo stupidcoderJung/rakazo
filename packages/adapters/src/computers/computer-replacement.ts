@@ -361,6 +361,7 @@ export async function retireComputer(
         ...stoppedComputer({ machine: "gone", control: "release" }),
         // The replacement is a new machine; damage to the old one is no reason to hold it back.
         autoRecoveredAt: null,
+        restoreRetryAt: null,
         diskUsedBytes: null,
         diskFreeBytes: null,
         diskDismissedPercent: null,
