@@ -83,6 +83,21 @@ describe("InMemoryJobQueue", () => {
     replaceKey: "cli.owner.cleanup:fixture",
   };
 
+  it.each(["close", "stop"] as const)(
+    "rejects cleanup if %s finishes during backup",
+    async (shutdown) => {
+      vi.useFakeTimers();
+      const backup = deferred();
+      const db = { $executeRawUnsafe: () => backup.promise } as unknown as PrismaClient;
+      const queue = new InMemoryJobQueue(db);
+      const pending = queue.enqueue({ ...cleanup, availableAt: new Date(Date.now() + 60000) });
+      await queue[shutdown]();
+      backup.resolve();
+      await expect(pending).rejects.toThrow(shutdown === "close" ? "closed" : "stopped");
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
   it("recovers a peer's committed cleanup after a failed scan without restarting", async () => {
     vi.useFakeTimers();
     const query = vi

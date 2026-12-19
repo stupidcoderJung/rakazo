@@ -102,10 +102,14 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
     await this.queue(job, this.prisma);
   }
 
-  private async queue(job: BackgroundJob, tx?: JobTransaction): Promise<void> {
-    const stored = toQueuedJob(job);
+  private assertOpen() {
     if (this.closed) throw new Error("Background job publisher is closed");
     if (this.stopped) throw new Error("Background job publisher is stopped");
+  }
+
+  private async queue(job: BackgroundJob, tx?: JobTransaction): Promise<void> {
+    const stored = toQueuedJob(job);
+    this.assertOpen();
     if (tx && job.name === "cli.profile.cleanup") {
       if (this.graphile) {
         stored.availableAt ??= new Date();
@@ -119,6 +123,7 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
           JSON.stringify(cleanupSnapshot(stored)),
         );
       }
+      this.assertOpen();
     }
     // Keep a keyed job only while attempts remain. An exhausted row stays
     // queued in Graphile and would never run again under unsafe_dedupe.
