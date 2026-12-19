@@ -102,10 +102,14 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
     await this.queue(job, this.prisma);
   }
 
-  private async queue(job: BackgroundJob, tx?: JobTransaction): Promise<void> {
-    const stored = toQueuedJob(job);
+  private assertOpen() {
     if (this.closed) throw new Error("Background job publisher is closed");
     if (this.stopped) throw new Error("Background job publisher is stopped");
+  }
+
+  private async queue(job: BackgroundJob, tx?: JobTransaction): Promise<void> {
+    const stored = toQueuedJob(job);
+    this.assertOpen();
     if (tx && job.name === "cli.profile.cleanup") {
       if (this.graphile) {
         stored.availableAt ??= new Date();
@@ -119,6 +123,7 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
           JSON.stringify(cleanupSnapshot(stored)),
         );
       }
+      this.assertOpen();
     }
     // Keep a keyed job only while attempts remain. An exhausted row stays
     // queued in Graphile and would never run again under unsafe_dedupe.
@@ -150,17 +155,8 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
       this.enqueueWhileClosing(stored);
       return;
     }
-    if (stored.replaceKey) {
-      // Replacing a cleanup timer must not cancel its newly written backup.
-      if (job.name === "cli.profile.cleanup") this.unschedule(stored.replaceKey);
-      else await this.cancel(stored.replaceKey);
-      if (this.closed) throw new Error("Background job publisher is closed");
-      if (this.stopped) throw new Error("Background job publisher is stopped");
-      if (this.closing) {
-        this.enqueueWhileClosing(stored);
-        return;
-      }
-    }
+    // Keep replacement in one turn so another enqueue cannot leave an untracked timer.
+    if (stored.replaceKey) this.removePending(stored.replaceKey);
     this.schedule(stored);
   }
 
@@ -209,10 +205,10 @@ export class InMemoryJobQueue implements JobPublisher, JobQueueOrder, JobWorkerH
 
   async cancel(replaceKey: string): Promise<void> {
     if (this.prisma) await this.cancelBackup(this.prisma, replaceKey);
-    this.unschedule(replaceKey);
+    this.removePending(replaceKey);
   }
 
-  private unschedule(replaceKey: string) {
+  private removePending(replaceKey: string): void {
     const closing = this.closingJobs.findIndex((job) => job.replaceKey === replaceKey);
     if (closing >= 0) this.closingJobs.splice(closing, 1);
     const timer = this.keyed.get(replaceKey);
