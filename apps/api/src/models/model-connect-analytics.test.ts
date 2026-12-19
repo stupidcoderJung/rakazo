@@ -196,6 +196,8 @@ describe("model connect analytics", () => {
     recordSignInStep(analytics, signIn, "code_issued");
     recordSignInStep(analytics, { ...signIn, mode: "auth-url" }, "page_opened");
     recordSignInStep(analytics, signIn, "code_copied");
+    recordSignInStep(analytics, signIn, "sheet_opened");
+    recordSignInStep(analytics, signIn, "sheet_closed");
     recordSignInEnded(analytics, {
       ...signIn,
       reason: "provider_refused",
@@ -207,6 +209,8 @@ describe("model connect analytics", () => {
       { name: "model_connect_code_issued", ...tried, flow: "device_code" },
       { name: "model_connect_page_opened", ...tried, flow: "paste_code" },
       { name: "model_connect_code_copied", ...tried, flow: "device_code" },
+      { name: "model_connect_sheet_opened", ...tried, flow: "device_code" },
+      { name: "model_connect_sheet_closed", ...tried, flow: "device_code" },
       {
         name: "model_connect_ended",
         ...tried,
@@ -219,7 +223,7 @@ describe("model connect analytics", () => {
     for (const [, event] of capture.mock.calls) {
       expect(AnalyticsEvent.safeParse(event).success).toBe(true);
     }
-    expect(capture.mock.calls[3]?.[1].durationMs).toBeGreaterThanOrEqual(5_000);
+    expect(capture.mock.calls.at(-1)?.[1].durationMs).toBeGreaterThanOrEqual(5_000);
   });
 
   it("leaves out a sign-in that is not measured, an unknown app and an unknown provider", () => {

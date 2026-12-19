@@ -21,17 +21,33 @@ export async function openExternalUrl(url: string): Promise<void> {
 }
 
 /**
- * Opens a model provider's web page. Android can hand these links to the provider's
- * app, which may lack security settings or device-code sign-in. Use a browser tab instead.
+ * Keep device sign-in in a browser on Android. A partial tab leaves the code visible above it.
+ * Returns true when the native tab opens and calls onClose when it closes.
  */
-export async function openProviderPage(url: string): Promise<void> {
+export async function openProviderPage(url: string, onClose?: () => void): Promise<boolean> {
   if (Platform.OS !== "android") {
     await Linking.openURL(url);
-    return;
+    return false;
+  }
+  const { requireOptionalNativeModule } = await import("expo-modules-core");
+  const sheet = requireOptionalNativeModule<PartialTabModule>("RakazoPartialTab");
+  if (sheet) {
+    const closed = sheet.addListener("onClose", () => {
+      closed.remove();
+      onClose?.();
+    });
+    if (await bestEffort("open sign-in sheet", sheet.open(url))) return true;
+    closed.remove();
   }
   const browser = await import("expo-web-browser");
   await browser.openBrowserAsync(url);
+  return false;
 }
+
+type PartialTabModule = {
+  open(url: string): Promise<boolean>;
+  addListener(event: "onClose", listener: () => void): { remove(): void };
+};
 
 /** Opens the system mail composer for a fixed support address. Returns false if unavailable. */
 export async function openMailto(address: string): Promise<boolean> {
