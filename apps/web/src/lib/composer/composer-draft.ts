@@ -184,27 +184,35 @@ export function keepComposerRetryNonce(
     writeComposerRetryNonce(threadKey, nonce);
 }
 
-let sendingWork = false;
-let attachmentWork = false;
+const sendingWork = new Set<symbol>();
+const attachmentWork = new Set<symbol>();
 
 /**
- * The shell reports work a reload would lose: a send (typed or spoken) until the server answers,
+ * Each composer registers work a reload would lose: a send (typed or spoken) until the server answers,
  * or picked attachments, which live only in memory.
  */
-export function setComposerUnsavedWork(work: { sending: boolean; attachments: boolean }): void {
-  sendingWork = work.sending;
-  attachmentWork = work.attachments;
+export function registerComposerWork(work: { sending: boolean; attachments: boolean }) {
+  const id = Symbol();
+  if (work.sending) sendingWork.add(id);
+  if (work.attachments) attachmentWork.add(id);
+  return () => {
+    sendingWork.delete(id);
+    attachmentWork.delete(id);
+  };
 }
 
 /** A pending send, attachments or a draft that could not be saved. */
 export function composerHoldsUnsavedWork(): boolean {
-  return composerBlocksRequiredReload() || attachmentWork;
+  return composerBlocksRequiredReload() || attachmentWork.size > 0;
 }
 
 /** Even a required update must wait for pending sends and drafts held only in memory. */
 export function composerBlocksRequiredReload(): boolean {
   return (
-    pendingSubmissions.size > 0 || sendingWork || unsavedDrafts.size > 0 || citationDrafts.size > 0
+    pendingSubmissions.size > 0 ||
+    sendingWork.size > 0 ||
+    unsavedDrafts.size > 0 ||
+    citationDrafts.size > 0
   );
 }
 

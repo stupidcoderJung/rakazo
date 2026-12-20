@@ -39,7 +39,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { readSeenRunErrorIds, rememberSeenRunErrorId } from "../../../lib/chat/run-error-storage";
 import {
   chatWasDeleted,
-  setComposerUnsavedWork,
+  registerComposerWork,
   syncDraftDeletions,
 } from "../../../lib/composer/composer-draft";
 import { scheduleFocusPrompt } from "../../../lib/composer/focus-prompt";
@@ -195,11 +195,10 @@ export function useComposerActions({
   }, [activeSnapshot, activeThreadKey, meId, pendingSends]);
   const [sentCount, setSentCount] = useState(0);
   useEffect(() => {
-    setComposerUnsavedWork({
+    return registerComposerWork({
       sending: sendingThreads.size > 0,
       attachments: pendingAttachments.length > 0,
     });
-    return () => setComposerUnsavedWork({ sending: false, attachments: false });
   }, [sendingThreads.size, pendingAttachments.length]);
   const sentRunIds = useRef(new Set<string>());
   // Bots whose send request is out, for read-aloud to wait on that send's reply.
