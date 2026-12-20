@@ -161,8 +161,7 @@ export function SideChatPanel({
                 return sent;
               },
             }}
-            activeSnapshot={snapshot}
-            running={view.composerRunning}
+            {...view.composerProps}
             phoneCallsEnabled={false}
             voiceCall={undefined}
             modelPicker={null}

@@ -194,3 +194,23 @@ test("shows the content being decided on above the choices", async ({ page }, te
   await expect(page.getByRole("button", { name: "Send it", exact: true })).toBeVisible();
   await captureScreenshot(page, testInfo, "ask-detail");
 });
+
+test("side chat keeps its own pending choices next to its composer", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signup(page, `side-choice-${Date.now()}@rakazo.test`, "password12", "Choice Card");
+  await completeOnboarding(page);
+  await expect(page.getByText("What do you want me on first?", { exact: true })).toBeVisible();
+  const composer = page.getByPlaceholder(/Message/);
+  await composer.fill("/btw pick from these cities with tappable choices");
+  await composer.press("Enter");
+  const close = page.getByRole("button", { name: "Close side chat", exact: true });
+  await expect(close).toBeVisible();
+  const pending = page.getByTestId("pending-input-requests");
+  const choice = pending.getByRole("button", { name: "Berlin", exact: true });
+  await expect(choice).toBeVisible({ timeout: 60_000 });
+  await captureScreenshot(page, testInfo, "side-chat-pending-input");
+  await choice.click();
+  await expect(choice).toHaveCount(0);
+  await close.click();
+  await expect(page.getByText("What do you want me on first?", { exact: true })).toBeVisible();
+});
