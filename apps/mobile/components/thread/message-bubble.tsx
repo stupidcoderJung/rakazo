@@ -153,7 +153,9 @@ export function hasSenderLabelContent(message: { blocks: MessageBlock[] }): bool
 
 function MessageBubbleBody(props: ComponentProps<typeof MessageBubbleContent>) {
   const { message } = props;
-  const target = props.groupId ? { groupId: props.groupId } : { botId: props.botId };
+  const target = props.groupId
+    ? { groupId: props.groupId }
+    : { botId: props.botId, sideThreadId: props.sideThreadId };
   const pieces = splitMessageBlocks(message.blocks, isOwnCardBlock);
   if (pieces[0] === message.blocks) return <MessageBubbleContent {...props} />;
   const firstContent = pieces.findIndex(pieceShowsSender);
@@ -203,7 +205,7 @@ function MessageBubbleBody(props: ComponentProps<typeof MessageBubbleContent>) {
         // A saved running card is a background helper's; a live one belongs to this turn.
         stopHelper={
           first.kind === "subagent" && message.botId && !message.id.startsWith("subagent:")
-            ? { botId: message.botId, messageId: message.id }
+            ? { botId: message.botId, messageId: message.id, sideThreadId: props.sideThreadId }
             : undefined
         }
       />
@@ -267,6 +269,7 @@ const MessageBubbleContent = memo(function MessageBubbleContent({
   showBotSenderName: boolean;
   bots: MobileBot[];
   groupId?: string;
+  sideThreadId?: string;
   message: MobileMessage;
   members?: MobileSnapshot["members"];
   canAnswer: boolean;

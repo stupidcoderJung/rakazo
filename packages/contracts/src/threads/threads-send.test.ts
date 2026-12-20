@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { appContract } from "../index.js";
 import { meetingTranscriptMessage } from "../meetings/meeting-transcript.prompt.js";
 import { THREAD_MESSAGE_TEXT_MAX_LENGTH } from "./thread.js";
 import { threadSendInput, threadSendWithRoutinesInput } from "./thread-send.js";
@@ -67,4 +68,17 @@ describe("threads.send screen sources", () => {
       }).success,
     ).toBe(true);
   });
+});
+
+it("keeps tool answers and helper cancellation in their side chat", () => {
+  const target = { botId: "bot-1", sideThreadId: "side-1", messageId: "message-1" };
+  const answer = appContract.threads.answerToolQuestion["~orpc"].inputSchema!;
+  const stop = appContract.threads.stopHelper["~orpc"].inputSchema!;
+  expect(stop.parse(target)).toEqual(target);
+  for (const action of ["accept", "decline"]) {
+    expect(answer.parse({ ...target, action })).toEqual({ ...target, action });
+    expect(
+      answer.safeParse({ ...target, botId: undefined, groupId: "group-1", action }).success,
+    ).toBe(false);
+  }
 });

@@ -680,6 +680,7 @@ export function Thread({ sessionEpoch, userId }: { sessionEpoch: number; userId:
     transcript,
     rowActions,
     pinnedIds: pins.ids,
+    sideThreadId,
     botId,
     groupId,
     inGroup,

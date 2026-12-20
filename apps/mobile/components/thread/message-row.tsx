@@ -105,6 +105,7 @@ type MessageRowProps = {
   botId?: string;
   bubbleBotId: string;
   groupId?: string;
+  sideThreadId?: string;
   botName?: string;
   hideSenderLabel?: boolean;
   showBotSenderName: boolean;
@@ -151,6 +152,7 @@ export const MessageRow = memo(function MessageRow({
   botId,
   bubbleBotId,
   groupId,
+  sideThreadId,
   botName,
   hideSenderLabel,
   showBotSenderName,
@@ -631,6 +633,7 @@ export const MessageRow = memo(function MessageRow({
                 mentions={mentions}
                 botId={bubbleBotId}
                 groupId={groupId}
+                sideThreadId={sideThreadId}
                 message={ownMessage}
                 authorName={authorName}
                 botName={botName}
