@@ -3,6 +3,14 @@ import { OPENAI_COMPATIBLE_PROVIDER_ID } from "./model-connections.js";
 import { canonicalPiProviderId } from "./model-provider.js";
 import type { ModelRoleChoice } from "./model-roles.js";
 
+export function compatibleModelLabel(
+  labels: Readonly<Record<string, string>> | undefined,
+  id: string,
+  fallback = id,
+): string {
+  return labels && Object.hasOwn(labels, id) ? labels[id] || fallback : fallback;
+}
+
 export type ConnectedBackupOption = ModelBackupChoice & {
   label: string;
   providerName: string;
@@ -232,9 +240,11 @@ export function connectedBackupOptions(
       options.push({
         provider: credential.provider,
         modelId,
-        label:
-          credential.modelLabels?.[modelId] ??
-          (entry && !entry.placeholder ? entry.label : modelId),
+        label: compatibleModelLabel(
+          credential.modelLabels,
+          modelId,
+          entry && !entry.placeholder ? entry.label : modelId,
+        ),
         providerName,
         credentialId: credential.id,
         connectionName: connectionDisplayName(credential, providerName),

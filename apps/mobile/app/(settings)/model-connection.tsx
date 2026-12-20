@@ -211,6 +211,11 @@ export default function ModelConnection() {
     setCredentials((current) => [...current.filter((entry) => entry.id !== saved.id), saved]);
   }
 
+  function selectModel(id: string) {
+    setModelId(id);
+    setThinkingLevel(null);
+  }
+
   const modelsForProvider = catalog.filter((entry) => entry.provider === provider);
   const selected = modelsForProvider.find((entry) => entry.id === modelId) ?? modelsForProvider[0];
   const signInSetup = selected?.signInSetup;
@@ -805,12 +810,9 @@ export default function ModelConnection() {
             {!credential && acceptsKey && modelsForProvider.length ? (
               <MenuPicker
                 label={t`Model`}
-                choices={modelsForProvider.map((entry) => ({ key: entry.id, label: entry.label }))}
+                choices={modelsForProvider.map(({ id, label }) => ({ key: id, label }))}
                 value={modelId}
-                onChange={(id) => {
-                  setModelId(id);
-                  setThinkingLevel(null);
-                }}
+                onChange={selectModel}
                 disabled={busy}
                 plain
               />
@@ -859,10 +861,7 @@ export default function ModelConnection() {
             busy={busy}
             saving={pending === "connect" && feedbackAnchor === "connection"}
             onModelsLoaded={onCliModelsLoaded}
-            onSelectModel={(id) => {
-              setModelId(id);
-              setThinkingLevel(null);
-            }}
+            onSelectModel={selectModel}
             onConnect={() => void connectKey()}
           />
         ) : null}
@@ -930,8 +929,6 @@ export default function ModelConnection() {
             <>
               {compatConfig}
               {feedback}
-              {modelList}
-              {disconnectButton}
             </>
           ) : credential ? (
             <>
@@ -949,8 +946,6 @@ export default function ModelConnection() {
               ) : null}
               {catalogConnectionControls}
               {feedbackAnchor === "connection" ? feedback : null}
-              {modelList}
-              {disconnectButton}
             </>
           ) : provider === me?.hostCredentialProvider ? (
             <>
@@ -975,14 +970,11 @@ export default function ModelConnection() {
               {feedback}
             </>
           )
-        ) : credential ? (
-          <>
-            {feedback}
-            {disconnectButton}
-          </>
         ) : (
           feedback
         )}
+        {selected ? modelList : null}
+        {disconnectButton}
       </ScrollView>
     </SafeAreaView>
   );
