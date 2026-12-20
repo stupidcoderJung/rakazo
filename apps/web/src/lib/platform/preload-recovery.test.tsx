@@ -11,7 +11,7 @@ import {
   forgetBotDrafts,
   forgetUnsavedDrafts,
   readComposerDraft,
-  setComposerUnsavedWork,
+  registerComposerWork,
   settleComposerDraftSubmission,
   subscribeComposerDraftAccepted,
   writeComposerDraft,
@@ -29,7 +29,6 @@ const uninstalls: Array<() => void> = [];
 
 afterEach(() => {
   for (const uninstall of uninstalls.splice(0)) uninstall();
-  setComposerUnsavedWork({ sending: false, attachments: false });
   vi.unstubAllGlobals();
 });
 
@@ -222,7 +221,10 @@ describe("preload recovery", () => {
 
   it.each(["native", "vite"])("preserves attachments on a %s chunk failure", async (source) => {
     const { reload, failChunk } = createTarget();
-    setComposerUnsavedWork({ sending: false, attachments: true });
+    const release = registerComposerWork({ sending: false, attachments: true });
+    uninstalls.push(release);
+    const closeSideChat = registerComposerWork({ sending: false, attachments: false });
+    closeSideChat();
     const load =
       source === "vite"
         ? failChunk
@@ -231,7 +233,7 @@ describe("preload recovery", () => {
           };
     expect(await renderLazy(load)).toBe("failed");
     expect(reload).not.toHaveBeenCalled();
-    setComposerUnsavedWork({ sending: false, attachments: false });
+    release();
     await renderLazy(load);
     expect(reload).toHaveBeenCalledOnce();
   });

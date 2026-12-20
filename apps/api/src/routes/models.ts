@@ -1,6 +1,6 @@
 import { ORPCError } from "@orpc/server";
 import { isSignInRetryRequest, isTransientModelError } from "@rakazo/adapter-kit";
-import type { CatalogReads, PiOAuthPersist } from "@rakazo/adapters";
+import type { CatalogReads } from "@rakazo/adapters";
 import {
   assertInboundDisconnect,
   assertInboundMainModel,
@@ -11,10 +11,8 @@ import {
   finishOwnerCliCleanup,
   hasOwnerCliProfiles,
   listModelCredentials,
-  listPiCatalog,
   ModelSignInError,
   mediaModelsView,
-  oauthCredentialEmail,
   ownerCliCleanupJob,
   prepareStoredModelAuth,
   probeCatalogProviderModels,
@@ -28,10 +26,9 @@ import {
   signInOwnerCli,
   storedOpenAiCompatibleProbeHeaders,
   storedOpenAiCompatibleProbeKey,
-  subscriptionSignInChoice,
   UNAVAILABLE_MODEL_FOR_AUTH_MESSAGE,
 } from "@rakazo/adapters";
-import type { Actor, ModelCredential, ThinkingLevel } from "@rakazo/contracts";
+import type { ModelCredential, ThinkingLevel } from "@rakazo/contracts";
 import {
   backupChoiceKey,
   canonicalPiProviderId,
@@ -73,7 +70,6 @@ import {
   rememberFailedSignIn,
   signInDurationMs,
   signInFlow,
-  signInRecorder,
   startModelConnect,
 } from "../models/model-connect-analytics.js";
 import { probeRefusal, secretStoreOutage } from "../models/model-connection-errors.js";
@@ -89,6 +85,7 @@ import {
 } from "../models/model-credentials.js";
 import { cliCatalog, refreshCliModels } from "../models/refresh-cli-models.js";
 import type { RouterContext } from "./context.js";
+import { modelSignInPersistence } from "./model-sign-in-persistence.js";
 import { organizationModelConnectionRoutes } from "./organization-model-connections.js";
 export function modelsRoutes(ctx: RouterContext) {
   const {
@@ -103,63 +100,7 @@ export function modelsRoutes(ctx: RouterContext) {
     authed,
     validateRoleChoices,
   } = ctx;
-  const signalConnectionChange = (userId: string) =>
-    bestEffort(
-      "signal a model connection change",
-      Promise.resolve().then(() =>
-        deps.events?.publishSpaceChange?.(accountPreferencesChangesScope(userId), "preferences"),
-      ),
-    );
-  const saveSignIn =
-    (actor: Actor): PiOAuthPersist<ModelCredential> =>
-    async (login) => {
-      try {
-        const record = signInRecorder(deps.analytics, actor.userId, login.measure);
-        const target = await modelConnectionTarget(deps, actor, login.provider, login.credentialId);
-        const retained = await prepareModelReconnectSettings(deps, actor, target);
-        const choice = target
-          ? { modelId: login.modelId, thinkingLevel: login.thinkingLevel }
-          : subscriptionSignInChoice(login.provider, login.modelId, login.thinkingLevel);
-        const saved = await persistModelCredential(
-          deps,
-          actor,
-          {
-            provider: login.provider,
-            credentialId: target?.id ?? null,
-            plaintext: serializeModelSecret({
-              kind: "oauth",
-              credential: login.credential,
-              ...retained.settings,
-            }),
-            expectedSecret: retained.expectedSecret,
-            // A second account is told apart by the email it signed in with.
-            label:
-              oauthCredentialEmail(login.credential) ??
-              login.label ??
-              listPiCatalog().find((entry) => entry.provider === login.provider)?.providerName,
-            modelId: choice.modelId,
-            thinkingLevel: choice.thinkingLevel,
-            makeDefault: login.makeDefault,
-            scope: login.settingsScope,
-            signal: login.signal,
-          },
-          codexCatalog,
-        );
-        record(login.provider, {
-          name: "model_connected",
-          ...(login.mode ? { flow: signInFlow(login.mode) } : {}),
-          ...(login.startedAt ? { durationMs: signInDurationMs(login.startedAt) } : {}),
-        });
-        // The app that began the sign-in may have left; its screens read the connection again.
-        await signalConnectionChange(actor.userId);
-        return saved;
-      } catch (error) {
-        // The member is told why a save was refused; anything else is reported generically.
-        if (error instanceof ORPCError || error instanceof ClientError)
-          throw new ModelSignInError(error.message);
-        throw error;
-      }
-    };
+  const { signalConnectionChange, saveSignIn } = modelSignInPersistence(ctx);
   return {
     models: {
       organizationConnections: organizationModelConnectionRoutes(ctx),
@@ -398,13 +339,20 @@ export function modelsRoutes(ctx: RouterContext) {
             }
           }
           try {
+            const modelLabels: Record<string, string> = Object.create(null);
             const models = await probeOpenAiCompatibleModels(
               { ...input, apiKey, headers },
               preset ? deps.modelConnectionFetch : undefined,
               context.signal,
-              { allowPrivate: mayUsePrivateEndpoint(deps), catalogProbe: preset !== undefined },
+              {
+                allowPrivate: mayUsePrivateEndpoint(deps),
+                catalogProbe: preset !== undefined,
+                onLabel: (id, name) => {
+                  modelLabels[id] = name;
+                },
+              },
             );
-            return { models };
+            return Object.keys(modelLabels).length ? { models, modelLabels } : { models };
           } catch (error) {
             throw probeRefusal(error, { apiKey, headers });
           }

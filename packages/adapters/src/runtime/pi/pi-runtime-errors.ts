@@ -11,6 +11,7 @@ import {
   normalizeRunError,
   parseModelFallbackFailure,
 } from "@rakazo/core";
+import { attachRejectedRequests, rejectedRequestsOf } from "../provider-request-shape.js";
 import { LOCAL_PROVIDER_ID } from "./models/pi-local-provider-id.js";
 import { terminalOAuthRefreshErrorMarker } from "./models/pi-oauth.js";
 import { isOpenCodeProvider } from "./stream/pi-runtime-stream.js";
@@ -201,4 +202,15 @@ export function sanitizeProviderError(provider: string, message: string): string
     return OPENCODE_SESSION_ERROR;
   }
   return sanitized;
+}
+
+export function sanitizedTurnError(error: unknown) {
+  const message = sanitizeError(error instanceof Error ? error.message : String(error));
+  return error instanceof TransientModelError
+    ? new TransientModelError(message)
+    : error instanceof ModelAccountError
+      ? new ModelAccountError(message)
+      : error instanceof ModelOutputError
+        ? new ModelOutputError(message)
+        : attachRejectedRequests(new Error(message), rejectedRequestsOf(error) ?? []);
 }

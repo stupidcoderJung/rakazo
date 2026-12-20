@@ -6,7 +6,7 @@ import { recheckSessionOnUnauthorized, withSpaceHeaders } from "../query/rpc";
 const UPLOAD_BASE_TIMEOUT_MS = 60_000;
 const UPLOAD_MIN_BYTES_PER_MS = 32;
 
-export type ArtifactTarget = { botId: string } | { groupId: string };
+export type ArtifactTarget = { botId: string; sideThreadId?: string } | { groupId: string };
 
 export function decodeArtifactBase64(contentBase64: string) {
   const binary = atob(contentBase64);

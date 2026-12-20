@@ -234,6 +234,7 @@ export async function loadRunRecords(
     nonOwnerChat: (isDelegatedRun(run.trigger) && !origin) || messagingChannelRun,
   });
   const [
+    sourceMessage,
     { bot, ownerLabs },
     thread,
     { messages, firstSiblingSeq, inboundDelivery },
@@ -251,6 +252,7 @@ export async function loadRunRecords(
     runLoginRedactions,
     runCodeRedactions,
   ] = await Promise.all([
+    loadRunSourceMessage(hold),
     deps.prisma.bot
       .findUniqueOrThrow({
         where: { id: run.botId },
@@ -465,6 +467,7 @@ export async function loadRunRecords(
     ? await privateChatComputer(deps.prisma, bot, privateMemberUserId)
     : undefined;
   return {
+    sourceMessage,
     privateMemberUserId,
     // A private bot's shared computer is off for every chat; a private chat's run gets its member's own.
     computerOff: !memberComputer && (Boolean(privateMemberUserId) || isPrivateBot(bot)),
@@ -621,7 +624,7 @@ export async function connectRun(
 
 export type ConnectedRun = Awaited<ReturnType<typeof connectRun>>;
 
-export async function loadRunSourceMessage({ deps, run }: RunHold) {
+async function loadRunSourceMessage({ deps, run }: RunHold) {
   const sourceMessage =
     (run.trigger === "user" || run.trigger === "follow_up") && run.sourceMessageId
       ? await deps.prisma.message.findUnique({

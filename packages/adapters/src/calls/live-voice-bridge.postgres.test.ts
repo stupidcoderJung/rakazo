@@ -40,6 +40,7 @@ class FakeSession implements RealtimeVoiceSession {
   constructor(
     readonly request: Omit<RealtimeVoiceSessionRequest, "apiKey">,
     readonly delegates: boolean,
+    readonly historySeeded: boolean,
   ) {}
 
   readonly audio: string[] = [];
@@ -100,11 +101,13 @@ postgres("live voice bridge (PostgreSQL)", () => {
   async function connect({
     delegates,
     recent = false,
+    historySeeded = false,
     resume = false,
     called,
   }: {
     delegates: boolean;
     recent?: boolean;
+    historySeeded?: boolean;
     resume?: boolean;
     called?: BotCall;
   }) {
@@ -203,7 +206,7 @@ postgres("live voice bridge (PostgreSQL)", () => {
       trustedOrigin: () => true,
       resolveBotThread: async () => (allowed ? { botId, threadId } : null),
       openRealtime: async (_actor, request) => {
-        session = new FakeSession(request, delegates);
+        session = new FakeSession(request, delegates, historySeeded);
         return { provider: "fake", session };
       },
     });
@@ -395,17 +398,26 @@ postgres("live voice bridge (PostgreSQL)", () => {
     };
   }
 
-  it.each([false, true])(
-    "silently seeds the last six visible texts across non-text rows (delegates: %s)",
-    async (delegates) => {
-      const { session } = await connect({ delegates, recent: true });
-      const history = delegates ? session.request.delegation?.context : session.appended[0]?.text;
+  it.each(["delegation", "setup", "append"])(
+    "silently seeds the last six visible texts once via %s",
+    async (mode) => {
+      const delegates = mode === "delegation";
+      const { session } = await connect({
+        delegates,
+        recent: true,
+        historySeeded: mode === "setup",
+      });
+      const history = delegates
+        ? session.request.delegation?.context
+        : session.request.initialHistory;
       expect(history).toMatch(/jacket for cycling.*Which colour.*Green or blue/s);
       expect(history).not.toContain("too old");
       expect(history).not.toContain("private receipt");
       expect(history?.match(/<\/recent_chat>/g)).toHaveLength(1);
       expect(session.request.instructions).not.toContain("Green");
-      expect(session.appended.map((a) => a.respond)).toEqual(delegates ? [] : [false]);
+      expect(session.appended).toEqual(
+        mode === "append" ? [{ text: history, respond: false }] : [],
+      );
     },
   );
 

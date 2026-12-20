@@ -8,10 +8,12 @@ import type {
 } from "@rakazo/contracts";
 import {
   canonicalPiProviderId,
+  compatibleModelLabel,
+  distinctConnectionNames,
   modelConnectionNames,
-  normalizeOpenAiCompatibleBaseUrl,
   OPENAI_COMPATIBLE_PROVIDER_ID,
   selectCompatibleModelCredential,
+  visibleModelLabel,
   withConnectionName,
 } from "@rakazo/contracts";
 import { listSearch } from "../primitives/list-search.js";
@@ -197,11 +199,14 @@ type CredentialModelRef = {
   label: string;
   modelId?: string | null;
   enabledModelIds?: readonly string[] | null;
+  modelLabels?: Readonly<Record<string, string>>;
   modelSettings?: Readonly<Record<string, ModelSettings>>;
   /** The enabled compatible models that read images, as the server runs them. */
   visionModelIds?: readonly string[];
   isDefault?: boolean;
   preferenceRank?: number;
+  preferenceModelId?: string | null;
+  displayOnlyModelId?: string;
 };
 
 function modelToken(value: string): string {
@@ -275,15 +280,26 @@ export function resolveSelectableModelId(
   return trimmed;
 }
 
+export { compatibleModelLabel };
+
+export function compatibleModelSearchText(
+  labels: Readonly<Record<string, string>> | undefined,
+  id: string,
+) {
+  const label = compatibleModelLabel(labels, id);
+  return [id, label, visibleModelLabel(label)];
+}
+
 function freeFormChoice(credential: CredentialModelRef, modelId: string): ConnectedModelChoice {
+  const modelLabel = compatibleModelLabel(credential.modelLabels, modelId);
   return {
     preserveModelOrder: credential.preserveModelOrder,
     key: modelOptionKey(credential.provider, modelId),
     provider: credential.provider,
     modelId,
-    label: withConnectionName(modelId, credential.label),
+    label: withConnectionName(modelLabel, credential.label),
     providerLabel: credential.label,
-    modelLabel: modelId,
+    modelLabel,
   };
 }
 
@@ -359,28 +375,65 @@ export function connectionForModelChoice<C extends CredentialModelRef>(
 ): C | undefined {
   if (choice.creditOfferingId) return undefined;
   if (choice.credentialId) return credentials.find((entry) => entry.id === choice.credentialId);
+  return automaticRoutes(
+    credentials,
+    canonicalPiProviderId(choice.provider),
+    choice.modelId,
+  )(choice.modelId);
+}
+
+// Build the picker index once. A single lookup need not materialize the whole catalog.
+function automaticRoutes<C extends CredentialModelRef>(
+  credentials: readonly C[],
+  providerId: string,
+  onlyId?: string,
+) {
   const provider = credentials.filter(
-    (entry) => canonicalPiProviderId(entry.provider) === canonicalPiProviderId(choice.provider),
+    (entry) => canonicalPiProviderId(entry.provider) === providerId,
   );
-  const preferred = [...provider].sort(
+  const ranked = [...provider].sort(
     (left, right) => (left.preferenceRank ?? Infinity) - (right.preferenceRank ?? Infinity),
   );
-  const selected = preferred.find((entry) => entry.modelId === choice.modelId) ?? preferred[0];
-  if (!selected || canonicalPiProviderId(choice.provider) !== OPENAI_COMPATIBLE_PROVIDER_ID) {
-    return selected;
+  const compatible = providerId === OPENAI_COMPATIBLE_PROVIDER_ID;
+  // Older responses mark the preferred server only by isDefault. Explicit null means
+  // the displayed Space main is not a personal preference.
+  const legacy =
+    compatible &&
+    ranked[0]?.preferenceRank === undefined &&
+    provider.some(
+      (entry) => entry.isDefault && entry.modelId && entry.preferenceModelId === undefined,
+    );
+  const preferred = legacy ? ranked.find((entry) => entry.isDefault) : ranked[0];
+  const routes = new Map<string, C>();
+  // When a legacy default has an explicit list, a missing ID falls back to
+  // its original saved preference, then the first connection.
+  const legacyList = legacy && preferred?.enabledModelIds !== undefined;
+  const fallback = legacyList ? provider[0] : preferred;
+  const savedFallbacks = new Map<string, C>();
+  if (legacyList) {
+    for (const entry of provider) {
+      const id = entry.preferenceModelId;
+      if (id && !savedFallbacks.has(id)) savedFallbacks.set(id, entry);
+    }
   }
-  const refs = provider.map((credential) => ({
-    credential,
-    defaultModel: credential.modelId,
-    enabledModelIds: credential.enabledModelIds,
-  }));
-  return (
-    selectCompatibleModelCredential(
-      refs.find((ref) => ref.credential === selected)!,
-      refs,
-      choice.modelId,
-    )?.credential ?? selected
-  );
+  for (const entry of compatible ? provider : []) {
+    for (const id of entry.enabledModelIds ?? []) {
+      if (entry.displayOnlyModelId === id || (onlyId !== undefined && id !== onlyId)) continue;
+      if (entry === preferred || !routes.has(id)) routes.set(id, entry);
+    }
+  }
+  // A saved model preference beats enabled membership. Write highest priority last.
+  if (legacy) ranked.sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+  for (const entry of ranked.reverse()) {
+    const id =
+      legacy || entry.preferenceModelId === undefined ? entry.modelId : entry.preferenceModelId;
+    if (id != null) routes.set(id, entry);
+  }
+
+  return (id: string) =>
+    routes.get(id) ??
+    savedFallbacks.get(id) ??
+    (fallback?.displayOnlyModelId === id ? undefined : fallback);
 }
 
 /**
@@ -395,6 +448,8 @@ export function connectedModelChoices(
   options: {
     /** Bots can pin a specific connection when a provider has several. */
     byConnection?: boolean;
+    /** Saved pins add picker rows without changing automatic routing. */
+    legacyModels?: ReadonlyMap<string, string[]>;
     /** Routine pins require a connection even when the deployment offers the model. */
     connectedOnly?: boolean;
   } = {},
@@ -418,9 +473,20 @@ export function connectedModelChoices(
   const ownRows = (credential: CredentialModelRef) =>
     options.byConnection === true &&
     Boolean(credential.id) &&
-    credential.provider !== OPENAI_COMPATIBLE_PROVIDER_ID &&
     (connectionCount.get(canonicalPiProviderId(credential.provider)) ?? 0) > 1;
-  for (const credential of credentials) {
+  // Give duplicate server names distinct headings before search and release grouping.
+  const names = distinctConnectionNames(
+    credentials.flatMap((connection) =>
+      connection.id && connection.provider === OPENAI_COMPATIBLE_PROVIDER_ID
+        ? [[connection.id, connection.label] as const]
+        : [],
+    ),
+  );
+  const namedCredentials = credentials.map((original) => {
+    const label = original.id && names.get(original.id);
+    return label && label !== original.label ? { ...original, label } : original;
+  });
+  for (const credential of namedCredentials) {
     const allProviderModels =
       modelsByProvider.get(canonicalPiProviderId(credential.provider)) ?? [];
     const providerModels = allProviderModels.filter(
@@ -437,8 +503,14 @@ export function connectedModelChoices(
     const resolvedInCatalog = allProviderModels.some(
       (entry) => resolveSelectableModelId(allProviderModels, entry.provider, entry.id) === resolved,
     );
-    const enabled = (credential.enabledModelIds ?? []).map((id) => id.trim()).filter(Boolean);
-    const next: ConnectedModelChoice[] =
+    const enabled = (
+      credential.enabledModelIds ??
+      options.legacyModels?.get(credential.id ?? "") ??
+      []
+    )
+      .map((id) => id.trim())
+      .filter(Boolean);
+    let next: ConnectedModelChoice[] =
       enabled.length > 0
         ? enabled.map((id) => {
             const known = providerModels.find((entry) => entry.id === id)?.images;
@@ -455,6 +527,8 @@ export function connectedModelChoices(
         : raw && !resolvedInCatalog
           ? [freeFormChoice(credential, resolved || raw)]
           : catalogChoices(providerModels, credential.preserveModelOrder);
+    if (credential.displayOnlyModelId)
+      next = next.filter((row) => row.modelId !== credential.displayOnlyModelId);
     choices.push(
       ...(ownRows(credential)
         ? next.map((choice) => ({
@@ -470,7 +544,36 @@ export function connectedModelChoices(
     seen.add(choice.key);
     return true;
   };
-  const connected = choices.filter(unique).map((choice) => {
+  const rows = choices.filter(unique);
+  const compatibleCounts = new Map<string, number>();
+  for (const row of rows) {
+    if (row.provider === OPENAI_COMPATIBLE_PROVIDER_ID && row.credentialId)
+      compatibleCounts.set(row.modelId, (compatibleCounts.get(row.modelId) ?? 0) + 1);
+  }
+  const compatibleRoute =
+    (connectionCount.get(OPENAI_COMPATIBLE_PROVIDER_ID) ?? 0) > 1
+      ? automaticRoutes(namedCredentials, OPENAI_COMPATIBLE_PROVIDER_ID)
+      : undefined;
+  const connected = rows.map((choice) => {
+    if (choice.provider === OPENAI_COMPATIBLE_PROVIDER_ID && compatibleRoute) {
+      if (choice.credentialId) {
+        // Only pin when the user must distinguish servers. Automatic routes retain backups.
+        if (compatibleCounts.get(choice.modelId) !== 1) return choice;
+        const { provider, modelId } = choice;
+        if (compatibleRoute(modelId)?.id !== choice.credentialId) return choice;
+        return { ...choice, credentialId: undefined, key: modelOptionKey(provider, modelId) };
+      }
+      const serving = compatibleRoute(choice.modelId);
+      if (serving)
+        return {
+          ...choice,
+          ...freeFormChoice(serving, choice.modelId),
+          images:
+            serving.visionModelIds?.includes(choice.modelId) ??
+            serving.modelSettings?.[choice.modelId]?.images ??
+            choice.images,
+        };
+    }
     const models = modelsByProvider.get(canonicalPiProviderId(choice.provider)) ?? [];
     const exact = models.find((entry) => entry.id === choice.modelId);
     const entry = exact ?? models[0];
@@ -483,13 +586,34 @@ export function connectedModelChoices(
       label: withConnectionName(choice.modelLabel ?? choice.modelId, providerLabel),
     };
   });
-  if (options.connectedOnly) return connected;
-  return [
-    ...connected,
-    ...catalogChoices(catalog.filter((entry) => entry.managed && !entry.placeholder)).filter(
-      unique,
-    ),
-  ];
+  if (!options.connectedOnly) {
+    connected.push(
+      ...catalogChoices(catalog.filter((entry) => entry.managed && !entry.placeholder)).filter(
+        unique,
+      ),
+    );
+  }
+  // Reserve actual catalog headings before filtering so a search never renumbers a server.
+  const fixed: string[] = [];
+  const custom = new Map<string, string>();
+  for (const choice of connected) {
+    const { heading } = modelHeading(choice);
+    if (!heading) continue;
+    if (choice.provider === OPENAI_COMPATIBLE_PROVIDER_ID) custom.set(heading, heading);
+    else fixed.push(heading);
+  }
+  if (!custom.size || !fixed.length) return connected;
+  const headings = distinctConnectionNames([...custom], fixed);
+  return connected.map((choice) => {
+    if (choice.provider !== OPENAI_COMPATIBLE_PROVIDER_ID || !choice.providerLabel) return choice;
+    const providerLabel = headings.get(choice.providerLabel);
+    if (!providerLabel || providerLabel === choice.providerLabel) return choice;
+    return {
+      ...choice,
+      providerLabel,
+      label: withConnectionName(choice.modelLabel ?? choice.modelId, providerLabel),
+    };
+  });
 }
 
 /**
@@ -576,17 +700,25 @@ export type ChatModelChoice = {
   images?: boolean;
 };
 
+function modelHeading(choice: ChatModelChoice) {
+  // The catalog has no vendor field. Its display convention is "Vendor: Model".
+  const vendor =
+    choice.provider === OPENAI_COMPATIBLE_PROVIDER_ID
+      ? undefined
+      : choice.modelLabel?.match(/^([^:]+): (.+)$/);
+  const heading = choice.providerLabel
+    ? vendor?.[1]
+      ? withConnectionName(vendor[1], choice.providerLabel)
+      : choice.providerLabel
+    : undefined;
+  return { heading, vendor };
+}
+
 /** Filter on full labels before shortening rows; saved/default choices stay first. */
 export function groupModelChoices(choices: readonly ChatModelChoice[], query: string) {
   const sections: { key: string; heading?: string; data: ChatModelChoice[] }[] = [];
   for (const choice of filterModelChoices(choices, query)) {
-    // The catalog has no vendor field. Its display convention is "Vendor: Model".
-    const vendor = choice.modelLabel?.match(/^([^:]+): (.+)$/);
-    const heading = choice.providerLabel
-      ? vendor?.[1]
-        ? withConnectionName(vendor[1], choice.providerLabel)
-        : choice.providerLabel
-      : undefined;
+    const { heading, vendor } = modelHeading(choice);
     const key = heading ? `provider:${heading}` : "ungrouped";
     let section = sections.find((entry) => entry.key === key);
     if (!section) {
@@ -834,67 +966,24 @@ export function filterModelChoices<C extends ChatModelChoice>(
   return listSearch(choices, query, { text: modelChoiceSearchText }).visible;
 }
 
-type SavedCompatibleModels = { baseUrl?: string; enabledModelIds?: readonly string[] };
+export {
+  canUseCompatibleModelAsDefault,
+  compatibleModelRows,
+  savedCompatibleModelIds,
+  toggleEnabledModelId,
+} from "./compatible-model-selection.js";
 
-/** The server's endpoint form; half-typed text that is not a URL yet compares as trimmed text. */
-function comparableBaseUrl(baseUrl: string): string {
-  try {
-    return normalizeOpenAiCompatibleBaseUrl(baseUrl);
-  } catch {
-    return baseUrl.trim();
-  }
-}
-
-/** The saved enabled ids, but only while the form still points at the saved endpoint. */
-export function savedCompatibleModelIds(
-  credential: SavedCompatibleModels | undefined,
-  baseUrl: string,
-): string[] {
-  if (
-    !credential?.enabledModelIds ||
-    comparableBaseUrl(credential.baseUrl ?? "") !== comparableBaseUrl(baseUrl)
-  ) {
-    return [];
-  }
-  return [...credential.enabledModelIds];
-}
-
-/** One row per model the endpoint may run: saved ids, then local ticks, then probed ids. */
-export function compatibleModelRows(
-  savedIds: readonly string[],
-  enabledIds: readonly string[],
-  probedIds: readonly string[],
-): string[] {
-  return [...new Set([...savedIds, ...enabledIds, ...probedIds])];
-}
-
-export function toggleEnabledModelId(
-  enabledIds: readonly string[],
-  id: string,
-  enabled: boolean,
-): string[] {
-  return enabled ? [...new Set([...enabledIds, id])] : enabledIds.filter((entry) => entry !== id);
-}
-
-/**
- * Whether "Use this model" may switch the default to `modelId`. The server
- * refuses ids outside a saved list; an unread list (undefined) is not checked.
- */
-export function canUseCompatibleModelAsDefault(
-  savedIds: readonly string[] | undefined,
-  modelId: string,
-): boolean {
-  return savedIds === undefined || savedIds.includes(modelId);
-}
-
+// Keep pasted server text searchable alongside the whitespace shown by the picker.
 export const modelCatalogSearchText = (entry: ModelCatalogEntry) => [
   entry.label,
+  visibleModelLabel(entry.label),
   entry.id,
   entry.providerName ?? entry.provider,
 ];
 
 export const modelChoiceSearchText = (choice: ChatModelChoice) => [
   choice.label,
+  visibleModelLabel(choice.label),
   choice.modelId,
   choice.provider,
   choice.provider ? choice.providerLabel : undefined,
