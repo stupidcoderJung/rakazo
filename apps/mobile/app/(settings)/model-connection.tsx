@@ -929,8 +929,6 @@ export default function ModelConnection() {
             <>
               {compatConfig}
               {feedback}
-              {modelList}
-              {disconnectButton}
             </>
           ) : credential ? (
             <>
@@ -948,8 +946,6 @@ export default function ModelConnection() {
               ) : null}
               {catalogConnectionControls}
               {feedbackAnchor === "connection" ? feedback : null}
-              {modelList}
-              {disconnectButton}
             </>
           ) : provider === me?.hostCredentialProvider ? (
             <>
@@ -974,14 +970,11 @@ export default function ModelConnection() {
               {feedback}
             </>
           )
-        ) : credential ? (
-          <>
-            {feedback}
-            {disconnectButton}
-          </>
         ) : (
           feedback
         )}
+        {selected ? modelList : null}
+        {disconnectButton}
       </ScrollView>
     </SafeAreaView>
   );
