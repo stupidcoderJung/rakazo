@@ -10,7 +10,7 @@ import type {
   AgentUsage,
   ModelCallObserver,
 } from "@rakazo/adapter-kit";
-import { ModelAccountError, ModelOutputError, TransientModelError } from "@rakazo/adapter-kit";
+import { ModelOutputError } from "@rakazo/adapter-kit";
 import {
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   MODEL_IMAGE_INPUT_ERROR,
@@ -27,6 +27,7 @@ import {
 import { deliverFinishedShells } from "../../computers/sandbox/shell-command-stream.js";
 import { withAutomatedLabels } from "../../messaging/automated-messages.js";
 import { withCloudflareAuth } from "../../models/endpoints/cloudflare-ai-gateway.js";
+import { turnMedia } from "../../models/endpoints/turn-media.js";
 import {
   CUT_REPLY_CONTINUATION_PROMPT,
   cutReplyAtLimitPrompt,
@@ -48,7 +49,7 @@ import {
 import { imagePartCount } from "../context/context-pruning.js";
 import type { RuntimeContextDecision } from "../context/runtime-context.js";
 import type { RejectedProviderRequest } from "../provider-request-shape.js";
-import { attachRejectedRequests, rejectedRequestsOf } from "../provider-request-shape.js";
+import { attachRejectedRequests } from "../provider-request-shape.js";
 import { fallbackSystemPrompt } from "../runtime.prompt.js";
 import { withoutThinkingFrom } from "../thinking-signatures.js";
 import {
@@ -74,6 +75,7 @@ import {
   messageHasToolCall,
   modelFailure,
   providerFailureText,
+  sanitizedTurnError,
   sanitizeError,
   sanitizeProviderError,
 } from "./pi-runtime-errors.js";
@@ -101,7 +103,6 @@ import {
   sameModelTarget,
   thinkingLevelFor,
 } from "./pi-runtime-models.js";
-import { captureTurnTranscript } from "./pi-runtime-transcript.js";
 import type { PiSessionHandle, PiSessionRecorder } from "./pi-session.js";
 import { PiJsonlSessionRecorder } from "./pi-session.js";
 import { turnSteering } from "./pi-steering.js";
@@ -298,6 +299,7 @@ export class PiAgentRuntime implements AgentRuntime {
           typeof saved?.toolCallCount === "number" ? saved.toolCallCount : 0,
         );
         const initialModelTarget: RuntimeModelTarget = {
+          media: request.loadTurnMedia && turnMedia(request.loadTurnMedia, model, request.model),
           config: request.model,
           models,
           model: completionModel,
@@ -350,7 +352,7 @@ export class PiAgentRuntime implements AgentRuntime {
         };
         resumeHost = host;
         const allTools = toAgentTools(toolDefs, host);
-        const toolsByAgentName = agentToolDefinitions(toolDefs);
+        const toolsByAgentName = agentToolDefinitions(toolDefs, request.botId);
         // Replayed calls to tools the model no longer has say so in their results.
         const offeredToolNames = new Set(allTools.map((tool) => tool.name));
         // Tools the run can call but does not list are reached through use_tool, and replay so.
@@ -366,12 +368,6 @@ export class PiAgentRuntime implements AgentRuntime {
             initialSteering.some((item) => item.images?.length && !item.imageFileFallback),
         );
         seenSteeringIds.push(...initialSteering.map((item) => item.id));
-        // The history messages this turn's transcript stands for: its prompt and its steering.
-        // A steering continuation's source is also one of its steering messages.
-        const turnMessageIds = new Set([
-          ...(request.sourceMessageId ? [request.sourceMessageId] : []),
-          ...initialSteering.map((item) => item.messageId),
-        ]);
         // A computer-mode checkpoint was written by the computer model; keep its thinking.
         const restored = request.turnCheckpoint
           ? restoreTurnCheckpoint(
@@ -379,6 +375,18 @@ export class PiAgentRuntime implements AgentRuntime {
               mode === "computer" && computer ? computer.model : model,
             )
           : undefined;
+        // The history messages this turn's transcript stands for: its prompt and its steering.
+        // A steering continuation's source is also one of its steering messages.
+        let turnMessageIds =
+          request.sourceMessageId &&
+          (!restored || restored.turnMessageIds?.[0] === request.sourceMessageId)
+            ? new Set([
+                request.sourceMessageId,
+                ...(restored?.turnMessageIds ?? []),
+                ...initialSteering.map((item) => item.messageId),
+              ])
+            : undefined;
+        let currentPrompt: string | undefined;
         if (restored?.foundConnectorTools)
           host.foundConnectorTools = new Map(restored.foundConnectorTools);
         const history =
@@ -493,7 +501,7 @@ export class PiAgentRuntime implements AgentRuntime {
           seenSteeringIds.push(...steering.map((item) => item.id));
           for (const item of steering) {
             representedHistoryIds.add(item.messageId);
-            turnMessageIds.add(item.messageId);
+            turnMessageIds?.add(item.messageId);
           }
           if (steering.some((item) => item.images?.length && !item.imageFileFallback))
             hasCurrentImages = true;
@@ -543,11 +551,21 @@ export class PiAgentRuntime implements AgentRuntime {
                 () => target.credentials?.accessToken ?? target.apiKey,
                 (preparedOptions) => {
                   preparedOptions.signal?.throwIfAborted();
+                  const preparedContext = prepareContext(ctx, target, preparedOptions.maxTokens);
                   return observedPiStream(
                     target.models,
                     target.model,
-                    prepareContext(ctx, target, preparedOptions.maxTokens),
-                    preparedOptions,
+                    preparedContext,
+                    target.media && currentPrompt
+                      ? target.media(
+                          preparedOptions,
+                          currentPrompt,
+                          turnContext.policy.remainingInputTokens(
+                            target.model,
+                            preparedOptions.maxTokens,
+                          ),
+                        )
+                      : preparedOptions,
                     (event) => queue.push(event),
                     target.config.callObserver ?? this.modelCallObserver,
                     {
@@ -1028,6 +1046,7 @@ export class PiAgentRuntime implements AgentRuntime {
             modelId: activeStreamTarget.model.id,
             systemPrompt,
             representedHistoryIds,
+            turnMessageIds,
             foundConnectorTools: host.foundConnectorTools,
           });
         };
@@ -1412,12 +1431,15 @@ export class PiAgentRuntime implements AgentRuntime {
               if (host.pausePending || replayTerminated) break;
             }
             restoringCalls = false;
-            for (const id of request.resumeToolResult?.historyMessageIds ?? [])
+            for (const id of request.resumeToolResult?.historyMessageIds ?? []) {
               representedHistoryIds.add(id);
+              turnMessageIds?.add(id);
+            }
             if (!host.pausePending && !replayTerminated) {
               const addedHistory = withoutSteeringMessages(request.history, initialSteering).filter(
                 (message) => message.id && !representedHistoryIds.has(message.id),
               );
+              if (addedHistory.length) turnMessageIds = undefined;
               const replayed = toHistory(
                 addedHistory,
                 "",
@@ -1500,6 +1522,7 @@ export class PiAgentRuntime implements AgentRuntime {
             const script = request.routineScript;
             const tool = script?.code && tools.find((t) => t.name === "code_mode");
             if (!tool || !script?.code) {
+              currentPrompt = prompt;
               await agent.prompt(prompt, images?.length ? images : undefined);
             } else {
               const replay = await replayRoutineScript(
@@ -1723,39 +1746,12 @@ export class PiAgentRuntime implements AgentRuntime {
             queue.push({ type: "text", text: streamed });
           }
         }
-        // A turn that started fresh and ended in the model's own reply is kept as it was sent.
-        // Only a turn with its person's message in history can stand in for it there.
-        if (
-          request.onTranscript &&
-          request.sourceMessageId &&
-          !restored &&
-          !budgetExceeded &&
-          !terminatedReply
-        ) {
-          const transcript = host.pausePending
-            ? undefined
-            : captureTurnTranscript(
-                turnContext.sent?.context.messages,
-                terminalMessage,
-                [...turnMessageIds],
-                request.sourceMessageId,
-                turnContext.policy.turnCache(),
-              );
-          if (transcript) request.onTranscript(transcript);
-        }
+        if (!budgetExceeded && !terminatedReply)
+          turnContext.capture(terminalMessage, turnMessageIds);
         queue.push(streamed.trim() ? { type: "done", text: streamed } : { type: "done" });
       } catch (error) {
         span?.setStatus({ status: "error" });
-        const message = sanitizeError(error instanceof Error ? error.message : String(error));
-        queue.fail(
-          error instanceof TransientModelError
-            ? new TransientModelError(message)
-            : error instanceof ModelAccountError
-              ? new ModelAccountError(message)
-              : error instanceof ModelOutputError
-                ? new ModelOutputError(message)
-                : attachRejectedRequests(new Error(message), rejectedRequestsOf(error) ?? []),
-        );
+        queue.fail(sanitizedTurnError(error));
       } finally {
         stopThinking();
         signal.removeEventListener("abort", stopThinking);

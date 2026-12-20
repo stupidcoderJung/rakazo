@@ -1,5 +1,6 @@
 import { useExternalLinkOpener } from "@rakazo/chat-ui/web";
 import type { PageSectionAnchor, PageState } from "@rakazo/contracts";
+import type { PageSelection } from "@rakazo/core";
 import {
   pageAskAnswer,
   pageAskRequest,
@@ -8,6 +9,7 @@ import {
   pageLinkRequest,
   pageReviewSections,
   pageRoutineActionRequest,
+  pageSelectionRequest,
   pageSourceAnswer,
   pageSourceRequest,
   pageStateReceived,
@@ -38,6 +40,7 @@ export function PageFrame({
   onAsk,
   onRunRoutine,
   onSource,
+  onComment,
   onSections,
   onSaveState,
   readerState,
@@ -62,6 +65,7 @@ export function PageFrame({
     id: string,
     push: (result: { value?: unknown; asOf?: unknown; error?: unknown }) => void,
   ) => Promise<{ value?: unknown; asOf?: unknown; error?: unknown }>;
+  onComment?: (selection: PageSelection) => void;
   onSections?: (sections: PageSectionAnchor[]) => void;
   onSaveState?: (values: PageState) => void;
   readerState?: PageState;
@@ -139,6 +143,12 @@ export function PageFrame({
         return;
       }
       if (!fresh) return;
+      const selection = pageSelectionRequest(data);
+      if (selection && onComment) {
+        usedGesture.current = gesture;
+        onComment(selection);
+        return;
+      }
       const routineId = pageRoutineActionRequest(data);
       if (routineId && onRunRoutine) {
         usedGesture.current = gesture;
@@ -161,6 +171,7 @@ export function PageFrame({
       onReply,
       onRunRoutine,
       onSaveState,
+      onComment,
       onSections,
       onSource,
       open,

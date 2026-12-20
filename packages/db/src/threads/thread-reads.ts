@@ -5,6 +5,7 @@ import {
   withTransactionRetry,
 } from "../database/transaction-retry.js";
 import { resolveMarkReadAdvance } from "./read-advance.js";
+import { hasVisibleMessageAfter } from "./visible-messages.js";
 
 /**
  * Each member of a Space has their own state for each chat there (`thread_reads`): how far they
@@ -91,20 +92,12 @@ export async function clearThreadReads(tx: Prisma.TransactionClient, threadId: s
  *
  * `displayedSeq` caps the advance so a cached transcript behind the server cannot
  * acknowledge messages the user has not seen yet (rakazo#8449). When the cap is
- * behind the latest sequence the unread flag is retained.
+ * behind a visible message the unread flag is retained.
  */
 export function markThreadReadFor(
   prisma: PrismaClient,
   reader: Reader,
-  options: {
-    displayedSeq?: number;
-    /** Whether the locked tail contains a message that appears in the caller's transcript. */
-    hasVisibleTail?: (
-      tx: Prisma.TransactionClient,
-      displayedSeq: number,
-      latestSeq: number,
-    ) => Promise<boolean>;
-  } = {},
+  options: { displayedSeq?: number } = {},
 ) {
   const { threadId, userId } = reader;
   return withTransactionRetry(() =>
@@ -119,15 +112,13 @@ export function markThreadReadFor(
         SELECT unread, "lastReadSeq", "snoozedUntil" <= now() AS woke FROM thread_reads
         WHERE "threadId" = ${threadId} AND "userId" = ${userId}
         FOR UPDATE`;
+      // The transcript omits internal steps. A client can never acknowledge those by sequence.
       let displayedSeq = options.displayedSeq;
       if (
         read?.unread &&
         displayedSeq !== undefined &&
-        Number.isInteger(displayedSeq) &&
-        displayedSeq >= 0 &&
         displayedSeq < latestSeq &&
-        options.hasVisibleTail &&
-        !(await options.hasVisibleTail(tx, displayedSeq, latestSeq))
+        !(await hasVisibleMessageAfter(tx, threadId, displayedSeq))
       ) {
         displayedSeq = latestSeq;
       }

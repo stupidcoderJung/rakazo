@@ -192,6 +192,8 @@ export interface SandboxProvider extends DevSandboxProviderMethods {
   provisionKind?(homeKey?: string): Promise<ComputerRef["kind"]>;
   /** Whether provision() would start this home on a provider account its owner connected. */
   ownConnection?(homeKey: string): Promise<boolean>;
+  /** Whether the provider provision() would start this home on serves `pageBrowser`. */
+  offersPageBrowser?(homeKey: string): Promise<boolean>;
   /**
    * Read-only probe that never starts or resumes anything. Resolves true only when the provider
    * reports this exact reference running, and false only when it reports it not running or gone;
@@ -571,10 +573,10 @@ export interface AgentHomeStore {
  */
 export interface ObjectStorage {
   /** Writes the whole stream as one object, replacing any object with that key. */
-  put(key: string, body: AsyncIterable<Uint8Array>): Promise<void>;
+  put(key: string, body: AsyncIterable<Uint8Array>, signal?: AbortSignal): Promise<void>;
   /** Throws when the object does not exist. */
   get(key: string, signal?: AbortSignal): AsyncIterable<Uint8Array>;
-  list(prefix: string, signal?: AbortSignal): AsyncIterable<{ key: string; lastModified: Date }>;
+  list(prefix: string, signal?: AbortSignal): AsyncIterable<ListedObject>;
   /** Missing keys are not an error. */
   delete(keys: readonly string[], signal?: AbortSignal): Promise<void>;
 }
@@ -922,4 +924,10 @@ export interface CloudAgentProvider {
 export interface AutoReviewProvider {
   describe(): AdapterDescriptor<AutoReviewCapabilities>;
   review(request: AutoReviewRequest, context: AdapterContext): Promise<AutoReviewResult>;
+}
+export interface ListedObject {
+  key: string;
+  lastModified: Date;
+  /** Physical object length when provided by the listing. */
+  size?: number;
 }

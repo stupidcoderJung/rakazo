@@ -204,6 +204,18 @@ export const integrationsRpc = {
     },
     servers: {
       list: oc.output(z.array(McpServerSchema)),
+      spaceAccess: oc.output(
+        z.object({
+          spaces: z.array(z.object({ id: Id, name: z.string() })),
+          servers: z.array(
+            z.object({
+              id: Id,
+              name: z.string(),
+              availability: z.object({ allSpaces: z.boolean(), spaceIds: z.array(Id) }),
+            }),
+          ),
+        }),
+      ),
       create: oc.input(McpServerConfigInput).output(McpServerSchema),
       /** Separate procedures keep older servers from ignoring access restrictions. */
       createInSpaces: oc

@@ -7,6 +7,7 @@ import { createRuntimeContextPolicy, withLeadingUser } from "../context/runtime-
 import { turnHistorySignals } from "../context/turn-cache.js";
 import { estimatePiImageTokens } from "./pi-image-context.js";
 import type { RuntimeModelTarget } from "./pi-runtime-models.js";
+import { captureTurnTranscript } from "./pi-runtime-transcript.js";
 import type { ToolHost } from "./tools/pi-runtime-tools.js";
 
 export function createTurnContext(host: ToolHost, current: () => RuntimeModelTarget) {
@@ -89,6 +90,23 @@ export function createTurnContext(host: ToolHost, current: () => RuntimeModelTar
   };
 
   return {
+    capture(
+      terminalMessage: Parameters<typeof captureTurnTranscript>[1],
+      turnMessageIds?: Set<string>,
+    ) {
+      // A turn that ended in the model's own reply is kept as it was sent.
+      // Only a turn with its person's message in history can stand in for it there.
+      if (request.onTranscript && request.sourceMessageId && turnMessageIds && !host.pausePending) {
+        const transcript = captureTurnTranscript(
+          sentContext?.context.messages,
+          terminalMessage,
+          [...turnMessageIds],
+          request.sourceMessageId,
+          contextPolicy.turnCache(),
+        );
+        if (transcript) request.onTranscript(transcript);
+      }
+    },
     prepareContext,
     wireContext,
     usageHooks,
