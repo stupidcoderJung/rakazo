@@ -88,9 +88,8 @@ import {
   MAX_SELF_RECOVERIES_PER_RUN,
 } from "./pi-runtime-fallback.js";
 import {
-  isEmptySystemNotice,
   isHistoryReply,
-  isTurnInterim,
+  resumedHistory,
   toHistory,
   toPiImages,
   withoutSteeringMessages,
@@ -1438,16 +1437,10 @@ export class PiAgentRuntime implements AgentRuntime {
               turnMessageIds?.add(id);
             }
             if (!host.pausePending && !replayTerminated) {
-              const addedHistory = withoutSteeringMessages(request.history, initialSteering).filter(
-                (message) =>
-                  message.id &&
-                  !representedHistoryIds.has(message.id) &&
-                  !isEmptySystemNotice(message),
-              );
-              // Interleaved history belongs to other turns. Never claim it or save just the suffix
-              // after it, even if the run checkpoints again.
-              const interleaved = addedHistory.some(
-                (message) => !isTurnInterim(message, request.runId),
+              const { addedHistory, interleaved } = resumedHistory(
+                request,
+                initialSteering,
+                representedHistoryIds,
               );
               if (interleaved && turnMessageIds) {
                 getLogger().info("model.turn_transcript_skipped", { reason: "interleaved" });
@@ -1459,16 +1452,8 @@ export class PiAgentRuntime implements AgentRuntime {
                 ? toHistory(addedHistory, "", undefined, offeredToolNames, deferredToolNames)
                 : [];
               for (const id of runToolCallIds(replayed as Message[]).used) toolCallIds.used.add(id);
-              // A checkpoint saved by a run that loaded no thread history (for
-              // example a routine strategic-initiative check-in) owns only its
-              // own pause turn, so the history loaded on resume predates that
-              // turn. Appending it after the answered ask_user toolResult and
-              // then popping trailing historical replies leaves an already
-              // answered older user message as the final turn; the model then
-              // re-answers that stale message instead of the card choice
-              // (elie222/rakazo#8232). Put that pre-checkpoint history before
-              // the restored pause turn. Checkpoints that already represented
-              // the thread history keep the append path for intervening turns.
+              // When no history was loaded before the pause, prepend older turns so the answered
+              // card stays last. Otherwise append intervening turns (rakazo#8232).
               const historyPredatesCheckpoint =
                 (restored.historyMessageIds?.length ?? 0) === 0 && replayed.length > 0;
               if (historyPredatesCheckpoint) {
@@ -1492,21 +1477,12 @@ export class PiAgentRuntime implements AgentRuntime {
                   timestamp: Date.now(),
                 });
               }
-              // A run cannot continue from an assistant message. What trails here is this
-              // bot's own earlier reply, which the restored transcript already carries; a
-              // continue from its tool results would extend that old reply. The unshift
-              // branch above keeps the answered choice toolResult at the tail; the push
-              // branch can still expose a historical user turn after this cleanup.
+              // Drop trailing historical replies so the agent cannot extend an old reply.
               for (let last = agent.state.messages.at(-1); isHistoryReply(last); ) {
                 agent.state.messages.pop();
                 last = agent.state.messages.at(-1);
               }
-              // Alternative rakazo#8232 trigger: a regular card whose checkpoint already
-              // represented the earlier history replays turns that arrived while the card
-              // waited. After popping trailing historical replies, an intervening user
-              // message can be left as the final turn, so the model answers that newer
-              // message instead of the card choice. When the tail is not the answered
-              // ask_user result, carry the same choice text as the final user turn.
+              // Restate the choice if an intervening user message displaced the answered card.
               if (resumedAnsweredInteraction && !historyPredatesCheckpoint && replayed.length > 0) {
                 const tail = agent.state.messages.at(-1);
                 const endsOnAnsweredResult = isAnsweredOnResumeResult(tail, agent.state.messages);

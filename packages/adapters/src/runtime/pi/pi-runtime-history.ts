@@ -294,11 +294,11 @@ function replayedToolReply(
 }
 
 // A UI-only system notice has no model message and cannot interrupt a saved turn.
-export function isEmptySystemNotice(message: HistoryEntry) {
+function isEmptySystemNotice(message: HistoryEntry) {
   return message.role === "system" && !message.content.trim();
 }
 
-export function isTurnInterim(message: HistoryEntry, runId: string) {
+function isTurnInterim(message: HistoryEntry, runId: string) {
   return message.turn?.runId === runId && message.turn.kind !== "reply";
 }
 
@@ -649,4 +649,19 @@ export function withoutSteeringMessages(
     }
   }
   return result;
+}
+
+export function resumedHistory(
+  request: AgentRunRequest,
+  steering: AgentSteeringMessage[],
+  representedHistoryIds: ReadonlySet<string>,
+) {
+  const addedHistory = withoutSteeringMessages(request.history, steering).filter(
+    (message) =>
+      message.id && !representedHistoryIds.has(message.id) && !isEmptySystemNotice(message),
+  );
+  // Interleaved history belongs to other turns. Never claim it or save just the suffix
+  // after it, even if the run checkpoints again.
+  const interleaved = addedHistory.some((message) => !isTurnInterim(message, request.runId));
+  return { addedHistory, interleaved };
 }

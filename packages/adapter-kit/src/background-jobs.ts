@@ -983,11 +983,7 @@ export function mediaPollJob(jobId: string, availableAt?: Date): BackgroundJob {
 /** A few tries ride out a database or queue blip; a send that was claimed is never repeated. */
 const LIFECYCLE_EMAIL_MAX_ATTEMPTS = 5;
 
-/**
- * One lifecycle mail for one owner of one organization, due at `availableAt`. Keyed by kind,
- * person and organization, so scheduling it again moves the one job, and a person's mails share
- * a queue, so two that are due together run one after the other.
- */
+/** Reschedule by kind, owner and organization. Serialize deliveries per owner. */
 export function lifecycleEmailJob(
   payload: BackgroundJobPayloads["email.lifecycle"],
   availableAt: Date,

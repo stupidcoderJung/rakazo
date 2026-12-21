@@ -203,6 +203,7 @@ function Home({
     inboxLoading,
     loadFailure,
     refreshing,
+    billingReady,
     badgeLoad,
     inboxRequestId,
     inboxLoaded,
@@ -231,7 +232,7 @@ function Home({
     });
   }, []);
 
-  useInboxPrompts(paneVisible, userId);
+  useInboxPrompts(paneVisible, userId, billingReady);
 
   const toggleActivityMode = useCallback(() => {
     hapticSelection();
@@ -758,7 +759,7 @@ function Home({
 
   const checklist = useOnboardingChecklist({
     userId,
-    enabled: Boolean(ready && hasSession && !onShareSelect && !creatingFirstBot),
+    enabled: Boolean(ready && hasSession && !onShareSelect && !creatingFirstBot && billingReady),
   });
 
   if (!ready) {
