@@ -77,6 +77,7 @@ const OPTIONAL_BROWSERS: KnownSandboxKind[] = [
 ];
 const OFFERS_HOST_COMPUTER: string[] = ["docker", "local-vm"];
 const UNAVAILABLE: string[] = ["none"];
+const STREAMED_WORKSPACE_ARCHIVE: string[] = ["boat"];
 const SYSTEMD_ON_RESUME: string[] = ["boat"];
 const DEV_SANDBOXES: string[] = ["boat", "fake"];
 const FORCE_RESTART: string[] = ["boat", "daytona", "docker", "fake"];
@@ -127,6 +128,7 @@ describe("sandbox kind capabilities", () => {
         : {}),
       ...(OFFERS_HOST_COMPUTER.includes(kind) ? { offersHostComputer: true } : {}),
       ...(UNAVAILABLE.includes(kind) ? { unavailable: true } : {}),
+      ...(STREAMED_WORKSPACE_ARCHIVE.includes(kind) ? { streamedWorkspaceArchive: true } : {}),
       ...(SYSTEMD_ON_RESUME.includes(kind) ? { systemdOnResume: true } : {}),
       ...(DEV_SANDBOXES.includes(kind) ? { devSandboxes: true } : {}),
     });

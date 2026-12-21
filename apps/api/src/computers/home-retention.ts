@@ -427,6 +427,7 @@ async function removeHome(prisma: PrismaClient, computerId: string) {
         homeStorageId: null,
         homeStorageKey: null,
         homeStorageRevision: null,
+        homeInventory: Prisma.DbNull,
         homeRevision: "empty",
         homeRevisionAt: null,
       },

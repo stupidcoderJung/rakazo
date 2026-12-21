@@ -88,7 +88,9 @@ import {
   MAX_SELF_RECOVERIES_PER_RUN,
 } from "./pi-runtime-fallback.js";
 import {
+  isEmptySystemNotice,
   isHistoryReply,
+  isTurnInterim,
   toHistory,
   toPiImages,
   withoutSteeringMessages,
@@ -1437,16 +1439,25 @@ export class PiAgentRuntime implements AgentRuntime {
             }
             if (!host.pausePending && !replayTerminated) {
               const addedHistory = withoutSteeringMessages(request.history, initialSteering).filter(
-                (message) => message.id && !representedHistoryIds.has(message.id),
+                (message) =>
+                  message.id &&
+                  !representedHistoryIds.has(message.id) &&
+                  !isEmptySystemNotice(message),
               );
-              if (addedHistory.length) turnMessageIds = undefined;
-              const replayed = toHistory(
-                addedHistory,
-                "",
-                undefined,
-                offeredToolNames,
-                deferredToolNames,
+              // Interleaved history belongs to other turns. Never claim it or save just the suffix
+              // after it, even if the run checkpoints again.
+              const interleaved = addedHistory.some(
+                (message) => !isTurnInterim(message, request.runId),
               );
+              if (interleaved && turnMessageIds) {
+                getLogger().info("model.turn_transcript_skipped", { reason: "interleaved" });
+                turnMessageIds = undefined;
+              }
+              // Our own updates travel with the final reply. Inserting them before steering
+              // would mark the preceding tool calls as history and cut them out of the saved turn.
+              const replayed = interleaved
+                ? toHistory(addedHistory, "", undefined, offeredToolNames, deferredToolNames)
+                : [];
               for (const id of runToolCallIds(replayed as Message[]).used) toolCallIds.used.add(id);
               // A checkpoint saved by a run that loaded no thread history (for
               // example a routine strategic-initiative check-in) owns only its
@@ -1518,7 +1529,15 @@ export class PiAgentRuntime implements AgentRuntime {
             }
           } else {
             // Only the person's messages go under their label; anyone else's is framed by origin.
-            if (initialSteering.length || images?.length) request.routineScript = undefined;
+            if (request.routineScript) {
+              const interrupted = Boolean(initialSteering.length || images?.length);
+              getLogger().info("routine.script_offer", {
+                available: offeredToolNames.has("code_mode"),
+                interrupted,
+                cached: Boolean(request.routineScript.code),
+              });
+              if (interrupted) request.routineScript = undefined;
+            }
             const script = request.routineScript;
             const tool = script?.code && tools.find((t) => t.name === "code_mode");
             if (!tool || !script?.code) {
@@ -1611,7 +1630,8 @@ export class PiAgentRuntime implements AgentRuntime {
         // errorMessage set. Treat that as a soft stop so the turn still ends
         // with a durable assistant message instead of a failed run.
         let budgetExceeded = host.toolCallBudget.exceeded || budget.ignoredWrapUp;
-        const terminalMessage = agent.state.messages.at(-1);
+        const last = agent.state.messages.at(-1);
+        const terminalMessage = isHistoryReply(last) ? undefined : last;
         // pi-agent-core records provider failures as an empty assistant message and
         // still resolves the run; state.errorMessage misses length stops and failures
         // that never landed on state.
@@ -1734,8 +1754,8 @@ export class PiAgentRuntime implements AgentRuntime {
           }
         } else if (!streamed.trim() && !host.pausePending && checkpointPhase === "idle") {
           streamed = "";
-          const lastMessage = agent.state.messages.at(-1);
-          const fallback = lastMessage?.role === "assistant" ? assistantText(lastMessage) : "";
+          const fallback =
+            terminalMessage?.role === "assistant" ? assistantText(terminalMessage) : "";
           if (fallback.trim()) {
             queue.push({ type: "text", text: fallback });
             streamed = fallback;
