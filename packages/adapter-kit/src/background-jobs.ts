@@ -20,6 +20,7 @@ export interface BackgroundJobPayloads {
   "routine.wakeup": { routineId: string; scheduledFor: string };
   /** Run a failed routine run once more; the payload names the failed run. */
   "routine.retry": { runId: string };
+  "computer.checkpoint": { computerId: string; target: string };
   "computer.sleep": { computerId: string; renewHold?: boolean };
   /** Tell an API caller's callback address that its task settled; rechecks until it does. */
   "task.callback": { taskId: string };
@@ -308,6 +309,10 @@ const payloadSchemas = {
   }),
   "routine.retry": z.object({ runId: z.string().min(1) }),
   "computer.update": z.object({ updateId: z.string().min(1) }),
+  "computer.checkpoint": z.object({
+    computerId: z.string().min(1),
+    target: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
   "computer.sleep": z.object({ computerId: z.string().min(1), renewHold: z.boolean().optional() }),
   "task.callback": z.object({ taskId: z.string().min(1) }),
   "computer.control-expire": z.object({
@@ -978,11 +983,7 @@ export function mediaPollJob(jobId: string, availableAt?: Date): BackgroundJob {
 /** A few tries ride out a database or queue blip; a send that was claimed is never repeated. */
 const LIFECYCLE_EMAIL_MAX_ATTEMPTS = 5;
 
-/**
- * One lifecycle mail for one owner of one organization, due at `availableAt`. Keyed by kind,
- * person and organization, so scheduling it again moves the one job, and a person's mails share
- * a queue, so two that are due together run one after the other.
- */
+/** Reschedule by kind, owner and organization. Serialize deliveries per owner. */
 export function lifecycleEmailJob(
   payload: BackgroundJobPayloads["email.lifecycle"],
   availableAt: Date,

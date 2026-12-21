@@ -89,6 +89,7 @@ import {
 } from "./pi-runtime-fallback.js";
 import {
   isHistoryReply,
+  resumedHistory,
   toHistory,
   toPiImages,
   withoutSteeringMessages,
@@ -1436,28 +1437,23 @@ export class PiAgentRuntime implements AgentRuntime {
               turnMessageIds?.add(id);
             }
             if (!host.pausePending && !replayTerminated) {
-              const addedHistory = withoutSteeringMessages(request.history, initialSteering).filter(
-                (message) => message.id && !representedHistoryIds.has(message.id),
+              const { addedHistory, interleaved } = resumedHistory(
+                request,
+                initialSteering,
+                representedHistoryIds,
               );
-              if (addedHistory.length) turnMessageIds = undefined;
-              const replayed = toHistory(
-                addedHistory,
-                "",
-                undefined,
-                offeredToolNames,
-                deferredToolNames,
-              );
+              if (interleaved && turnMessageIds) {
+                getLogger().info("model.turn_transcript_skipped", { reason: "interleaved" });
+                turnMessageIds = undefined;
+              }
+              // Our own updates travel with the final reply. Inserting them before steering
+              // would mark the preceding tool calls as history and cut them out of the saved turn.
+              const replayed = interleaved
+                ? toHistory(addedHistory, "", undefined, offeredToolNames, deferredToolNames)
+                : [];
               for (const id of runToolCallIds(replayed as Message[]).used) toolCallIds.used.add(id);
-              // A checkpoint saved by a run that loaded no thread history (for
-              // example a routine strategic-initiative check-in) owns only its
-              // own pause turn, so the history loaded on resume predates that
-              // turn. Appending it after the answered ask_user toolResult and
-              // then popping trailing historical replies leaves an already
-              // answered older user message as the final turn; the model then
-              // re-answers that stale message instead of the card choice
-              // (elie222/rakazo#8232). Put that pre-checkpoint history before
-              // the restored pause turn. Checkpoints that already represented
-              // the thread history keep the append path for intervening turns.
+              // When no history was loaded before the pause, prepend older turns so the answered
+              // card stays last. Otherwise append intervening turns (rakazo#8232).
               const historyPredatesCheckpoint =
                 (restored.historyMessageIds?.length ?? 0) === 0 && replayed.length > 0;
               if (historyPredatesCheckpoint) {
@@ -1481,21 +1477,12 @@ export class PiAgentRuntime implements AgentRuntime {
                   timestamp: Date.now(),
                 });
               }
-              // A run cannot continue from an assistant message. What trails here is this
-              // bot's own earlier reply, which the restored transcript already carries; a
-              // continue from its tool results would extend that old reply. The unshift
-              // branch above keeps the answered choice toolResult at the tail; the push
-              // branch can still expose a historical user turn after this cleanup.
+              // Drop trailing historical replies so the agent cannot extend an old reply.
               for (let last = agent.state.messages.at(-1); isHistoryReply(last); ) {
                 agent.state.messages.pop();
                 last = agent.state.messages.at(-1);
               }
-              // Alternative rakazo#8232 trigger: a regular card whose checkpoint already
-              // represented the earlier history replays turns that arrived while the card
-              // waited. After popping trailing historical replies, an intervening user
-              // message can be left as the final turn, so the model answers that newer
-              // message instead of the card choice. When the tail is not the answered
-              // ask_user result, carry the same choice text as the final user turn.
+              // Restate the choice if an intervening user message displaced the answered card.
               if (resumedAnsweredInteraction && !historyPredatesCheckpoint && replayed.length > 0) {
                 const tail = agent.state.messages.at(-1);
                 const endsOnAnsweredResult = isAnsweredOnResumeResult(tail, agent.state.messages);
@@ -1518,7 +1505,15 @@ export class PiAgentRuntime implements AgentRuntime {
             }
           } else {
             // Only the person's messages go under their label; anyone else's is framed by origin.
-            if (initialSteering.length || images?.length) request.routineScript = undefined;
+            if (request.routineScript) {
+              const interrupted = Boolean(initialSteering.length || images?.length);
+              getLogger().info("routine.script_offer", {
+                available: offeredToolNames.has("code_mode"),
+                interrupted,
+                cached: Boolean(request.routineScript.code),
+              });
+              if (interrupted) request.routineScript = undefined;
+            }
             const script = request.routineScript;
             const tool = script?.code && tools.find((t) => t.name === "code_mode");
             if (!tool || !script?.code) {
@@ -1611,7 +1606,8 @@ export class PiAgentRuntime implements AgentRuntime {
         // errorMessage set. Treat that as a soft stop so the turn still ends
         // with a durable assistant message instead of a failed run.
         let budgetExceeded = host.toolCallBudget.exceeded || budget.ignoredWrapUp;
-        const terminalMessage = agent.state.messages.at(-1);
+        const last = agent.state.messages.at(-1);
+        const terminalMessage = isHistoryReply(last) ? undefined : last;
         // pi-agent-core records provider failures as an empty assistant message and
         // still resolves the run; state.errorMessage misses length stops and failures
         // that never landed on state.
@@ -1734,8 +1730,8 @@ export class PiAgentRuntime implements AgentRuntime {
           }
         } else if (!streamed.trim() && !host.pausePending && checkpointPhase === "idle") {
           streamed = "";
-          const lastMessage = agent.state.messages.at(-1);
-          const fallback = lastMessage?.role === "assistant" ? assistantText(lastMessage) : "";
+          const fallback =
+            terminalMessage?.role === "assistant" ? assistantText(terminalMessage) : "";
           if (fallback.trim()) {
             queue.push({ type: "text", text: fallback });
             streamed = fallback;
