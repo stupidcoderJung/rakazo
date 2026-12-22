@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { createReadStream } from "node:fs";
 import {
   chmod,
@@ -26,18 +27,30 @@ import { ExportCacheMiss, WorkspaceExport } from "../../../computers/workspace-e
 import { LocalAgentHomeStore } from "../../../storage/home.js";
 import { packHome } from "../../../storage/home-archive.js";
 import { readWorkspaceArchive } from "../../../storage/workspace-archive.js";
+import {
+  decodeGuestPath,
+  directFileCommand,
+  directMetadata,
+  verifiedFile,
+} from "./boat-direct-export.js";
 import { filterExport } from "./boat-export.js";
 import {
+  archivePartCommand,
+  archiveSpace,
+  memoryArchive,
   PARTS_READY,
   parseParts,
   parseSelection,
+  planArchiveParts,
   prepareParts,
   reportLimit,
+  USE_MEMORY,
 } from "./boat-export-parts.js";
-import { archivePartCommand } from "./boat-files.js";
+
 import { inventoryCommand, restoreCommand, uploadRestore } from "./boat-restore.js";
 import { archiveBoatWorkspaceCommand } from "./boat-sandbox.js";
 import { FakeBoatApi, fakeBoatProvider } from "./boat-sandbox.test-support.js";
+import { leaveOutStoredFiles } from "./boat-stored-files.js";
 
 /** The export script needs GNU find and tar, as the Boat image has; macOS ships BSD ones. */
 function gnu(tool: string): boolean {
@@ -91,6 +104,119 @@ async function read(archive: string): Promise<[string, string, boolean][]> {
   }
   return files.sort(([a], [b]) => a.localeCompare(b));
 }
+
+it("rejects a truncated second transfer even after the first one succeeded", async () => {
+  let first = true;
+  const run = async () => {
+    const chunk = first ? Buffer.alloc(640 * 1024) : Buffer.alloc(0);
+    first = false;
+    return {
+      exitCode: 0,
+      stdout: `${640 * 1024 + 1}\n${chunk.toString("base64")}`,
+      stderr: "",
+      timedOut: false,
+    };
+  };
+  const response = await memoryArchive("/dev/shm/test", run);
+  await expect(response.arrayBuffer()).rejects.toThrow("Could not transfer");
+});
+
+it("uses memory with little disk space and groups more files than the part limit", async () => {
+  const { archive } = await workspace();
+  const df = 'df() { if [ "$3" = /tmp ]; then echo 600000000; else echo 536870912; fi; }';
+  const probe = spawnSync("bash", [
+    "-c",
+    [
+      df,
+      ...archiveSpace(false).map((line) => line.replace("[ -w /dev/shm ]", "[ -w /tmp ]")),
+      "exit 1",
+    ].join("\n"),
+  ]);
+  expect(probe.status).toBe(USE_MEMORY);
+  const size = 1024 ** 2;
+  const entries = Array.from({ length: 5000 }, (_, index) => `./file-${index}\0`);
+  await writeFile(archive + ".list", entries.join(""));
+  await writeFile(archive + ".sizes", `${size}\n`.repeat(entries.length));
+  const split = spawnSync("bash", ["-c", [df, ...archiveSpace(true), prepareParts].join("\n")], {
+    env: { ...process.env, archive },
+    encoding: "utf8",
+  });
+  expect(split.status).toBe(PARTS_READY);
+  const result = parseParts(split.stdout, {
+    maxFiles: entries.length,
+    maxBytes: size * entries.length,
+  });
+  expect(result.bytes).toBe(size * entries.length);
+  expect(result.parts.length).toBeLessThan(entries.length);
+});
+
+it("reserves space for the inventory and rejects part lists that crowd out the archive", async () => {
+  const { archive } = await workspace();
+  await writeFile(`${archive}.list`, "./large\0./empty\0");
+  await writeFile(`${archive}.sizes`, "24117248\n0\n");
+  const run = (remaining: number) => {
+    const df = `df() { if [ -f "$archive.part.0" ]; then echo ${remaining}; else echo 20971520; fi; }`;
+    return spawnSync("bash", ["-c", [df, ...planArchiveParts(true, ":")].join("\n")], {
+      env: { ...process.env, archive, files: "2", bytes: "24117248" },
+      encoding: "utf8",
+    });
+  };
+  const result = run(20971520);
+  expect(result.status).toBe(PARTS_READY);
+  expect(result.stdout).toContain("RKZPARTS 20971520 ");
+  await rm(`${archive}.part.0`);
+  await rm(`${archive}.part.1`);
+  expect(run(10485760).status).toBe(1);
+});
+
+it("refuses disk fallback when the inventory needs more than 4096 parts", async () => {
+  const { archive } = await workspace();
+  const entries = Array.from({ length: 4097 }, (_, index) => `./file-${index}\0`);
+  await writeFile(archive + ".list", entries.join(""));
+  await writeFile(archive + ".sizes", "1048576\n".repeat(entries.length));
+  const split = spawnSync("bash", ["-c", prepareParts], {
+    env: { ...process.env, available: "1048576", archive },
+    encoding: "utf8",
+  });
+  expect(split.status).toBe(1);
+  expect(split.stderr).toBe("");
+});
+
+it("streams a single file larger than available space and rejects changed bytes or links", async () => {
+  const { home, archive, put } = await workspace();
+  const name = "nested/file\\with spaces";
+  await put(name, "payload", 0o755);
+  await writeFile(archive + ".list", "./" + name + "\0");
+  await writeFile(archive + ".sizes", "7\n");
+  const split = spawnSync("bash", ["-c", prepareParts], {
+    env: { ...process.env, available: "5", archive },
+    encoding: "utf8",
+  });
+  expect(split.status).toBe(PARTS_READY);
+  const [part] = parseParts(split.stdout, { maxFiles: 1, maxBytes: 7 }).parts;
+  const command = directFileCommand(archive, 0, home, 7);
+  const output = execFileSync("bash", ["-c", command], { encoding: "utf8" });
+  const meta = directMetadata(output, part!.digest);
+  expect(meta).toMatchObject({
+    guestPath: name,
+    path: "nested/file/with spaces",
+    executable: true,
+  });
+  expect(() => directMetadata(output, "0".repeat(64))).toThrow();
+  const file = path.join(home, meta.guestPath);
+  const read = async () => {
+    const chunks = [];
+    for await (const chunk of verifiedFile(createReadStream(file), 7, meta.digest))
+      chunks.push(chunk);
+    return Buffer.concat(chunks).toString();
+  };
+  expect(await read()).toBe("payload");
+  await put(name, "changed");
+  await expect(read()).rejects.toThrow();
+  await rm(file);
+  await symlink(archive + ".list", file);
+  expect(spawnSync("bash", ["-c", command]).status).not.toBe(0);
+});
 
 it("rejects truncated or over-budget multi-part inventories before downloading", () => {
   const part = `1:3:${"a".repeat(64)}`;
@@ -516,5 +642,76 @@ it.skipIf(process.platform === "win32")(
     };
     await expect(recover("RKZ1")).rejects.toThrow(ExportCacheMiss);
     await expect(recover(hit.report)).rejects.toThrow(ExportCacheMiss);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "leaves out only large files whose current bytes are all known",
+  async () => {
+    const { home, archive } = await workspace();
+    const mib = 1024 ** 2;
+    const video = randomBytes(9 * mib);
+    const names = ["b 'odd\nname", "small", "new", "link"];
+    await writeFile(path.join(home, names[0]!), video, { mode: 0o700 });
+    await writeFile(path.join(home, "small"), "small");
+    await writeFile(path.join(home, "new"), randomBytes(2 * mib));
+    await symlink(names[0]!, path.join(home, "link"));
+    const sha = (bytes: Uint8Array | string) => createHash("sha256").update(bytes);
+    const hashes = [video.subarray(0, 8 * mib), video.subarray(8 * mib)].map((bytes) =>
+      sha(bytes).digest("hex"),
+    );
+    const proofs = Buffer.concat(hashes.map((hash) => sha(hash).digest()));
+    const sizes = [9 * mib, 5, 2 * mib, 9 * mib];
+    const list = (entries: string[]) => entries.map((name) => `./${name}\0`).join("");
+    const run = async (
+      known: Uint8Array | undefined,
+      listed = list(names),
+      sentParts = !!known,
+    ) => {
+      await writeFile(`${archive}.list`, listed);
+      await writeFile(`${archive}.sizes`, sizes.map((size) => `${size}\n`).join(""));
+      await rm(`${archive}.known`, { force: true });
+      if (known) await writeFile(`${archive}.known`, known);
+      const script = ['archive="$1"', ...leaveOutStoredFiles({ archive, sentParts }, ":")].join(
+        "\n",
+      );
+      execFileSync("bash", ["-c", script, "bash", archive], { cwd: home });
+      return {
+        list: await readFile(`${archive}.list`, "utf8"),
+        sizes: (await readFile(`${archive}.sizes`, "utf8")).trim().split("\n").map(Number),
+        report: await readFile(`${archive}.stored`, "utf8"),
+      };
+    };
+    const kept = await run(proofs);
+    expect(kept.list).toBe(list(["small", "link", "new"]));
+    expect(kept.sizes).toEqual([5, 9 * mib, 2 * mib]);
+    const [name, executable, size, found] = JSON.parse(kept.report.split("\n")[0]!);
+    expect(decodeGuestPath(name).path).toBe(names[0]);
+    expect([executable, size, found]).toEqual([1, 9 * mib, hashes]);
+
+    const everything = list(["small", names[0]!, "link", "new"]);
+    // One missing part, a changed byte, or no known parts copies the file.
+    for (const known of [proofs.subarray(32), undefined]) {
+      expect(await run(known)).toMatchObject({ list: everything, report: "END\n" });
+    }
+    // The parts arrived but the worker never heard, so it will not read the report.
+    expect(await run(proofs, list(names), false)).toMatchObject({ list: everything });
+    video[8 * mib] = video[8 * mib]! ^ 1;
+    await writeFile(path.join(home, names[0]!), video);
+    expect(await run(proofs)).toMatchObject({ list: everything, report: "END\n" });
+    // Without room for the report, the computer still copies everything.
+    await rm(`${archive}.stored`);
+    await mkdir(`${archive}.stored`);
+    await writeFile(`${archive}.list`, list(names));
+    const full = [
+      'archive="$1"',
+      ...leaveOutStoredFiles({ archive, sentParts: true }, "exit 9"),
+      "exit 0",
+    ].join("\n");
+    execFileSync("bash", ["-c", full, "bash", archive], { cwd: home });
+    expect(await readFile(`${archive}.list`, "utf8")).toBe(list(names));
+    await rm(`${archive}.stored`, { recursive: true });
+    // A list it cannot follow is left exactly as it was.
+    expect(await run(proofs, "./cut short")).toMatchObject({ list: "./cut short", report: "" });
   },
 );

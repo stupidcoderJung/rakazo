@@ -1,7 +1,7 @@
 import type { PageState } from "@rakazo/contracts";
 import { PageStateSchema } from "@rakazo/contracts";
 import { errorCode } from "@rakazo/core";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
 export type PageStateSave = { pageId: string; values: PageState };
 
@@ -27,11 +27,14 @@ export function withSavedValues<T extends { readerState?: PageState }>(
  */
 export function usePageStateQueue(pageId: string, run: (save: PageStateSave) => void) {
   const send = useRef(run);
-  send.current = run;
   const queued = useRef(new Map<string, PageState[]>());
   const sending = useRef(false);
   const shown = useRef(pageId);
-  shown.current = pageId;
+  useLayoutEffect(() => {
+    shown.current = pageId;
+    send.current = run;
+  }, [pageId, run]);
+
   const take = useCallback((id: string): PageStateSave | undefined => {
     const batches = queued.current.get(id);
     const values = batches?.shift();

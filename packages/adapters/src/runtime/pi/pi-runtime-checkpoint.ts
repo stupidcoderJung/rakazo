@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
+import type { AgentEvent, AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import type { Context, JsonValue, Message, ToolCall } from "@earendil-works/pi-ai";
 import type { AgentRunModel } from "@rakazo/adapter-kit";
 import { isAnsweredOnResumeCall } from "../../runs/turn/answered-on-resume.js";
@@ -36,7 +36,7 @@ export function isTurnEndingAfterToolBatch(state: TurnStopState): boolean {
  * checkpoint. Pi 1.6+ omits `durationMs` on synthetic "Operation aborted" results for calls
  * that never executed; executed parallel failures still carry `durationMs` and stay kept.
  */
-export function shouldRecordFinishedToolCall(
+function shouldRecordFinishedToolCall(
   event: { result: { terminate?: unknown }; isError: boolean; durationMs?: number },
   turnSignal?: AbortSignal,
 ): boolean {
@@ -200,4 +200,22 @@ export function serializeCapturedTurnCheckpoint(
     ...checkpoint,
     messages: [...checkpoint.messages, ...siblings],
   });
+}
+
+export function recordFinishedToolCall(
+  finishedCalls: Map<string, Message>,
+  event: AgentEvent,
+  turnSignal?: AbortSignal,
+) {
+  if (event.type === "tool_execution_end" && shouldRecordFinishedToolCall(event, turnSignal)) {
+    finishedCalls.set(event.toolCallId, {
+      role: "toolResult",
+      toolCallId: event.toolCallId,
+      toolName: event.toolName,
+      content: event.result.content,
+      details: event.result.details,
+      isError: event.isError,
+      timestamp: Date.now(),
+    });
+  }
 }
