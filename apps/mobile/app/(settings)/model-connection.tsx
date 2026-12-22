@@ -2,7 +2,8 @@ import { ph } from "@lingui/core/macro";
 import { useLingui } from "@lingui/react/macro";
 import { useListSearch } from "@rakazo/chat-ui/hooks";
 import { useCompatibleModelDiscovery } from "@rakazo/chat-ui/model-discovery";
-import type { ModelApiProtocol, ModelHeaderRow, ThinkingLevel } from "@rakazo/contracts";
+import { useModelConnectionFields } from "@rakazo/chat-ui/model-fields";
+import type { ModelApiProtocol, ModelHeaderRow } from "@rakazo/contracts";
 import {
   compatibleEndpointPresets,
   matchCompatibleEndpointPreset,
@@ -109,17 +110,22 @@ export default function ModelConnection() {
     request?.auth === "key" ? request.provider : null,
   );
   const [modelId, setModelId] = useState("");
-  const [enabledModelIds, setEnabledModelIds] = useState<string[]>([]);
-  const [apiKey, setApiKey] = useState("");
-  const [accountId, setAccountId] = useState("");
-  const [gatewayId, setGatewayId] = useState("");
-  const [projectId, setProjectId] = useState("");
-  const [region, setRegion] = useState("global");
-  const [zeroDataRetention, setZeroDataRetention] = useState(false);
-  const [baseUrl, setBaseUrl] = useState("");
-  const [apiProtocol, setApiProtocol] = useState<ModelApiProtocol>("chat-completions");
-  const [headerRows, setHeaderRows] = useState<ModelHeaderRow[] | null>(null);
-  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel | null>(null);
+  const form = useModelConnectionFields();
+  const {
+    enabledModelIds,
+    apiKey,
+    accountId,
+    gatewayId,
+    projectId,
+    region,
+    zeroDataRetention,
+    baseUrl,
+    apiProtocol,
+    headerRows,
+    setHeaderRows,
+    thinkingLevel,
+    applyFields,
+  } = form;
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
@@ -196,18 +202,10 @@ export default function ModelConnection() {
       resetOpenAiCompatibleProbe();
       setModelId(nextModel);
       setHeaderRows(null);
-      setEnabledModelIds(fields.enabledModelIds);
-      setBaseUrl(fields.baseUrl);
-      setApiProtocol(fields.apiProtocol);
-      setThinkingLevel(fields.thinkingLevel);
-      setAccountId(fields.accountId);
-      setGatewayId(fields.gatewayId);
-      setProjectId(fields.projectId ?? "");
-      setRegion(fields.region ?? "global");
-      setZeroDataRetention(fields.zeroDataRetention ?? false);
+      applyFields(fields);
       return nextMe;
     },
-    [request, resetOpenAiCompatibleProbe, rpc, t],
+    [applyFields, request, resetOpenAiCompatibleProbe, rpc, t],
   );
 
   function adoptSavedCredential(saved: MobileModelCredential) {
@@ -326,7 +324,7 @@ export default function ModelConnection() {
     (Boolean(credential) || request?.auth !== "sign-in");
   const isCli = selected?.auth === "cli";
   const onCliModelsLoaded = useCallback((ids: string[], defaultModelId?: string) => {
-    setEnabledModelIds(ids);
+    form.setEnabledModelIds(ids);
     setModelId((current) => pickCliModelId(ids, current, defaultModelId));
   }, []);
   const subscriptionSignIn =
@@ -359,13 +357,13 @@ export default function ModelConnection() {
   });
 
   function updateBaseUrl(nextBaseUrl: string) {
-    setBaseUrl(nextBaseUrl);
+    form.setBaseUrl(nextBaseUrl);
     if (sameCompatibleModelEndpoint(baseUrl, nextBaseUrl)) return;
     // A typed key belongs to the endpoint it was entered for.
-    if (baseUrl.trim()) setApiKey("");
+    if (baseUrl.trim()) form.setApiKey("");
     setHeaderRows(null);
     // A new endpoint starts with no model or ticks; the saved endpoint gets its saved ones back.
-    setEnabledModelIds(savedCompatibleModelIds(credential, nextBaseUrl));
+    form.setEnabledModelIds(savedCompatibleModelIds(credential, nextBaseUrl));
     setModelId(
       savedCompatibleEndpointMatches(nextBaseUrl, credential?.baseUrl)
         ? connectionFormModelId({ catalog, provider, credential })
@@ -376,13 +374,13 @@ export default function ModelConnection() {
   }
 
   function updateApiProtocol(nextProtocol: ModelApiProtocol) {
-    setApiProtocol(nextProtocol);
+    form.setApiProtocol(nextProtocol);
     resetOpenAiCompatibleProbe();
     clearFeedback();
   }
 
   function updateApiKey(nextApiKey: string) {
-    setApiKey(nextApiKey);
+    form.setApiKey(nextApiKey);
     if (!matchedEndpoint?.publicModels && nextApiKey.trim() !== apiKey.trim()) {
       resetOpenAiCompatibleProbe();
     }
@@ -490,7 +488,7 @@ export default function ModelConnection() {
       credentialIdRef.current = saved.id;
       setCredentialId(saved.id);
       setHeaderRows(null);
-      setApiKey("");
+      form.setApiKey("");
       let refreshGeneration = loadGeneration.current;
       try {
         if (!savingWithoutKey && (await finishSaved(activeModelId, saved.id))) return;
@@ -628,7 +626,7 @@ export default function ModelConnection() {
       modelId={modelId}
       onSelectModel={setModelId}
       enabledModelIds={enabledModelIds}
-      setEnabledModelIds={setEnabledModelIds}
+      setEnabledModelIds={form.setEnabledModelIds}
       probeLabels={menuLabels}
       probeModels={probeModels}
       showAdvanced={showAdvanced}
@@ -760,7 +758,7 @@ export default function ModelConnection() {
                   autoComplete="off"
                   editable={!busy}
                   onChangeText={(value) => {
-                    (needsProject ? setProjectId : setAccountId)(value);
+                    (needsProject ? form.setProjectId : form.setAccountId)(value);
                     clearFeedback();
                   }}
                   style={styles.keyInput}
@@ -778,7 +776,7 @@ export default function ModelConnection() {
                       autoComplete="off"
                       editable={!busy}
                       onChangeText={(value) => {
-                        (needsProject ? setRegion : setGatewayId)(value);
+                        (needsProject ? form.setRegion : form.setGatewayId)(value);
                         clearFeedback();
                       }}
                       style={styles.keyInput}
@@ -834,7 +832,7 @@ export default function ModelConnection() {
                   value={zeroDataRetention}
                   disabled={busy}
                   onChange={(value) => {
-                    setZeroDataRetention(value);
+                    form.setZeroDataRetention(value);
                     clearFeedback();
                   }}
                 />

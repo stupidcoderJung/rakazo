@@ -20,6 +20,7 @@ import {
   listCollections,
   listWorkspaceCalendarRange,
   saveCollectionRecord,
+  summarizeCollection,
   updateCollection,
   updateWorkspaceCalendarEntry,
 } from "@rakazo/db";
@@ -27,7 +28,7 @@ import * as z from "zod";
 import type { RunContext } from "../assembly/run-context.js";
 import type { ToolHandlers } from "./run-tool-gate.js";
 
-function actorOf(ctx: RunContext) {
+export function collectionActorOf(ctx: RunContext) {
   return {
     spaceId: ctx.run.spaceId,
     userId: ctx.privateMemberUserId ?? ctx.run.userId,
@@ -42,6 +43,15 @@ const CollectionsArgs = z.object({
   query: z.string().trim().max(200).optional(),
   include_archived: z.boolean().optional(),
   limit: z.number().int().min(1).max(500).optional(),
+  summary: z
+    .object({
+      number_field: z.string().optional(),
+      group_by: z.string().optional(),
+      date_field: z.string().optional(),
+      from: z.iso.date().optional(),
+      to: z.iso.date().optional(),
+    })
+    .optional(),
 });
 
 const CollectionRecordWriteItem = z.object({
@@ -82,7 +92,19 @@ export const collectionTools: ToolHandlers = {
   collections: async (ctx, call) => {
     const parsed = CollectionsArgs.safeParse(call.args);
     if (!parsed.success) return call.finish({ error: "Invalid arguments for collections." });
-    const actor = actorOf(ctx);
+    const actor = collectionActorOf(ctx);
+    const { summary } = parsed.data;
+    if (parsed.data.collection_id && summary) {
+      return call.finish({
+        summary: await summarizeCollection(ctx.deps.prisma, actor, parsed.data.collection_id, {
+          numberField: summary.number_field,
+          groupBy: summary.group_by,
+          dateField: summary.date_field,
+          from: summary.from,
+          to: summary.to,
+        }),
+      });
+    }
     if (parsed.data.collection_id) {
       const [collection, records] = await Promise.all([
         getCollection(ctx.deps.prisma, actor, parsed.data.collection_id),
@@ -109,7 +131,7 @@ export const collectionTools: ToolHandlers = {
         error: "The collection changes contain a secret value. Remove it and try again.",
       });
     }
-    const actor = actorOf(ctx);
+    const actor = collectionActorOf(ctx);
     const { collection_id, name, icon, fields, views, records } = parsed.data;
     const hasSchemaUpdate =
       name !== undefined || icon !== undefined || fields !== undefined || views !== undefined;
@@ -211,7 +233,7 @@ export const collectionTools: ToolHandlers = {
   workspace_calendar: async (ctx, call) => {
     const parsed = WorkspaceCalendarArgs.safeParse(call.args);
     if (!parsed.success) return call.finish({ error: "Invalid arguments for workspace_calendar." });
-    const actor = actorOf(ctx);
+    const actor = collectionActorOf(ctx);
     const data = parsed.data;
     if (data.action === "range") {
       if (!data.from || !data.to) {

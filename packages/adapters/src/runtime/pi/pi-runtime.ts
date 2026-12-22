@@ -67,8 +67,8 @@ import { replayRoutineScript } from "./pi-routine-script.js";
 import {
   buildTurnCheckpoint,
   isTurnEndingAfterToolBatch,
+  recordFinishedToolCall,
   serializeCapturedTurnCheckpoint,
-  shouldRecordFinishedToolCall,
 } from "./pi-runtime-checkpoint.js";
 import {
   assistantText,
@@ -448,7 +448,7 @@ export class PiAgentRuntime implements AgentRuntime {
           }
         }
 
-        const turnContext = createTurnContext(host, () => activeStreamTarget);
+        const turnContext = createTurnContext(host, () => activeStreamTarget, saved?.cacheProof);
         const { prepareContext, wireContext, usageHooks, contextPolicyFor } = turnContext;
         // The idle watchdog may clone a terminal message, preserving its content array. Each
         // failure records whether the provider had accepted that request before it failed.
@@ -661,9 +661,9 @@ export class PiAgentRuntime implements AgentRuntime {
           host.models = target.models;
           host.model = target.model;
           host.apiKey = target.credentials?.accessToken ?? target.apiKey;
-          turnContext.reset(target);
-          resetCheckpointBaselineForTarget();
           if (agent) {
+            turnContext.reset(target);
+            resetCheckpointBaselineForTarget();
             agent.state.model = target.model;
             agent.state.thinkingLevel = thinkingLevelFor(target.model, target.config.thinkingLevel);
           }
@@ -739,15 +739,17 @@ export class PiAgentRuntime implements AgentRuntime {
         agent = new Agent({
           sessionId: conversationSessionId(request.threadId, request.botId),
           steeringMode: "all",
-          streamFn: (_m, ctx, options) =>
-            uniqueToolCallIdStream(
+          streamFn: (_m, ctx, options) => {
+            request.onResponseStage?.("model_request");
+            return uniqueToolCallIdStream(
               fallbackAwareModelStream(
                 fallbackState,
                 ctx,
                 withAutomatedLabels({ ...options, fetch: this.modelFetch ?? options?.fetch }),
               ),
               toolCallIds,
-            ),
+            );
+          },
           getApiKey:
             hasBackups || computer
               ? async () => activeStreamTarget.credentials?.accessToken ?? activeStreamTarget.apiKey
@@ -1032,7 +1034,7 @@ export class PiAgentRuntime implements AgentRuntime {
             (saved?.backupModel || !sameModelTarget(active, request.model))
               ? turnModelSelection(active)
               : undefined;
-          return buildTurnCheckpoint({
+          const checkpoint = buildTurnCheckpoint({
             sentContext: turnContext.sent,
             stateMessages: agent.state.messages,
             scriptExecution: host.scriptExecution,
@@ -1050,6 +1052,7 @@ export class PiAgentRuntime implements AgentRuntime {
             turnMessageIds,
             foundConnectorTools: host.foundConnectorTools,
           });
+          return { ...checkpoint, cacheProof: turnContext.policy.checkpointProof() };
         };
         host.captureCheckpoint = async (toolCallId, executionId) => {
           if (!request.onCheckpoint) return;
@@ -1101,6 +1104,7 @@ export class PiAgentRuntime implements AgentRuntime {
         // it counts as the final reply, including when the completed message omits it.
         let streamedBeforePendingFinal = 0;
         agent.subscribe(async (event, turnSignal) => {
+          turnContext.reportResponse(event);
           const checkpointMessageEnd =
             event.type === "message_end" &&
             event.message.role === "assistant" &&
@@ -1108,20 +1112,7 @@ export class PiAgentRuntime implements AgentRuntime {
           if (event.type === "tool_execution_end" && isTerminatingReplyResult(event.result)) {
             terminatedReply = terminatingReplyText(event.result) ?? terminatedReply;
           }
-          if (
-            event.type === "tool_execution_end" &&
-            shouldRecordFinishedToolCall(event, turnSignal)
-          ) {
-            finishedCalls.set(event.toolCallId, {
-              role: "toolResult",
-              toolCallId: event.toolCallId,
-              toolName: event.toolName,
-              content: event.result.content,
-              details: event.result.details,
-              isError: event.isError,
-              timestamp: Date.now(),
-            });
-          }
+          recordFinishedToolCall(finishedCalls, event, turnSignal);
           if (event.type === "tool_execution_end" && runningToolSteps.has(event.toolCallId)) {
             const shown = [...runningToolSteps.keys()].at(-1) === event.toolCallId;
             runningToolSteps.delete(event.toolCallId);

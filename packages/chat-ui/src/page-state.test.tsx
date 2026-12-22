@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { PageStateSchema } from "@rakazo/contracts";
 import { deferred } from "@rakazo/core/test-async";
-import { act } from "react";
+import { act, startTransition, use } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PageStateSave } from "./page-state";
@@ -114,4 +114,79 @@ it("adds saved values to a page read that carries the reader's values, and only 
   expect(withSavedValues(read, { b: 3 })).toEqual({ code: "x", readerState: { a: 1, b: 3 } });
   const older: { code: string; readerState?: { b: number } } = { code: "old version" };
   expect(withSavedValues(older, { b: 3 })).toEqual({ code: "old version" });
+});
+
+function mountQueue() {
+  const sent: PageStateSave[] = [];
+  let queue!: ReturnType<typeof usePageStateQueue>;
+  function Queue({ id }: { id: string }) {
+    queue = usePageStateQueue(id, (save) => sent.push(save));
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  const show = (id: string) => act(() => root.render(<Queue id={id} />));
+  return {
+    sent,
+    show,
+    get queue() {
+      return queue;
+    },
+    unmount: () => act(() => root.unmount()),
+  };
+}
+
+it.each(["saved", "offline"])(
+  "keeps edits for both pages when a previous request finishes %s",
+  async (result) => {
+    const fixture = mountQueue();
+    const { show, sent } = fixture;
+    show("a");
+    fixture.queue.save({ first: 1 });
+    fixture.queue.save({ next: 2 });
+    show("b");
+    fixture.queue.save({ other: 3 });
+    if (result === "saved") fixture.queue.finished(sent[0]!);
+    else {
+      const error = new Error("offline");
+      await expect(
+        fixture.queue.drain(sent[0]!, async () => {
+          throw error;
+        }),
+      ).rejects.toBe(error);
+      fixture.queue.finished(sent[0]!, error);
+    }
+    expect(sent[1]).toEqual({ pageId: "b", values: { other: 3 } });
+    fixture.queue.finished(sent[1]!);
+    show("a");
+    expect(sent[2]).toEqual({
+      pageId: "a",
+      values: result === "saved" ? { next: 2 } : { first: 1, next: 2 },
+    });
+    fixture.unmount();
+  },
+);
+
+it("drains the visible page through its own saver while navigation suspends", async () => {
+  const pending = deferred();
+  const sent: { from: string; save: PageStateSave }[] = [];
+  let visible!: ReturnType<typeof usePageStateQueue>;
+  function Queue({ id }: { id: string }) {
+    const queue = usePageStateQueue(id, (save) => sent.push({ from: id, save }));
+    if (id === "b") use(pending.promise);
+    visible = queue;
+    return id;
+  }
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => root.render(<Queue id="a" />));
+    visible.save({ count: 1 });
+    visible.save({ count: 2 });
+    await act(async () => startTransition(() => root.render(<Queue id="b" />)));
+    expect(container.textContent).toBe("a");
+    visible.finished(sent[0]!.save);
+    expect(sent[1]).toEqual({ from: "a", save: { pageId: "a", values: { count: 2 } } });
+  } finally {
+    act(() => root.unmount());
+  }
 });

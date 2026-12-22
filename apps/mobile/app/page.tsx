@@ -49,6 +49,7 @@ import { useSideInsets } from "../lib/layout/side-insets";
 import { useMobileTokens, useResolvedAppearance } from "../lib/native/native";
 import { HEADER_CONTROL_SIZE } from "../lib/native/native-controls";
 import { askPageBot } from "../lib/pages/page-ask";
+import { usePageLists } from "../lib/pages/page-lists";
 import { PageLoadFailure } from "../lib/pages/page-load-failure";
 import { usePageReviewSignals } from "../lib/pages/page-review-reads";
 import { usePageRoutineAction } from "../lib/pages/page-routine-action";
@@ -176,6 +177,7 @@ function PageReader({ pageId, widgetOpen }: { pageId: string; widgetOpen?: strin
             ask: pageAsks(page),
             runRoutine: pageOffersRoutine(page),
             live: true,
+            lists: true,
             state: page.readerState,
           },
         );
@@ -191,6 +193,10 @@ function PageReader({ pageId, widgetOpen }: { pageId: string; widgetOpen?: strin
     };
   }, [pageId, widgetOpen, theme, t, attempt]);
 
+  const lists = usePageLists(
+    page?.id === pageId ? page : undefined,
+    loaded.status === "ready" ? loaded.document : undefined,
+  );
   const openLink = useNativeLinkConfirm();
   const stateSaver = usePageStateSaver(pageId, {
     onSaved: (save) => {
@@ -261,6 +267,9 @@ function PageReader({ pageId, widgetOpen }: { pageId: string; widgetOpen?: strin
       const allowed = pageActionAllowed(tappedAt.current, Date.now());
       const message = pageMessage(data) as { type?: unknown; text?: unknown } | null;
       const page = loaded.status === "ready" ? loaded.page : null;
+      // Keys pressed in the page are not seen here, so a list change needs a tap on the page
+      // since it opened rather than one just now.
+      if (lists?.receive(message, tappedAt.current !== null, answer)) return;
       const source = pageSourceRequest(message);
       if (source) {
         // Reads need no tap, and only this screen's own page is read: the page names the source.
@@ -330,7 +339,19 @@ function PageReader({ pageId, widgetOpen }: { pageId: string; widgetOpen?: strin
           .then((ok) => answer(pageCopyResult(copy.id, ok !== false)));
       }
     },
-    [openLink, loaded, citations, openReply, t, offerRoutine, pageId, router, saving, stateSaver],
+    [
+      openLink,
+      lists,
+      loaded,
+      citations,
+      openReply,
+      t,
+      offerRoutine,
+      pageId,
+      router,
+      saving,
+      stateSaver,
+    ],
   );
 
   return (

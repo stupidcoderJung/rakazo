@@ -1,5 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { captureScreenshot, completeOnboarding, rpc, signup } from "../helpers/helpers";
+import {
+  activeBotId,
+  captureScreenshot,
+  completeOnboarding,
+  rpc,
+  signup,
+} from "../helpers/helpers";
 
 test("Enter picks the highlighted slash skill instead of sending", async ({ page }, testInfo) => {
   await signup(page, `slash-enter-${Date.now()}@rakazo.test`, "password12", "Slash Owner");
@@ -106,4 +112,34 @@ test("side chat keeps its own pending choices next to its composer", async ({ pa
   await expect(choice).toHaveCount(0);
   await close.click();
   await expect(page.getByText("What do you want me on first?", { exact: true })).toBeVisible();
+});
+
+test("diagnose opens a copyable report without sharing chat text", async ({
+  page,
+  context,
+}, testInfo) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await signup(page, `diagnose-${Date.now()}@rakazo.test`, "password12", "Demo");
+  await completeOnboarding(page);
+  const composer = page.getByRole("combobox", { name: /^Message/ });
+  await expect(composer).toBeVisible();
+  const text = "Private sample for the diagnostics test";
+  await rpc(page, "threads/send", { botId: activeBotId(page), text });
+  await composer.fill("/diagnose");
+  await page.getByRole("option", { name: "Diagnose reply" }).click();
+  const dialog = page.getByRole("dialog", { name: "Reply diagnostics" });
+  const copy = dialog.getByRole("button", { name: "Copy report" });
+  await expect(copy).toBeVisible();
+  await captureScreenshot(page, testInfo, "reply-diagnostics");
+  await page.setViewportSize({ width: 720, height: 240 });
+  await expect(dialog).toBeInViewport({ ratio: 0.99 });
+  await copy.scrollIntoViewIfNeeded();
+  await expect(copy).toBeInViewport({ ratio: 0.99 });
+  await copy.click();
+  await expect(dialog.getByRole("button", { name: "Copied" })).toBeVisible();
+  const report = await page.evaluate(() => navigator.clipboard.readText());
+  expect(report).toContain("Attempts:");
+  expect(report).not.toContain(text);
+  await page.keyboard.press("Escape");
+  await expect(composer).toHaveValue("");
 });

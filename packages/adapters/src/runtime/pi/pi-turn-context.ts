@@ -1,6 +1,8 @@
+import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import type { Context } from "@earendil-works/pi-ai";
 import type { AgentUsage } from "@rakazo/adapter-kit";
 import { getLogger } from "@rakazo/logging";
+import type { TurnCheckpoint } from "../../runs/turn/turn-checkpoint.js";
 import { ContextBudgetError } from "../context/context-selection.js";
 import { projectReplayedToolResults } from "../context/replayed-tool-results.js";
 import { createRuntimeContextPolicy, withLeadingUser } from "../context/runtime-context.js";
@@ -10,9 +12,14 @@ import type { RuntimeModelTarget } from "./pi-runtime-models.js";
 import { captureTurnTranscript } from "./pi-runtime-transcript.js";
 import type { ToolHost } from "./tools/pi-runtime-tools.js";
 
-export function createTurnContext(host: ToolHost, current: () => RuntimeModelTarget) {
+export function createTurnContext(
+  host: ToolHost,
+  current: () => RuntimeModelTarget,
+  checkpointProof?: TurnCheckpoint["cacheProof"],
+) {
   const { request, context, apiKey } = host;
   let contextPolicy = createRuntimeContextPolicy(request, context, {
+    checkpointProof,
     credentialScope: apiKey,
     imageTokens: estimatePiImageTokens,
     toolResultRecoveryNotice: host.toolResultRecovery?.notice,
@@ -110,6 +117,21 @@ export function createTurnContext(host: ToolHost, current: () => RuntimeModelTar
     prepareContext,
     wireContext,
     usageHooks,
+    reportResponse(event: AgentEvent) {
+      if (event.type === "message_update") {
+        const delta = event.assistantMessageEvent;
+        if (
+          (delta.type === "text_delta" ||
+            delta.type === "thinking_delta" ||
+            delta.type === "toolcall_delta") &&
+          delta.delta
+        ) {
+          request.onResponseStage?.("first_delta");
+          if (delta.type === "text_delta" && delta.delta.trim())
+            request.onResponseStage?.("first_text");
+        }
+      }
+    },
     contextPolicyFor,
     reset(target: RuntimeModelTarget) {
       contextPolicy = contextPolicyFor(target);
