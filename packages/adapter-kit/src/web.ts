@@ -279,6 +279,8 @@ export type PageBrowserCommand =
         cookies: unknown[];
         localStorage: unknown[];
         indexedDB: unknown[];
+        localStorageComplete?: boolean;
+        indexedDBComplete?: boolean;
         storageComplete?: boolean;
       }>;
     };

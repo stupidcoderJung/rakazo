@@ -258,6 +258,8 @@ async function buildSitePayload(siteKey, explicitOrigin, explicitTabId, config) 
       ? {
           localStorage: captured.localStorage ?? [],
           indexedDB: captured.indexedDB ?? [],
+          localStorageComplete: captured.localStorageComplete,
+          indexedDBComplete: captured.indexedDBComplete,
           storageComplete: captured.storageComplete !== false,
         }
       : {}),

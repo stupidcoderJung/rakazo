@@ -292,6 +292,8 @@ export async function captureOriginStorage() {
     origin: location.origin,
     localStorage: localStorageEntries,
     indexedDB: indexedDBList,
+    localStorageComplete,
+    indexedDBComplete,
     storageComplete: localStorageComplete && indexedDBComplete,
   };
 }

@@ -36,6 +36,7 @@ type Store = State & {
   again: boolean;
   /** Counts this page's own changes, so a read that began before one never undoes it. */
   changes: number;
+  pending: Map<string, Promise<unknown>>;
 };
 
 const stores = new Map<string, Store>();
@@ -149,6 +150,7 @@ function storeOf(id: string): Store {
     loading: false,
     again: false,
     changes: 0,
+    pending: new Map(),
   };
   stores.set(id, store);
   return store;
@@ -178,8 +180,6 @@ function subscribe(listener: () => void) {
   };
 }
 
-const rejected = new WeakMap<PageRecord, PageRecord>();
-
 /** Shows an edit at once, before the server has it; returns how to take it back. */
 function preview(store: Store, { recordId, values }: { recordId: string; values: Values }) {
   const old = store.records.find((item) => item.id === recordId);
@@ -194,17 +194,26 @@ function preview(store: Store, { recordId, values }: { recordId: string; values:
   const swap = (from: PageRecord, to: PageRecord) =>
     commit(store, { records: store.records.map((item) => (item === from ? to : item)) });
   swap(old, shown);
-  return () => {
-    // A later edit may still hold this preview as its rollback target.
-    rejected.set(shown, old);
-    let previous = old;
-    while (rejected.has(previous)) previous = rejected.get(previous)!;
-    swap(shown, previous);
-  };
+  return () => swap(shown, old);
 }
 
 async function change(store: Store, wanted: PageCollectionChange): Promise<PageRecord | null> {
   if (!listsAvailable()) throw new Error("This list can't be changed from here.");
+  if (!("recordId" in wanted)) return write(store, wanted);
+  const id = wanted.recordId;
+  const earlier = store.pending.get(id);
+  const send = () => write(store, wanted);
+  // Each write owns its preview until the host settles it, including on failure.
+  const current = earlier ? earlier.then(send, send) : send();
+  store.pending.set(id, current);
+  try {
+    return await current;
+  } finally {
+    if (store.pending.get(id) === current) store.pending.delete(id);
+  }
+}
+
+async function write(store: Store, wanted: PageCollectionChange): Promise<PageRecord | null> {
   const undoPreview = wanted.kind === "update" ? preview(store, wanted) : undefined;
   const { record } = await call<PageCollectionWrite>(store.id, { change: wanted }).catch(
     (error: unknown) => {

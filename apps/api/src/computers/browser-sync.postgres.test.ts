@@ -365,6 +365,26 @@ describePostgres("browser sync (PostgreSQL)", () => {
     expect(dbRow.ciphertext).not.toContain("secret-cookie-value");
     expect(dbRow.ciphertext).not.toContain("tok-123");
 
+    const logout = await app.request("/api/browser-sync/sites", {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${connResult.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sites: [
+          {
+            siteKey: "app.example.test",
+            origin: "https://app.example.test",
+            cookies: [],
+            localStorage: [],
+            indexedDB: [],
+            storageComplete: false,
+            localStorageComplete: true,
+            indexedDBComplete: false,
+          },
+        ],
+      }),
+    });
+    expect(logout.status).toBe(200);
+
     // 2. Computer isolation: missing Computer row fails closed, Team Computer NEVER hydrates,
     // Member Computer and single-member Dedicated Computer DO hydrate.
     const secrets = new EncryptedSecretStore(TEST_ENCRYPTION_KEY);
@@ -415,6 +435,7 @@ describePostgres("browser sync (PostgreSQL)", () => {
     expect(calls[1]).toMatchObject({
       command: "hydrate_session",
       keepOrigins: ["https://app.example.test"],
+      sites: [{ localStorage: [], localStorageComplete: true, indexedDBComplete: false }],
     });
     // Repeat call consults the live computer helper (force: false) so restarted Chromium instances
     // are always re-hydrated while live matching browsers return skipped: true via their UUID marker.

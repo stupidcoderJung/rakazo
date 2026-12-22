@@ -198,6 +198,8 @@ const BrowserSyncSiteBaseSchema = z.object({
   /** Optional on upload so cookie-only updates preserve previously captured IndexedDB. */
   indexedDB: z.array(BrowserSyncIndexedDbSchema).max(32).optional(),
   /** False when the extension could not read full storage (e.g. truncated or restricted tab). */
+  localStorageComplete: z.boolean().optional(),
+  indexedDBComplete: z.boolean().optional(),
   storageComplete: z.boolean().optional(),
 });
 

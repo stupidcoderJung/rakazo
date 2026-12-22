@@ -53,6 +53,8 @@ export const pageBrowserRequestSchema = z.discriminatedUnion("command", [
           cookies: z.array(z.unknown()).max(500),
           localStorage: z.array(z.unknown()).max(1000),
           indexedDB: z.array(z.unknown()).max(32),
+          localStorageComplete: z.boolean().optional(),
+          indexedDBComplete: z.boolean().optional(),
           storageComplete: z.boolean().optional(),
         }),
       )

@@ -129,11 +129,12 @@ HYDRATE_ORIGIN_JS = r"""
     return out;
   }
 
-  const storageComplete = payload.storageComplete !== false;
+  const localStorageComplete = payload.localStorageComplete;
+  const indexedDBComplete = payload.indexedDBComplete;
   let localStorageWritten = 0;
   const lsEntries = Array.isArray(payload.localStorage) ? payload.localStorage : [];
-  if (storageComplete || lsEntries.length > 0) {
-    if (storageComplete) window.localStorage.clear();
+  if (localStorageComplete || lsEntries.length > 0) {
+    if (localStorageComplete) window.localStorage.clear();
     for (const entry of lsEntries) {
       if (entry && typeof entry.name === "string" && typeof entry.value === "string") {
         window.localStorage.setItem(entry.name, entry.value);
@@ -147,7 +148,7 @@ HYDRATE_ORIGIN_JS = r"""
   const incomingDbNames = new Set(
     dbs.filter((spec) => spec && typeof spec.name === "string").map((spec) => spec.name),
   );
-  if (storageComplete && typeof indexedDB.databases === "function") {
+  if (indexedDBComplete && typeof indexedDB.databases === "function") {
     try {
       const existing = await indexedDB.databases();
       for (const info of existing || []) {
@@ -173,7 +174,7 @@ HYDRATE_ORIGIN_JS = r"""
         req.onblocked = () => reject(new Error("IDB_BLOCKED"));
         req.onupgradeneeded = () => {
           const db = req.result;
-          if (storageComplete) {
+          if (indexedDBComplete) {
             for (const existingName of Array.from(db.objectStoreNames)) {
               if (!incomingStoreNames.has(existingName)) {
                 db.deleteObjectStore(existingName);
@@ -184,7 +185,7 @@ HYDRATE_ORIGIN_JS = r"""
             let store;
             if (db.objectStoreNames.contains(storeSpec.name)) {
               store = req.transaction.objectStore(storeSpec.name);
-              if (storageComplete) {
+              if (indexedDBComplete) {
                 const incomingIndexNames = new Set((storeSpec.indexes || []).map((i) => i.name));
                 for (const existingIdx of Array.from(store.indexNames)) {
                   if (!incomingIndexNames.has(existingIdx)) {
@@ -229,7 +230,7 @@ HYDRATE_ORIGIN_JS = r"""
       }
     }
     if (
-      storageComplete &&
+      indexedDBComplete &&
       Array.from(db.objectStoreNames).some((name) => !incomingStoreNames.has(name))
     ) {
       db.close();
@@ -261,7 +262,7 @@ HYDRATE_ORIGIN_JS = r"""
           const tx = db.transaction(storeNames, "readwrite");
           for (const { storeSpec, items } of decodedByStore) {
             const store = tx.objectStore(storeSpec.name);
-            if (storageComplete) store.clear();
+            if (indexedDBComplete) store.clear();
             const hasKeyPath = storeSpec.keyPath !== null && storeSpec.keyPath !== undefined;
             for (const item of items) {
               if (hasKeyPath || item.key === undefined) store.put(item.value);
@@ -491,7 +492,8 @@ def _hydrate_origin_storage(
     origin: str,
     local_storage: list[dict[str, Any]],
     indexed_db: list[dict[str, Any]],
-    storage_complete: bool,
+    local_complete: bool,
+    db_complete: bool,
 ) -> dict[str, Any]:
     parsed = urlsplit(origin)
     canonical_origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
@@ -533,7 +535,8 @@ def _hydrate_origin_storage(
             "origin": canonical_origin,
             "localStorage": local_storage,
             "indexedDB": indexed_db,
-            "storageComplete": storage_complete,
+            "localStorageComplete": local_complete,
+            "indexedDBComplete": db_complete,
         }
     )
     expression = f"({HYDRATE_ORIGIN_JS})({payload_json})"
@@ -631,7 +634,7 @@ def hydrate_session(
     try:
         batch_origins: list[str] = []
         cookie_params: list[dict[str, Any]] = []
-        storage_sites: list[tuple[str, list[dict[str, Any]], list[dict[str, Any]], bool]] = []
+        storage_sites: list[tuple[str, list[dict[str, Any]], list[dict[str, Any]], bool, bool]] = []
 
         for site in sites:
             if not isinstance(site, dict):
@@ -652,12 +655,15 @@ def hydrate_session(
             ls = [e for e in (site.get("localStorage") or []) if isinstance(e, dict)]
             idb = [d for d in (site.get("indexedDB") or []) if isinstance(d, dict)]
             storage_complete = bool(site.get("storageComplete", True))
+            local_complete = bool(site.get("localStorageComplete", storage_complete))
+            db_complete = bool(site.get("indexedDBComplete", storage_complete))
             if ls or idb:
-                storage_sites.append((origin, ls, idb, storage_complete))
-            elif storage_complete:
+                storage_sites.append((origin, ls, idb, local_complete, db_complete))
+            elif local_complete or db_complete:
                 # Only clear storage when the capture was complete and genuinely empty.
+                areas = (["local_storage"] if local_complete else []) + (["indexeddb"] if db_complete else [])
                 clear_storage_err = _clear_origin(
-                    client, origin, "local_storage,indexeddb", session_id=ensure_page_session()
+                    client, origin, ",".join(areas), session_id=ensure_page_session()
                 )
                 if clear_storage_err:
                     errors.append(f"clear-storage:{origin}:{clear_storage_err}")
@@ -768,10 +774,10 @@ def hydrate_session(
                 session_id=active_session,
                 timeout_s=5.0,
             )
-            for origin, ls, idb, storage_complete in storage_sites:
+            for origin, ls, idb, local_complete, db_complete in storage_sites:
                 try:
                     outcome = _hydrate_origin_storage(
-                        client, active_session, origin, ls, idb, storage_complete
+                        client, active_session, origin, ls, idb, local_complete, db_complete
                     )
                     if outcome.get("ok"):
                         origins_hydrated += 1

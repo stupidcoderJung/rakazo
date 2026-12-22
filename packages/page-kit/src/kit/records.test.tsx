@@ -290,10 +290,11 @@ describe("record components", () => {
     await act(async () => box.click());
     const first = last();
     await act(async () => box.click());
-    const second = last();
+    expect(last()).toBe(first);
     expect(first?.change?.values).toEqual({ done: true });
-    expect(second?.change?.values).toEqual({ done: false });
     await answer(first, { error: "failed" });
+    const second = last();
+    expect(second?.change?.values).toEqual({ done: false });
     await answer(second, { error: "failed" });
     expect(box.checked).toBe(false);
   });

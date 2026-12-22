@@ -613,41 +613,31 @@ export async function upsertBrowserSyncSites(
       | { id: string; siteKey: string; origin: string; revision: number; ciphertext: string }
       | undefined,
   ) {
-    let mergedLocalStorage = site.localStorage;
-    let mergedIndexedDb = site.indexedDB;
-    let storageComplete = site.storageComplete ?? true;
-
-    // Cookie-only or truncated captures preserve prior storage ONLY for the exact same origin (scheme+host+port).
-    const needsPriorStorage =
-      mergedLocalStorage === undefined ||
-      mergedIndexedDb === undefined ||
-      site.storageComplete === false;
-    if (needsPriorStorage && existing && existing.origin === site.origin) {
-      const prior = await openStoredSite(secrets, connection.id, existing, signal);
-      if (prior && prior.origin === site.origin) {
-        if (mergedLocalStorage === undefined) mergedLocalStorage = prior.localStorage;
-        if (mergedIndexedDb === undefined) mergedIndexedDb = prior.indexedDB;
-        if (site.storageComplete === false && prior.storageComplete) {
-          if (mergedLocalStorage.length === 0 && prior.localStorage.length > 0) {
-            mergedLocalStorage = prior.localStorage;
-          }
-          if (mergedIndexedDb.length === 0 && prior.indexedDB.length > 0) {
-            mergedIndexedDb = prior.indexedDB;
-          }
-        }
-        storageComplete = site.storageComplete ?? prior.storageComplete;
-      }
-    }
-
-    const finalLocalStorage = mergedLocalStorage ?? [];
-    const finalIndexedDb = mergedIndexedDb ?? [];
+    const needsPriorStorage = site.localStorage === undefined || site.indexedDB === undefined;
+    const prior =
+      needsPriorStorage && existing?.origin === site.origin
+        ? await openStoredSite(secrets, connection.id, existing, signal)
+        : undefined;
+    const same = prior?.origin === site.origin ? prior : undefined;
+    const finalLocalStorage = site.localStorage ?? same?.localStorage ?? [];
+    const finalIndexedDb = site.indexedDB ?? same?.indexedDB ?? [];
+    const localStorageComplete =
+      site.localStorage === undefined
+        ? (same?.localStorageComplete ?? same?.storageComplete ?? false)
+        : (site.localStorageComplete ?? site.storageComplete ?? true);
+    const indexedDBComplete =
+      site.indexedDB === undefined
+        ? (same?.indexedDBComplete ?? same?.storageComplete ?? false)
+        : (site.indexedDBComplete ?? site.storageComplete ?? true);
     const serialized = JSON.stringify({
       siteKey: site.siteKey,
       origin: site.origin,
       cookies: site.cookies,
       localStorage: finalLocalStorage,
       indexedDB: finalIndexedDb,
-      storageComplete,
+      localStorageComplete,
+      indexedDBComplete,
+      storageComplete: localStorageComplete && indexedDBComplete,
     });
     if (Buffer.byteLength(serialized, "utf8") > MAX_SITE_PAYLOAD_BYTES) {
       throw new ClientError("BAD_REQUEST", `Synced state for ${site.siteKey} exceeds 600 KiB.`);
