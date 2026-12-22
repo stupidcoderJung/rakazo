@@ -415,7 +415,6 @@ export async function hydrateSyncedBrowserSession(
     const batches = chunkSites(state.sites);
     try {
       let skippedByLiveMarker = false;
-      let anyWarnings = false;
       if (batches.length === 0) {
         await ensureComputerCleared(sandbox, computer, context, state.connectionId, state.revision);
         return { hydrated: false };
@@ -430,13 +429,13 @@ export async function hydrateSyncedBrowserSession(
           // Batch 0 checks the live Chromium browser-UUID marker (unless options.force is set);
           // commit the marker only on the final batch when all earlier batches had no warnings.
           force: isFirst ? Boolean(options.force) : true,
-          commitMarker: isLast && !anyWarnings,
+          commitMarker: isLast,
           // Prune removed origins on the first batch so later batch failures never leave them usable.
           ...(isFirst ? { keepOrigins } : {}),
           sites: batches[i]!,
         };
         const result = await sandbox.pageBrowser(computer, command, context);
-        if (!result?.ok || result.cleanupFailed) {
+        if (!result?.ok || result.cleanupFailed || result.warnings?.length) {
           getLogger().warn("browser sync hydration declined by computer", {
             computerId: lockedEligibility.computerId,
             error: result?.error,
@@ -452,7 +451,6 @@ export async function hydrateSyncedBrowserSession(
           skippedByLiveMarker = true;
           break;
         }
-        if (result.warnings?.length) anyWarnings = true;
       }
       // Re-verify active connection, revision, and eligibility after hydration:
       // - If revoked, paused, emptied, replaced, or computer became ineligible: clear Chromium.

@@ -439,6 +439,24 @@ describePostgres("browser sync (PostgreSQL)", () => {
     expect(dedicatedSingle.hydrated).toBe(true);
     expect(calls).toHaveLength(4);
 
+    // A successful transport can still leave credentials from a previous snapshot.
+    for (const warning of ["clear-cookies", "clear-storage"]) {
+      const incomplete = {
+        pageBrowser: vi.fn(async () => ({
+          ok: true,
+          warnings: [`${warning}:https://app.example.test:failed`],
+        })),
+      };
+      await expect(
+        hydrateSyncedBrowserSession(
+          { browserSyncEnabled: true, prisma, secrets, sandbox: incomplete },
+          memberComp,
+          ctx,
+        ),
+      ).rejects.toBeInstanceOf(ClientError);
+      expect(incomplete.pageBrowser).toHaveBeenCalledOnce();
+    }
+
     // 3. Second owner joins: dedicated computer becomes ineligible and clears;
     // second owner CANNOT pause or remove sites on first owner's connection.
     const secondOwner = await addMember(orgId, spaceId, "owner");

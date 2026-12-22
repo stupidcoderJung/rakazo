@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import type { Collection, CollectionRecord, PageDetail, PageSummary } from "@rakazo/contracts";
+import { LAB_FEATURES } from "@rakazo/contracts";
 import {
   activeBotId,
   captureScreenshot,
@@ -138,6 +139,10 @@ test("cite two page passages in a single chat draft", async ({ page }, testInfo)
 test("a page changes the list behind it and never shares it by public link", async ({
   page,
 }, testInfo) => {
+  test.skip(
+    !LAB_FEATURES.includes("collections"),
+    "Lists need account export support before rollout",
+  );
   await page.setViewportSize({ width: 1280, height: 860 });
   await signup(page, `page-lists-${Date.now()}@rakazo.test`, "password12", "Deal Maker");
   await completeOnboarding(page);
