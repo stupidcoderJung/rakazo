@@ -148,19 +148,19 @@ HYDRATE_ORIGIN_JS = r"""
   const incomingDbNames = new Set(
     dbs.filter((spec) => spec && typeof spec.name === "string").map((spec) => spec.name),
   );
-  if (indexedDBComplete && typeof indexedDB.databases === "function") {
-    try {
-      const existing = await indexedDB.databases();
-      for (const info of existing || []) {
-        if (info && typeof info.name === "string" && !incomingDbNames.has(info.name)) {
-          await new Promise((resolve) => {
-            const del = indexedDB.deleteDatabase(info.name);
-            del.onsuccess = del.onerror = del.onblocked = () => resolve();
-          });
-        }
+  function removeDatabase(name) {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(name);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error || new Error("IDB_DELETE_FAILED"));
+      request.onblocked = () => reject(new Error("IDB_BLOCKED"));
+    });
+  }
+  if (indexedDBComplete) {
+    for (const info of await indexedDB.databases()) {
+      if (typeof info.name === "string" && !incomingDbNames.has(info.name)) {
+        await removeDatabase(info.name);
       }
-    } catch {
-      // Best-effort cleanup of removed databases when listing is unsupported.
     }
   }
 
@@ -219,11 +219,8 @@ HYDRATE_ORIGIN_JS = r"""
     try {
       db = await openDb();
     } catch (err) {
-      if (err && err.name === "VersionError") {
-        await new Promise((resolve) => {
-          const del = indexedDB.deleteDatabase(spec.name);
-          del.onsuccess = del.onerror = del.onblocked = () => resolve();
-        });
+      if (indexedDBComplete && err && err.name === "VersionError") {
+        await removeDatabase(spec.name);
         db = await openDb();
       } else {
         throw err;
@@ -234,10 +231,7 @@ HYDRATE_ORIGIN_JS = r"""
       Array.from(db.objectStoreNames).some((name) => !incomingStoreNames.has(name))
     ) {
       db.close();
-      await new Promise((resolve) => {
-        const del = indexedDB.deleteDatabase(spec.name);
-        del.onsuccess = del.onerror = del.onblocked = () => resolve();
-      });
+      await removeDatabase(spec.name);
       db = await openDb();
     }
 
