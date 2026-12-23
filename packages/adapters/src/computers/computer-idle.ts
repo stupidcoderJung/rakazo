@@ -80,11 +80,6 @@ export {
 export { sleepDeferReason } from "./computer-workspace.js";
 
 /**
- * Routine-triggered wakes have no human in chat about to send a follow-up, so suspend them
- * shortly after the routine finishes instead of waiting the full interactive idle timeout.
- */
-const DEFAULT_ROUTINE_SANDBOX_IDLE_MS = 60 * 1000;
-/**
  * How long a run waiting for takeover keeps a computer that does not bill while running awake
  * after asking, so the user can answer the push and finish a login, Duo, or CAPTCHA step on the
  * same open page. Billed computers get no grace: an ignored request would keep them running.
@@ -325,16 +320,7 @@ export const BACKGROUND_WORK_PROBE = [
   "exit 2",
 ].join("\n");
 
-function routineSandboxIdleMs(): number {
-  const idle = sandboxIdleMs();
-  const raw = Number(process.env.ROUTINE_SANDBOX_IDLE_MS ?? DEFAULT_ROUTINE_SANDBOX_IDLE_MS);
-  const routine = Number.isFinite(raw) && raw >= 30_000 ? raw : DEFAULT_ROUTINE_SANDBOX_IDLE_MS;
-  return Math.min(routine, idle);
-}
-
-export function routineSleepNotAfter(now = Date.now()): Date {
-  return new Date(now + routineSandboxIdleMs());
-}
+export { routineSleepNotAfter } from "./computer-idle-policy.js";
 
 /** When a rate-limited provider said it takes requests again. */
 export function rateLimitEnds(error: unknown): Date | undefined {
@@ -374,9 +360,11 @@ export async function sleepComputerIfIdle(
     events: ThreadEvents;
   },
   computerId: string,
-  renewHold = false,
+  mode: "idle" | "renew" | "shutdown" = "idle",
 ): Promise<void> {
-  if (!renewHold && !computerIdleSleepEnabled()) return;
+  const renewHold = mode === "renew";
+  const shuttingDown = mode === "shutdown";
+  if (mode === "idle" && !computerIdleSleepEnabled()) return;
   let computer = await loadComputer(deps.prisma, computerId);
   if (!computer?.providerRef || !mayNeedSleep(computer)) return;
   // Native computers have no provisioned runtime to suspend; Electron owns their lifetime.
@@ -425,21 +413,24 @@ export async function sleepComputerIfIdle(
   // Executing leases and coding agents may outlive the passive viewer cap.
   const activeControl = hasActiveComputerControl(computer);
   const holder = computer;
-  const allowanceUsed = renewHold || (await sandboxAllowanceUsedUp(deps, computer));
+  const allowanceUsed =
+    !shuttingDown && (renewHold || (await sandboxAllowanceUsedUp(deps, computer)));
   const limitReached =
-    allowanceUsed || activeLimitReached(deps.sandbox, ref, computer.runningSince);
+    !shuttingDown &&
+    (allowanceUsed || activeLimitReached(deps.sandbox, ref, computer.runningSince));
+  const ignoreHolds = allowanceUsed || shuttingDown;
   const runHold = async (): Promise<SleepHold | undefined> => {
-    if (allowanceUsed) return;
+    if (ignoreHolds) return;
     const run = await findComputerHoldingRun(deps.prisma, holder, activeControl && !limitReached);
     if (run) return run.status === "waiting_takeover" ? "takeover" : "computer_run";
   };
-  const policy = idleState(deps.sandbox, ref, computer, allowanceUsed, activeControl);
+  const policy = idleState(deps.sandbox, ref, computer, ignoreHolds, activeControl);
   const backgroundWorkCap = policy.phase === "inspect" ? policy.until : undefined;
   const backgroundWorkLimited =
     policy.phase === "restricted" ||
     (backgroundWorkCap != null && Date.now() >= backgroundWorkCap.getTime());
   const backgroundHold = async (): Promise<SleepHold | undefined> => {
-    if (allowanceUsed) return;
+    if (ignoreHolds) return;
     if (!backgroundWorkLimited) {
       const work = await inspectBackgroundWork(deps.sandbox, ref, ctx, computerId);
       if (work !== "idle") return work === "active" ? "background_work" : "background_work_unknown";
@@ -447,7 +438,7 @@ export async function sleepComputerIfIdle(
     if (await activeCodingAgent(deps.sandbox, ref, ctx, sandboxIdleMs())) return "coding_agent";
   };
   const graceEndsAt = () =>
-    allowanceUsed || activeControl || deps.sandbox.billsWhileRunning?.(ref) === true
+    ignoreHolds || activeControl || deps.sandbox.billsWhileRunning?.(ref) === true
       ? Promise.resolve(null)
       : takeoverGraceEndsAt(deps.prisma, holder);
   const logHold = (reason: SleepHold, phase: "before_checkpoint" | "after_checkpoint") => {
@@ -498,12 +489,15 @@ export async function sleepComputerIfIdle(
       maintenanceId: null,
       providerRef: computer.providerRef,
       updatedAt: computer.updatedAt,
-      executionLeases: await noBlockingExecutionLease(
-        deps.prisma,
-        computerId,
-        checkpointedAt,
-        !allowanceUsed && deps.sandbox.billsWhileRunning?.(ref) !== true,
-      ),
+      // On shutdown the turns have ended; a lease still live belongs to one that was killed.
+      ...(!shuttingDown && {
+        executionLeases: await noBlockingExecutionLease(
+          deps.prisma,
+          computerId,
+          checkpointedAt,
+          !allowanceUsed && deps.sandbox.billsWhileRunning?.(ref) !== true,
+        ),
+      }),
     },
     data: { state: "suspending", updatedAt: checkpointedAt, homeBackupPendingAt: checkpointedAt },
   });
@@ -582,6 +576,7 @@ export async function sleepComputerIfIdle(
     }
   } catch (error) {
     if (isSandboxGoneError(error)) return clearGone();
+    if (shuttingDown) return failed(error);
     if (isSandboxPausedError(error)) {
       checkpoint = "paused";
       // Finish the stop. A sleeping guest keeps its mount token until it can flush.
@@ -680,7 +675,13 @@ export async function sleepComputerIfIdle(
     getLogger().warn("computer.suspend_superseded", { "computer.id": computerId });
     return;
   }
-  const reason = allowanceUsed ? "allowance" : limitReached ? "active_limit" : "idle";
+  const reason = shuttingDown
+    ? "stopped"
+    : allowanceUsed
+      ? "allowance"
+      : limitReached
+        ? "active_limit"
+        : "idle";
   await recordComputerRunEnd(deps.prisma, computer, paused ? "gone" : reason);
   await endTeachingWithLease(deps, computer.spaceId, computer.controlLeaseId);
   getLogger().info("computer.suspended", {

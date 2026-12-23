@@ -1,4 +1,4 @@
-import type { LoginFieldInput, ThreadMessage } from "@rakazo/contracts";
+import type { CardAnswer, LoginFieldInput, ThreadMessage } from "@rakazo/contracts";
 import type { RpcClient } from "../../lib/query/rpc";
 import { AskCard } from "./AskCard";
 
@@ -11,7 +11,7 @@ export function PendingInputRequests({
   messages: readonly ThreadMessage[];
   onAnswer: (
     message: ThreadMessage,
-    text: string,
+    text: CardAnswer["answer"],
     fields?: LoginFieldInput[],
     dismiss?: boolean,
     remember?: false,

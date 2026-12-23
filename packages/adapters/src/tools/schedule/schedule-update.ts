@@ -20,6 +20,7 @@ import {
 import {
   hasRoutineEvents,
   routineEventsView,
+  routineSubscriptionWriteData,
   storedRoutineEvents,
   withStoredWatchFilter,
 } from "../../routines/routine-triggers.js";
@@ -448,14 +449,22 @@ export async function updateScheduleFromTool(
       ...(timingChanged ? { crons, timezone, active, nextRunAt } : {}),
       ...(watchChanged && savedWatch ? { watch: savedWatch as Prisma.InputJsonValue } : {}),
       ...(edit.eventChanged ? { watchState: Prisma.DbNull } : {}),
-      ...(eventsChanged ? events : {}),
+      ...(eventsChanged ? routineSubscriptionWriteData(events) : {}),
       ...(endChanged ? { endsAt } : {}),
     },
   };
   const writeResult = await saveInboundTrigger(
     deps.prisma,
     active && hasRoutineEvents(events) ? existing : null,
-    (tx) => tx.routine.updateMany(patch),
+    async (tx) => {
+      const updated = await tx.routine.updateMany(patch);
+      if (!updated.count || !timingChanged) return updated;
+      if (active && nextRunAt)
+        await deps.jobs.enqueueIn(tx, routineWakeupJob(existing.id, nextRunAt));
+      else if (existing.active) await deps.jobs.cancelIn(tx, routineJobKey(existing.id));
+      return updated;
+    },
+    timingChanged,
   ).catch(triggerSaveError);
   if ("error" in writeResult) return writeResult;
   if (writeResult.count === 0) {
@@ -468,10 +477,6 @@ export async function updateScheduleFromTool(
   }
   await deps.events.publishSpaceChange?.(input.spaceId, "routines");
 
-  if (timingChanged) {
-    if (active && nextRunAt) await deps.jobs.enqueue(routineWakeupJob(existing.id, nextRunAt));
-    else if (existing.active) await deps.jobs.cancel(routineJobKey(existing.id));
-  }
   try {
     await deps.events.append({
       spaceId: input.spaceId,

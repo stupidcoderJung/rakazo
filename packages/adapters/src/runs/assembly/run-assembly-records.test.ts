@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { connectRun, tracksRoutineItemsIn } from "./run-assembly-records.js";
+import { assemblyTiming } from "./assembly-timing.js";
+import { connectRun, isFreshChat, tracksRoutineItemsIn } from "./run-assembly-records.js";
 
 type ConnectRunInput = Parameters<typeof connectRun>;
 
@@ -14,11 +15,13 @@ describe("connecting a run", () => {
           deps: { events: { append: async () => undefined } },
           run: { spaceId: "space", userId: "member", trigger: "webhook" },
           runId: "run",
+          current: { startedAt: null },
           fence: 1,
           lease: { valid: true },
           abort: { controller: null },
         } as unknown as ConnectRunInput[1],
         {
+          timing: assemblyTiming(),
           records: {
             bot: { id: "bot" },
             thread: { id: "chat", historyCompactedUpToSeq: 4 },
@@ -46,6 +49,7 @@ describe("connecting a run", () => {
         run: { spaceId: "space-1", userId: "user-1", trigger: "user", routineId: null },
         runId: "run-1",
         fence: 1,
+        current: { startedAt: null },
         computerLease: null,
         lease: { valid: true },
         abort: { controller: null },
@@ -60,7 +64,7 @@ describe("connecting a run", () => {
       const connected = await connectRun(
         { executorDeps: {} } as unknown as ConnectRunInput[0],
         hold,
-        { records },
+        { records, timing: assemblyTiming() },
       );
       // The steps that read history run here; one of them throwing leaves discovery unawaited.
       await new Promise((resolve) => setImmediate(resolve));
@@ -92,4 +96,22 @@ describe("where a routine tracks items", () => {
       ),
     ).toBe(false);
   });
+});
+
+it("only skips recovery reads for a never-started user run on its first lease", () => {
+  const run = {
+    trigger: "user",
+    status: "queued",
+    leaseFence: 0,
+    startedAt: null,
+    checkpoint: null,
+  };
+  const fresh = (overrides: Partial<Record<keyof typeof run, unknown>>, fence = 1) =>
+    isFreshChat({ run: { ...run, ...overrides }, fence } as unknown as ConnectRunInput[1]);
+  expect(fresh({})).toBe(true);
+  expect(fresh({ leaseFence: 1 }, 2)).toBe(false);
+  expect(fresh({ startedAt: new Date(0) })).toBe(false);
+  expect(fresh({ checkpoint: "resume" })).toBe(false);
+  expect(fresh({ status: "waiting_input" })).toBe(false);
+  expect(fresh({ trigger: "routine" })).toBe(false);
 });

@@ -81,10 +81,9 @@ import {
 } from "./pi-runtime-errors.js";
 import type { FallbackStreamState } from "./pi-runtime-fallback.js";
 import {
+  appendContinuation,
   continuationRepeat,
   fallbackAwareModelStream,
-  MAX_CONTINUATION_MARKER,
-  MAX_CONTINUATION_OVERLAP,
   MAX_SELF_RECOVERIES_PER_RUN,
 } from "./pi-runtime-fallback.js";
 import {
@@ -599,6 +598,7 @@ export class PiAgentRuntime implements AgentRuntime {
                   );
                 },
                 target.config.cacheCapabilities?.retentionMode,
+                () => request.onResponseStage?.("model_fetch"),
               ),
               setThinking,
             );
@@ -1193,11 +1193,7 @@ export class PiAgentRuntime implements AgentRuntime {
               }
               currentMessageStreamed += delta;
               if (joinCutReply) {
-                joinCutReply.held += delta;
-                const decidable =
-                  Math.min(joinCutReply.tail.length, MAX_CONTINUATION_OVERLAP) +
-                  MAX_CONTINUATION_MARKER;
-                if (joinCutReply.held.length > decidable) releaseJoin();
+                if (appendContinuation(joinCutReply, delta)) releaseJoin();
               } else {
                 streamed += delta;
                 queue.push({ type: "text", text: delta });
