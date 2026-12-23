@@ -288,6 +288,15 @@ export const BACKGROUND_WORK_PROBE = [
   "if [ -d /proc ]; then",
   `  holders="$(linux_background_holders --sweep "\${markers[@]}")" || exit 2`,
   '  [ -n "$holders" ] && exit 0',
+  // Desktop players can keep working after the initiating run pauses or releases its lease.
+  "  if [ -S /tmp/rakazo/session-bus ] && command -v dbus-send >/dev/null; then",
+  '    bus() { dbus-send --bus=unix:path=/tmp/rakazo/session-bus --reply-timeout=500 --print-reply=literal "$@" 2>/dev/null; }',
+  "    for player in $(bus --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ListNames); do",
+  '      case "$player" in org.mpris.MediaPlayer2.*) ;; *) continue ;; esac',
+  '      status=$(bus --dest="$player" /org/mpris/MediaPlayer2 org.freedesktop.DBus.Properties.Get string:org.mpris.MediaPlayer2.Player string:PlaybackStatus)',
+  '      [[ "$status" =~ (^|[[:space:]])Playing[[:space:]]*$ ]] && exit 0',
+  "    done",
+  "  fi",
   "  idle",
   "fi",
   'if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then',
@@ -480,7 +489,12 @@ export async function sleepComputerIfIdle(
       maintenanceId: null,
       providerRef: computer.providerRef,
       updatedAt: computer.updatedAt,
-      executionLeases: await noBlockingExecutionLease(deps.prisma, computerId, checkpointedAt),
+      executionLeases: await noBlockingExecutionLease(
+        deps.prisma,
+        computerId,
+        checkpointedAt,
+        !allowanceUsed && deps.sandbox.billsWhileRunning?.(ref) !== true,
+      ),
     },
     data: { state: "suspending", updatedAt: checkpointedAt, homeBackupPendingAt: checkpointedAt },
   });
@@ -903,7 +917,12 @@ function liveComputerExecutionLeases(prisma: PrismaClient, computerId: string, n
  * found that the waiting run no longer holds the computer, that lease must not hold it either.
  * The fence lets a run that resumes in the meantime block the claim again.
  */
-async function noBlockingExecutionLease(prisma: PrismaClient, computerId: string, now: Date) {
+async function noBlockingExecutionLease(
+  prisma: PrismaClient,
+  computerId: string,
+  now: Date,
+  protectRecentUse = false,
+) {
   const leases = await liveComputerExecutionLeases(prisma, computerId, now);
   const waiting =
     leases.length === 0
@@ -915,7 +934,16 @@ async function noBlockingExecutionLease(prisma: PrismaClient, computerId: string
   const heldForTakeover = leases.filter((lease) => waiting.some((run) => run.id === lease.runId));
   return {
     none: {
-      expiresAt: { gt: now },
+      // Pausing for input expires the lease immediately. Its update time still marks use.
+      // Check in the claim so a release racing the idle job also gets a full idle window.
+      ...(protectRecentUse
+        ? {
+            OR: [
+              { expiresAt: { gt: now } },
+              { updatedAt: { gt: new Date(now.getTime() - sandboxIdleMs()) } },
+            ],
+          }
+        : { expiresAt: { gt: now } }),
       ...(heldForTakeover.length > 0 ? { NOT: heldForTakeover } : {}),
     },
   };

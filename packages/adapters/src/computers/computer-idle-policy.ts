@@ -39,8 +39,7 @@ function backgroundWorkMaxActiveMs(): number {
 }
 
 /**
- * Uptime cap for providers that do not bill while running, so one abandoned background command
- * cannot hold a self-hosted computer and its memory for days. COMPUTER_MAX_ACTIVE_UNBILLED_MS
+ * After this uptime, passive viewers on self-hosted computers stop postponing idle checks. COMPUTER_MAX_ACTIVE_UNBILLED_MS
  * configures it; unset, 0, or an invalid value leaves it off.
  */
 export function unbilledComputerMaxActiveMs(): number {
@@ -80,10 +79,19 @@ export function idleState(
   const now = Date.now();
   const billed = sandbox.billsWhileRunning?.(ref) === true;
   const capped = activeLimitReached(sandbox, ref, computer.runningSince);
-  if (!billed || sandboxKindCapabilities(ref.kind).runsOnUserMachine)
-    return capped ? { phase: "restricted", reason: "active_limit" } : { phase: "inspect" };
+
   if (computer.awakeUntil && computer.awakeUntil.getTime() > now)
     return { phase: "held", reason: "keep_awake", until: computer.awakeUntil };
+  if (!billed) {
+    const until = new Date((computer.lastForegroundAt?.getTime() ?? 0) + sandboxIdleMs());
+    if (activeControl || until.getTime() > now)
+      return {
+        phase: "held",
+        reason: "user_input",
+        until: activeControl ? new Date(now + sandboxIdleMs()) : until,
+      };
+    return { phase: "inspect" };
+  }
   const last = computer.lastForegroundAt ?? computer.runningSince;
   if (activeControl && last && last.getTime() + sandboxIdleMs() > now)
     return {

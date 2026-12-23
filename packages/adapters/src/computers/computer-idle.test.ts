@@ -339,7 +339,13 @@ describe("sandbox idle", () => {
       expect.objectContaining({
         where: expect.objectContaining({
           executionLeases: {
-            none: { expiresAt: { gt: expect.any(Date) }, NOT: [{ runId: "waiting", fence: 3 }] },
+            none: {
+              OR: [
+                { expiresAt: { gt: expect.any(Date) } },
+                { updatedAt: { gt: expect.any(Date) } },
+              ],
+              NOT: [{ runId: "waiting", fence: 3 }],
+            },
           },
         }),
       }),
@@ -1712,7 +1718,7 @@ describe("maximum active lifetime", () => {
     });
 
     it.each([undefined, false])(
-      "suspends a computer (%s) past the cap even while background work keeps it busy",
+      "protects background work past the passive cap (%s)",
       async (billing) => {
         vi.stubEnv("COMPUTER_MAX_ACTIVE_UNBILLED_MS", String(unbilledLimit));
         const harness = idleHarness({
@@ -1729,12 +1735,8 @@ describe("maximum active lifetime", () => {
 
         await sleepComputerIfIdle(harness.deps, harness.computer.id);
 
-        expect(harness.sandbox.keepAlive).not.toHaveBeenCalled();
-        expect(harness.sandbox.stop).toHaveBeenCalledOnce();
-        expect(harness.computer.state).toBe("suspended");
-        expect(harness.prisma.computerRun.updateMany).toHaveBeenCalledWith(
-          expect.objectContaining({ data: expect.objectContaining({ endReason: "active_limit" }) }),
-        );
+        expect(harness.sandbox.stop).not.toHaveBeenCalled();
+        expect(harness.sandbox.keepAlive).toHaveBeenCalledOnce();
       },
     );
 
@@ -1759,7 +1761,7 @@ describe("maximum active lifetime", () => {
       expect(harness.sandbox.stop).not.toHaveBeenCalled();
     });
 
-    it("stops a computer the user is controlling past the cap", async () => {
+    it("protects live user control past the cap until release", async () => {
       vi.stubEnv("COMPUTER_MAX_ACTIVE_UNBILLED_MS", String(unbilledLimit));
       const harness = idleHarness({ billsWhileRunning: false, runningSince: pastUnbilled });
       Object.assign(harness.computer, {
@@ -1771,9 +1773,30 @@ describe("maximum active lifetime", () => {
       await touchRunningComputer(harness.deps, harness.computer);
       await sleepComputerIfIdle(harness.deps, harness.computer.id);
 
+      expect(harness.sandbox.stop).not.toHaveBeenCalled();
+      vi.setSystemTime(now + DEFAULT_SANDBOX_IDLE_MS);
+      await sleepComputerIfIdle(harness.deps, harness.computer.id);
       expect(harness.sandbox.stop).toHaveBeenCalledOnce();
       expect(harness.computer.controlHolder).toBe("none");
     });
+
+    it.each(["input", "paused bot"])(
+      "gives recent %s a full idle window on an old computer",
+      async (source) => {
+        vi.stubEnv("COMPUTER_MAX_ACTIVE_UNBILLED_MS", String(unbilledLimit));
+        const harness = idleHarness({
+          billsWhileRunning: false,
+          runningSince: pastUnbilled,
+          leaseUpdatedAt: source === "paused bot" ? recently : undefined,
+        });
+        if (source === "input") Object.assign(harness.computer, { lastForegroundAt: recently });
+        await sleepComputerIfIdle(harness.deps, harness.computer.id);
+        expect(harness.sandbox.stop).not.toHaveBeenCalled();
+        vi.setSystemTime(now + DEFAULT_SANDBOX_IDLE_MS);
+        await sleepComputerIfIdle(harness.deps, harness.computer.id);
+        expect(harness.sandbox.stop).toHaveBeenCalledOnce();
+      },
+    );
 
     it("keeps a computer past the cap while a coding agent works", async () => {
       vi.stubEnv("COMPUTER_MAX_ACTIVE_UNBILLED_MS", String(unbilledLimit));
@@ -1787,7 +1810,7 @@ describe("maximum active lifetime", () => {
 
       expect(harness.sandbox.stop).not.toHaveBeenCalled();
       expect(harness.sandbox.keepAlive).toHaveBeenCalledOnce();
-      expect(backgroundProbes(harness)).toHaveLength(0);
+      expect(backgroundProbes(harness)).toHaveLength(1);
     });
 
     it("does not apply to a billing provider", async () => {
@@ -2114,6 +2137,16 @@ describe("background work launch and probe", () => {
     children.push(child);
     return processExit(child);
   }
+
+  it.skipIf(process.platform !== "linux").each([
+    ["Playing", 0],
+    ["Paused", 1],
+    ["Stopped", 1],
+  ] as const)("detects desktop media in state %s", async (state, expected) => {
+    const probe = BACKGROUND_WORK_PROBE.replace("[ -S /tmp/rakazo/session-bus ]", "true");
+    const setup = `dbus-send() { case "$*" in *ListNames) echo 'array [ org.mpris.MediaPlayer2.test ]' ;; *) echo 'variant   ${state}' ;; esac; }`;
+    expect(await probeBackgroundWork(randomUUID(), setup, probe)).toBe(expected);
+  });
 
   it.skipIf(process.platform === "win32")(
     "lets an idle computer sleep when only the clipboard helper holds a marker",
@@ -2504,6 +2537,7 @@ function idleHarness(
     providerBackgroundWorkStatus?: "active" | "idle" | "unknown";
     runningSince?: Date | null;
     billsWhileRunning?: boolean;
+    leaseUpdatedAt?: Date;
     takeoverRequestedAt?: Date;
     stoppedAtProvider?: boolean;
     homeRevisionAt?: Date | null;
@@ -2564,6 +2598,9 @@ function idleHarness(
       })),
       findUnique: vi.fn(async () => ({ ...computer })),
       updateMany: vi.fn(async (args) => {
+        const cutoff = args.where.executionLeases?.none.OR?.[1]?.updatedAt.gt;
+        if (cutoff && options.leaseUpdatedAt && options.leaseUpdatedAt > cutoff)
+          return { count: 0 };
         const stamp = args.where.updatedAt;
         if (
           stamp &&
