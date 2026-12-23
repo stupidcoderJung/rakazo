@@ -33,7 +33,9 @@ import { suspensionWindow } from "./computer-execution-lease.js";
 import {
   activeLimitReached,
   idleState,
+  liveComputerExecutionLeases,
   loadComputer,
+  noBlockingExecutionLease,
   sandboxIdleMs,
 } from "./computer-idle-policy.js";
 import {
@@ -902,51 +904,6 @@ async function findComputerHoldingRun(
     },
     select: { status: true },
   });
-}
-
-function liveComputerExecutionLeases(prisma: PrismaClient, computerId: string, now: Date) {
-  return prisma.computerExecutionLease.findMany({
-    where: { computerId, expiresAt: { gt: now } },
-    select: { runId: true, fence: true },
-  });
-}
-
-/**
- * A live execution lease means a run is using the computer, except the one a run waiting for
- * takeover keeps for up to a day so no other bot takes its screen. Once the idle check has
- * found that the waiting run no longer holds the computer, that lease must not hold it either.
- * The fence lets a run that resumes in the meantime block the claim again.
- */
-async function noBlockingExecutionLease(
-  prisma: PrismaClient,
-  computerId: string,
-  now: Date,
-  protectRecentUse = false,
-) {
-  const leases = await liveComputerExecutionLeases(prisma, computerId, now);
-  const waiting =
-    leases.length === 0
-      ? []
-      : await prisma.run.findMany({
-          where: { id: { in: leases.map((lease) => lease.runId) }, status: "waiting_takeover" },
-          select: { id: true },
-        });
-  const heldForTakeover = leases.filter((lease) => waiting.some((run) => run.id === lease.runId));
-  return {
-    none: {
-      // Pausing for input expires the lease immediately. Its update time still marks use.
-      // Check in the claim so a release racing the idle job also gets a full idle window.
-      ...(protectRecentUse
-        ? {
-            OR: [
-              { expiresAt: { gt: now } },
-              { updatedAt: { gt: new Date(now.getTime() - sandboxIdleMs()) } },
-            ],
-          }
-        : { expiresAt: { gt: now } }),
-      ...(heldForTakeover.length > 0 ? { NOT: heldForTakeover } : {}),
-    },
-  };
 }
 
 /** When the newest takeover request of a run still waiting on this computer stops holding it. */
