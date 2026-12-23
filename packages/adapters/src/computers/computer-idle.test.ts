@@ -2143,8 +2143,28 @@ describe("background work launch and probe", () => {
     ["Paused", 1],
     ["Stopped", 1],
   ] as const)("detects desktop media in state %s", async (state, expected) => {
-    const probe = BACKGROUND_WORK_PROBE.replace("[ -S /tmp/rakazo/session-bus ]", "true");
-    const setup = `dbus-send() { case "$*" in *ListNames) echo 'array [ org.mpris.MediaPlayer2.test ]' ;; *) echo 'variant   ${state}' ;; esac; }`;
+    const runtime = `/tmp/rakazo-session-${randomUUID()}`;
+    markers.add(runtime);
+    mkdirSync(runtime);
+    writeFileSync(
+      `${runtime}/dbus-session`,
+      "export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/rakazo/session-bus\n",
+    );
+    writeFileSync(
+      `${runtime}/dbus-session-2`,
+      "export DBUS_SESSION_BUS_ADDRESS=unix:abstract=/tmp/dbus-example\\,guid=abc\n",
+    );
+    const probe = BACKGROUND_WORK_PROBE.replaceAll(
+      "/tmp/rakazo/dbus-session",
+      `${runtime}/dbus-session`,
+    );
+    const setup = `dbus-send() {
+      case "$*" in
+        *ListNames) echo 'array [ org.mpris.MediaPlayer2.test ]' ;;
+        *--bus=unix:abstract=/tmp/dbus-example*) echo 'variant   ${state}' ;;
+        *) echo 'variant   Stopped' ;;
+      esac
+    }`;
     expect(await probeBackgroundWork(randomUUID(), setup, probe)).toBe(expected);
   });
 
