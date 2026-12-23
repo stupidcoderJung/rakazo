@@ -56,6 +56,7 @@ import {
 } from "../../components/models/model-connection-feedback";
 import { DisclosureRow } from "../../components/models/model-connection-fields";
 import { createModelsStyles } from "../../components/models/model-connection-styles";
+import { ModelSignInAction } from "../../components/models/model-sign-in-action";
 import { NativeActionButton } from "../../components/native/native-action-button";
 import { NativeSymbol } from "../../components/native/native-symbol";
 import {
@@ -215,7 +216,7 @@ export default function ModelConnection() {
 
   function selectModel(id: string) {
     setModelId(id);
-    setThinkingLevel(null);
+    form.setThinkingLevel(null);
   }
 
   const modelsForProvider = catalog.filter((entry) => entry.provider === provider);
@@ -640,13 +641,15 @@ export default function ModelConnection() {
   ) : null;
 
   const signInHost = oauth?.mode === "auth-url" ? new URL(oauth.verificationUri).hostname : "";
+  const needsSignInControl =
+    credential?.authKind !== "oauth" ||
+    credential.reconnectRequired ||
+    Boolean(credential.signInExpiresAt);
   const deviceCodeInstructions = t`In your browser, sign in and paste this code when asked. Then return to Rakazo.`;
   const catalogConnectionControls =
     !isOpenAiCompatible && selected ? (
       <>
-        {subscriptionSignIn &&
-        signInSetup &&
-        (oauth || credential?.authKind !== "oauth" || credential.reconnectRequired) ? (
+        {subscriptionSignIn && signInSetup && (oauth || needsSignInControl) ? (
           <SettingsGroup>
             <SettingsRow
               accessibilityRole="link"
@@ -725,22 +728,17 @@ export default function ModelConnection() {
                 style={{ marginTop: 12 }}
               />
             </View>
-          ) : credential?.authKind !== "oauth" || credential.reconnectRequired ? (
-            <NativeActionButton
-              disabled={busy}
-              fill
-              label={
-                oauthPending
-                  ? t`Starting…`
-                  : credential?.authKind === "oauth"
-                    ? t`Sign in again`
-                    : signInSetup
-                      ? t`2. Get a sign-in code`
-                      : (selected.oauthLabel ?? t`Sign in`)
-              }
-              onPress={() => void startSubscriptionSignIn()}
-              prominence={signInSetup ? "primary" : "secondary"}
-              style={{ marginTop: 12 }}
+          ) : needsSignInControl ? (
+            <ModelSignInAction
+              authKind={credential?.authKind}
+              signInExpiresAt={credential?.signInExpiresAt}
+              reconnectRequired={credential?.reconnectRequired}
+              busy={busy}
+              oauthPending={oauthPending}
+              hasSetup={Boolean(signInSetup)}
+              oauthLabel={selected.oauthLabel}
+              onStart={() => void startSubscriptionSignIn()}
+              secondaryStyle={styles.secondary}
             />
           ) : null
         ) : null}

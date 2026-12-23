@@ -11,6 +11,8 @@ import { estimatePiImageTokens } from "./pi-image-context.js";
 import type { RuntimeModelTarget } from "./pi-runtime-models.js";
 import { captureTurnTranscript } from "./pi-runtime-transcript.js";
 import type { ToolHost } from "./tools/pi-runtime-tools.js";
+import type { Upstream } from "./usage/pi-cache-observation.js";
+import { cacheObservation } from "./usage/pi-cache-observation.js";
 
 export function createTurnContext(
   host: ToolHost,
@@ -64,11 +66,11 @@ export function createTurnContext(
   const usageHooks = {
     imageTokens: estimatePiImageTokens,
     recordUsage: request.onUsage,
-    onUsage: (usage: AgentUsage) => {
-      contextPolicy.onUsage(usage);
+    onUsage: (usage: AgentUsage, upstream?: Upstream) => {
+      contextPolicy.onUsage(usage, upstream);
       const decision = contextPolicy.getDecision();
       if (decision?.turnReuse) {
-        const { previousInputTokens, ...diagnostic } = decision.turnReuse;
+        const { previousInputTokens, previousUpstream, ...diagnostic } = decision.turnReuse;
         getLogger().info("model.turn_cache", {
           ...diagnostic,
           userTriggered: request.userTriggered,
@@ -79,12 +81,13 @@ export function createTurnContext(
           droppedMessages: decision.droppedMessages,
           truncatedToolResults: decision.truncatedToolResults,
           // Log numeric buckets together. Keys containing "token" are secret-redacted.
-          promptUsage: {
-            previousTotal: previousInputTokens,
-            uncached: usage.inputTokens,
-            read: usage.cacheReadTokens,
-            write: usage.cacheWriteTokens,
-          },
+          ...cacheObservation(
+            current().model,
+            usage,
+            previousInputTokens,
+            previousUpstream,
+            upstream,
+          ),
         });
       }
       if (decision)

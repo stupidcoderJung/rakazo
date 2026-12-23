@@ -1,10 +1,5 @@
 import type { RealtimeFanout } from "@rakazo/adapter-kit";
-import type {
-  BotSecretDestination,
-  LoginFieldInput,
-  MessageBlock,
-  OneTimeCodeTarget,
-} from "@rakazo/contracts";
+import type { BotSecretDestination, MessageBlock, OneTimeCodeTarget } from "@rakazo/contracts";
 import {
   ALLOW_ANY_SITE_ANSWER,
   BOT_INSTRUCTIONS_MAX_LENGTH,
@@ -52,7 +47,9 @@ import {
   retireIntroTurnCheckpoint,
 } from "../runs/run-turn-checkpoint.js";
 import { publishSpaceChange } from "../spaces/space-changes.js";
-import { choiceAskCheckpoint, resumeChoiceLabel, resumePrompt } from "./ask-resume.js";
+import type { AnswerRunInput } from "./ask-resume.js";
+import { resumePrompt } from "./ask-resume.js";
+import { choiceAskCheckpoint, multiSelectAnswer, resumeChoiceLabel } from "./choice-ask.js";
 import { notifyCommittedEvent, notifyRealtime } from "./event-stream.js";
 import type { FinalizeRunResult } from "./events.js";
 import { appendEventInTransaction, transientRunEventsWhere } from "./events.js";
@@ -100,27 +97,7 @@ export interface PauseRunForInput {
   onPaused?: (tx: Prisma.TransactionClient) => Promise<void>;
 }
 
-export interface AnswerRunInput {
-  approvalEffectId?: string;
-  /** A composer message already accepted in this transaction, never client-supplied. */
-  answerMessageId?: string;
-  spaceId: string;
-  threadId: string;
-  runId: string;
-  messageId: string;
-  answeredByUserId: string;
-  answer: string;
-  clientNonce?: string;
-  fields?: LoginFieldInput[];
-  /** A login card's answer from apps that predate `fields`; `answer` carries its password. */
-  username?: string;
-  /** Only for a login card: false uses the login for this run only instead of saving it. */
-  remember?: false;
-  /** Turns down a pending secret request; only the run's user can, and nothing is stored. */
-  dismiss?: boolean;
-  /** Ends an approval card nobody answered in time, as a deny the run is told expired. */
-  expired?: boolean;
-}
+export type { AnswerRunInput } from "./ask-resume.js";
 
 export const APPROVAL_EXPIRED_RESULT = {
   error:
@@ -240,7 +217,11 @@ async function commitAnswerRunInput(
   )
     return null;
   const choiceAsk = !approvalAsk && !secretAsk && Boolean(pendingAsk.actions?.length);
-  const selectedChoice = choiceAsk ? resolveAskChoice(input.answer, pendingAsk.actions) : undefined;
+  const { selected, otherAnswer } = input.choiceIds
+    ? multiSelectAnswer(pendingAsk, input.choiceIds, input.answer, Boolean(input.clientNonce))
+    : {};
+  const selectedChoice =
+    choiceAsk && !input.choiceIds ? resolveAskChoice(input.answer, pendingAsk.actions) : undefined;
   const dismissed = Boolean(input.dismiss);
   // A secret request can be turned down; every other card needs an answer.
   if (dismissed && (!secretAsk || input.answer)) return null;
@@ -391,7 +372,14 @@ async function commitAnswerRunInput(
     await retireIntroTurnCheckpoint(tx, { id: input.runId, spaceId: input.spaceId });
   }
 
-  const recordedAnswer = secretAsk ? "" : (selectedChoice?.id ?? approvalAnswer);
+  const recordedAnswer = secretAsk
+    ? ""
+    : (selected
+        ?.map((action) => action.label)
+        .concat(otherAnswer || [])
+        .join(", ") ??
+      selectedChoice?.id ??
+      approvalAnswer);
   const recordsCallUtterance = Boolean(callId && !secretAsk);
 
   // Give spoken answers the same durable, call-scoped user utterance as other voice turns.
@@ -512,16 +500,20 @@ async function commitAnswerRunInput(
       },
     });
   } else {
-    const resumeLabel = selectedChoice
-      ? resumeChoiceLabel(selectedChoice, run.checkpoint)
-      : undefined;
+    const picked = selected ?? (selectedChoice ? [selectedChoice] : undefined);
+    const selection = picked
+      ?.map(
+        (choice) => `Selected choice ${choice.id}: ${resumeChoiceLabel(choice, run.checkpoint)}`,
+      )
+      .concat(otherAnswer ? [`Other: ${otherAnswer}`] : [])
+      .join("\n");
     await tx.task.update({
       where: { id: run.taskId },
       data: {
         prompt: resumePrompt(
           { ...run, trigger: resumedTrigger },
           pendingAsk.text,
-          selectedChoice ? `Selected choice ${selectedChoice.id}: ${resumeLabel}` : input.answer,
+          selection ?? input.answer,
         ),
       },
       select: { id: true },
@@ -536,6 +528,8 @@ async function commitAnswerRunInput(
           ...block,
           status: "answered" as const,
           answer: recordedAnswer,
+          ...(otherAnswer ? { otherAnswer } : {}),
+          ...(selected ? { selectedIds: selected.map((action) => action.id) } : {}),
           ...(!secretAsk && input.answerMessageId
             ? { answerMessageId: input.answerMessageId }
             : {}),

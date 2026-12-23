@@ -215,7 +215,7 @@ worker and the web screen proxy must be able to reach pods in that namespace on 
 display ports from `6100` upward. Pods are ephemeral: the
 saved workspace is the persistence boundary, as with the remote providers. Kubernetes computers do
 not bill while running, so `COMPUTER_MAX_ACTIVE_MS` does not apply to them;
-`COMPUTER_MAX_ACTIVE_UNBILLED_MS` caps them when set.
+`COMPUTER_MAX_ACTIVE_UNBILLED_MS` limits how long passive viewing postpones idle checks.
 
 Kubernetes evicts a pod that writes more than its storage limit, and files changed since the last
 save are lost. The home, temporary files and caches all count, except a mounted home. Rakazo warns
@@ -389,7 +389,7 @@ one carrying another bot's id is never reused or deleted. Instances are ephemera
 one when it stops, and the saved workspace is the persistence boundary, copied in when a computer
 starts and saved back when it stops, as on Kubernetes. Only cache paths and the screen size are set
 in the instance environment. Incus computers do not bill while running, so
-`COMPUTER_MAX_ACTIVE_UNBILLED_MS` caps them when set.
+`COMPUTER_MAX_ACTIVE_UNBILLED_MS` limits how long passive viewing postpones idle checks.
 The first computer downloads the image into the project, which can take a few minutes.
 
 The instance's root disk and network come from the project's default profile. Screens use the
@@ -603,10 +603,11 @@ Detected background commands get up to two hours from the latest foreground acti
 window and leaves the uptime cap in effect. A timed Keep awake selection allows
 1, 4, 8 or 24 hours of billed uptime. The organization's usage allowance still applies.
 
-Docker, Kubernetes and Incus computers are capped only when `COMPUTER_MAX_ACTIVE_UNBILLED_MS` is set
-(off by default; minimum 60000), with the same exceptions, so an abandoned background command
-cannot keep one running for days. Like every cap, it needs idle sleep on: `SANDBOX_IDLE_MS=0`
-turns it off too. This-Mac computers are never capped. The next use resumes it.
+On Docker, Kubernetes and Incus, `COMPUTER_MAX_ACTIVE_UNBILLED_MS` limits how long passive viewing
+postpones idle checks (off by default, minimum 60000). User control, active runs, tracked background
+commands and desktop players reporting playback keep the computer awake. A bot releasing its
+computer to wait for input gets a full idle interval. Long-running commands can keep consuming
+resources until stopped. Setting `SANDBOX_IDLE_MS=0` disables automatic sleep. This-Mac computers are never capped. The next use resumes it.
 Asking for takeover restarts the idle timer, and on providers that do not bill while running the run
 also holds the computer for 30 minutes after asking, so the user can answer the push on
 the same open page.

@@ -3,7 +3,12 @@ vi.mock("../settings/ai-consent", () => ({ promptAiConsent: vi.fn() }));
 import { IDLE_TIMEOUT_MS, MAX_RPC_RESPONSE_BYTES } from "@rakazo/core";
 import * as SecureStore from "expo-secure-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { subscribeIncomingCallEvents, subscribeThread } from "./api-live.js";
+import {
+  subscribeIncomingCallEvents,
+  subscribeRosterSignals,
+  subscribeSessionInbox,
+  subscribeThread,
+} from "./api-live.js";
 
 vi.mock("../notifications/live-notifications.js", () => ({
   resumeLiveNotifications: vi.fn(async () => undefined),
@@ -23,6 +28,33 @@ describe("mobile thread subscription", () => {
     vi.restoreAllMocks();
     vi.mocked(SecureStore.getItemAsync).mockReset();
     vi.mocked(SecureStore.getItemAsync).mockResolvedValue("");
+  });
+
+  it("refreshes only the parked inbox for roster and run signals without active credentials", async () => {
+    const frames = ["heartbeat", "roster", "runs"]
+      .map((type) => "data: " + JSON.stringify({ json: { type } }) + "\n\n")
+      .join("");
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(frames));
+    vi.stubGlobal("fetch", fetch);
+    const refresh = vi.fn();
+    await subscribeSessionInbox(
+      { apiBase: "https://other.example.com", token: "parked", headers: {} },
+      "other",
+      refresh,
+      new AbortController().signal,
+    );
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledWith(
+      "https://other.example.com/rpc/notifications/subscribe",
+      expect.objectContaining({
+        credentials: "omit",
+        redirect: "error",
+        headers: expect.objectContaining({
+          authorization: "Bearer parked",
+          "x-rakazo-space-id": "other",
+        }),
+      }),
+    );
   });
 
   it("distinguishes a paused Space from lost thread access", async () => {
@@ -47,6 +79,21 @@ describe("mobile thread subscription", () => {
     await vi.advanceTimersByTimeAsync(IDLE_TIMEOUT_MS);
     await outcome;
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("retains a notification checkpoint without treating a heartbeat as a change", async () => {
+    const frame = 'data: {"json":{"type":"heartbeat","cursor":"checkpoint"}}\n\n';
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(frame));
+    vi.stubGlobal("fetch", fetch);
+    const read = vi.fn();
+    const resume = { cursor: "" };
+    for (let i = 0; i < 2; i++) {
+      await subscribeRosterSignals(read, new AbortController().signal, read, read, resume);
+    }
+    expect(JSON.parse(String(fetch.mock.calls[1]?.[1]?.body))).toEqual({
+      json: { cursor: "checkpoint" },
+    });
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("shares the bounded SSE transport for one account call stream", async () => {

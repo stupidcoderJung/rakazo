@@ -39,8 +39,7 @@ function backgroundWorkMaxActiveMs(): number {
 }
 
 /**
- * Uptime cap for providers that do not bill while running, so one abandoned background command
- * cannot hold a self-hosted computer and its memory for days. COMPUTER_MAX_ACTIVE_UNBILLED_MS
+ * After this uptime, passive viewers on self-hosted computers stop postponing idle checks. COMPUTER_MAX_ACTIVE_UNBILLED_MS
  * configures it; unset, 0, or an invalid value leaves it off.
  */
 export function unbilledComputerMaxActiveMs(): number {
@@ -80,10 +79,19 @@ export function idleState(
   const now = Date.now();
   const billed = sandbox.billsWhileRunning?.(ref) === true;
   const capped = activeLimitReached(sandbox, ref, computer.runningSince);
-  if (!billed || sandboxKindCapabilities(ref.kind).runsOnUserMachine)
-    return capped ? { phase: "restricted", reason: "active_limit" } : { phase: "inspect" };
+
   if (computer.awakeUntil && computer.awakeUntil.getTime() > now)
     return { phase: "held", reason: "keep_awake", until: computer.awakeUntil };
+  if (!billed) {
+    const until = new Date((computer.lastForegroundAt?.getTime() ?? 0) + sandboxIdleMs());
+    if (activeControl || until.getTime() > now)
+      return {
+        phase: "held",
+        reason: "user_input",
+        until: activeControl ? new Date(now + sandboxIdleMs()) : until,
+      };
+    return { phase: "inspect" };
+  }
   const last = computer.lastForegroundAt ?? computer.runningSince;
   if (activeControl && last && last.getTime() + sandboxIdleMs() > now)
     return {
@@ -128,4 +136,66 @@ export function loadComputer(prisma: Pick<PrismaClient, "computer">, computerId:
       updatedAt: true,
     },
   });
+}
+
+export function liveComputerExecutionLeases(prisma: PrismaClient, computerId: string, now: Date) {
+  return prisma.computerExecutionLease.findMany({
+    where: { computerId, expiresAt: { gt: now } },
+    select: { runId: true, fence: true },
+  });
+}
+
+/**
+ * A live execution lease means a run is using the computer, except the one a run waiting for
+ * takeover keeps for up to a day so no other bot takes its screen. Once the idle check has
+ * found that the waiting run no longer holds the computer, that lease must not hold it either.
+ * The fence lets a run that resumes in the meantime block the claim again.
+ */
+export async function noBlockingExecutionLease(
+  prisma: PrismaClient,
+  computerId: string,
+  now: Date,
+  protectRecentUse = false,
+) {
+  const leases = await liveComputerExecutionLeases(prisma, computerId, now);
+  const waiting =
+    leases.length === 0
+      ? []
+      : await prisma.run.findMany({
+          where: { id: { in: leases.map((lease) => lease.runId) }, status: "waiting_takeover" },
+          select: { id: true },
+        });
+  const heldForTakeover = leases.filter((lease) => waiting.some((run) => run.id === lease.runId));
+  return {
+    none: {
+      // Pausing for input expires the lease immediately. Its update time still marks use.
+      // Check in the claim so a release racing the idle job also gets a full idle window.
+      ...(protectRecentUse
+        ? {
+            OR: [
+              { expiresAt: { gt: now } },
+              { updatedAt: { gt: new Date(now.getTime() - sandboxIdleMs()) } },
+            ],
+          }
+        : { expiresAt: { gt: now } }),
+      ...(heldForTakeover.length > 0 ? { NOT: heldForTakeover } : {}),
+    },
+  };
+}
+
+/**
+ * Routine-triggered wakes have no human in chat about to send a follow-up, so suspend them
+ * shortly after the routine finishes instead of waiting the full interactive idle timeout.
+ */
+const DEFAULT_ROUTINE_SANDBOX_IDLE_MS = 60 * 1000;
+
+function routineSandboxIdleMs(): number {
+  const idle = sandboxIdleMs();
+  const raw = Number(process.env.ROUTINE_SANDBOX_IDLE_MS ?? DEFAULT_ROUTINE_SANDBOX_IDLE_MS);
+  const routine = Number.isFinite(raw) && raw >= 30_000 ? raw : DEFAULT_ROUTINE_SANDBOX_IDLE_MS;
+  return Math.min(routine, idle);
+}
+
+export function routineSleepNotAfter(now = Date.now()): Date {
+  return new Date(now + routineSandboxIdleMs());
 }

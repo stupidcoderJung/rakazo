@@ -50,6 +50,7 @@ import {
   readArchive,
   unreadable,
 } from "./account-import-archive.js";
+import { ImportedChatPrivacy } from "./account-import-chat-privacy.js";
 
 import { remapPageLinks, settleRunningHelpers } from "./account-import-blocks.js";
 
@@ -93,7 +94,7 @@ class SpaceImport {
   readonly seenPageVersions = new Set<string>();
   readonly artifacts = new Map<string, PendingArtifact>();
   readonly parentLinks: Array<{ botId: string; parentBotId: string }> = [];
-  readonly privateBots: string[] = [];
+  readonly chats = new ImportedChatPrivacy();
   /** The exporter's private chats and memory with a bot someone else made, which stay behind. */
   readonly leftOut = new Set<string>();
   readonly homes = new Map<string, string>();
@@ -323,12 +324,7 @@ class AccountImporter implements ArchiveSink {
         if (parentBotId)
           await prisma.bot.update({ where: { id: link.botId }, data: { parentBotId } });
       }
-      // Last, once the history from its shared days is written: a private bot hides that chat.
-      if (space.privateBots.length)
-        await prisma.bot.updateMany({
-          where: { id: { in: space.privateBots } },
-          data: { conversationMode: "private" },
-        });
+      await space.chats.write(prisma, { spaceId: space.spaceId, userId: this.actor.userId });
       if (space.boardId)
         await prisma.board.update({
           where: { id: space.boardId },
@@ -385,6 +381,7 @@ class AccountImporter implements ArchiveSink {
           });
         const thread = await prisma.thread.create({ data: { spaceId, groupId: id, userId } });
         space.groupThreads.set(record.id, thread.id);
+        space.chats.add(record, thread.id);
         return;
       }
       case "thread": {
@@ -629,6 +626,9 @@ class AccountImporter implements ArchiveSink {
             messageProvider: record.messageProvider,
             // The chat trigger and the watch are the only events an import carries, so only their
             // conditions come.
+            subscriptions: record.messageProvider
+              ? [{ kind: "chat", provider: record.messageProvider, ...record.eventFilters.chat }]
+              : [],
             eventFilters: {
               ...(record.messageProvider && record.eventFilters.chat
                 ? { chat: record.eventFilters.chat }
@@ -788,7 +788,7 @@ class AccountImporter implements ArchiveSink {
     });
     if (record.parentBotId)
       space.parentLinks.push({ botId: bot.id, parentBotId: record.parentBotId });
-    if (record.conversationMode === "private") space.privateBots.push(bot.id);
+    space.chats.add(record, thread.id, bot.id);
   }
 
   private async writeMessages(space: SpaceImport) {

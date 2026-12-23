@@ -39,6 +39,7 @@ import type {
   ProcessEvent,
   SandboxCapabilities,
   SandboxDestroyOptions,
+  SandboxStopOptions,
   SandboxStopResult,
   ScreenRequest,
   ScreenSession,
@@ -307,7 +308,7 @@ export interface SandboxProvider extends DevSandboxProviderMethods {
   stop(
     computer: ComputerRef,
     context: AdapterContext,
-    options?: { discardUnsaved?: boolean },
+    options?: SandboxStopOptions,
   ): Promise<SandboxStopResult>;
   /** Checks that the original provider connection can be resolved without starting the computer. */
   assertDestroyConnection?(computer: ComputerRef, signal: AbortSignal): Promise<void>;
@@ -398,6 +399,11 @@ export interface ManagedConnectorProvider
 }
 
 export interface MemoryStore {
+  /** Read the two shared prompt scopes together. Private member documents stay separate. */
+  readSharedContext?(
+    botId: string,
+    context: AdapterContext,
+  ): Promise<{ bot: MemorySnapshot; user: MemorySnapshot }>;
   describe(): AdapterDescriptor<MemoryCapabilities>;
   read(request: MemoryReadRequest, context: AdapterContext): Promise<MemorySnapshot>;
   search(request: MemorySearchRequest, context: AdapterContext): Promise<MemorySearchResult[]>;
@@ -646,6 +652,9 @@ export interface RealtimeFanout {
   describe(): AdapterDescriptor<{ distributed: boolean; push: boolean }>;
   publish(topic: string, payload: string): Promise<void>;
   subscribe(topic: string, onMessage: (payload: string) => void): Promise<() => Promise<void>>;
+  /** Ordered, content-free change signals since a known checkpoint. Missing history requires a full refresh. */
+  changeCursor?(): string | undefined;
+  changesSince?(cursor: string): { topic: string; payload: string }[] | undefined;
   watchConnection?(listener: (connected: boolean) => void): () => void;
   close(): Promise<void>;
 }

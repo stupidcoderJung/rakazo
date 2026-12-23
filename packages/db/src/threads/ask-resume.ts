@@ -1,32 +1,5 @@
+import type { LoginFieldInput } from "@rakazo/contracts";
 import { isConversationalRun } from "@rakazo/core";
-
-const CHOICE_ASK_CHECKPOINT_KIND = "choice_ask_v1";
-
-export function choiceAskCheckpoint(actions: Array<{ id: string; label: string }>): string {
-  return JSON.stringify({ kind: CHOICE_ASK_CHECKPOINT_KIND, actions });
-}
-
-export function resumeChoiceLabel(
-  selected: { id: string; label: string },
-  checkpoint: string | null | undefined,
-): string {
-  if (!checkpoint) return selected.label;
-  try {
-    const parsed = JSON.parse(checkpoint) as {
-      kind?: string;
-      actions?: Array<{ id?: unknown; label?: unknown }>;
-    };
-    if (parsed.kind !== CHOICE_ASK_CHECKPOINT_KIND || !Array.isArray(parsed.actions)) {
-      return selected.label;
-    }
-    const offered = parsed.actions.find((action) => action.id === selected.id);
-    return typeof offered?.label === "string" && offered.label.length > 0
-      ? offered.label
-      : selected.label;
-  } catch {
-    return selected.label;
-  }
-}
 
 /**
  * A conversational run's request and earlier answers stay in thread history, so its resumed
@@ -42,4 +15,28 @@ export function resumePrompt(
   return [run.task?.prompt.trim(), `${question.trim()}\nAnswer: ${answer}`]
     .filter(Boolean)
     .join("\n\n");
+}
+
+export interface AnswerRunInput {
+  approvalEffectId?: string;
+  /** A composer message already accepted in this transaction, never client-supplied. */
+  answerMessageId?: string;
+  spaceId: string;
+  threadId: string;
+  runId: string;
+  messageId: string;
+  answeredByUserId: string;
+  answer: string;
+  choiceIds?: string[];
+  /** Identifies a spoken answer as part of a live voice call. */
+  clientNonce?: string;
+  fields?: LoginFieldInput[];
+  /** A login card's answer from apps that predate `fields`; `answer` carries its password. */
+  username?: string;
+  /** Only for a login card: false uses the login for this run only instead of saving it. */
+  remember?: false;
+  /** Turns down a pending secret request; only the run's user can, and nothing is stored. */
+  dismiss?: boolean;
+  /** Ends an approval card nobody answered in time, as a deny the run is told expired. */
+  expired?: boolean;
 }

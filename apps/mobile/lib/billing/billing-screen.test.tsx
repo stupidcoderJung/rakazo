@@ -14,17 +14,28 @@ import { openFromSettingsSheet } from "../settings/settings-sheet";
 const mocks = vi.hoisted(() => ({
   selectedSpace: "space-1",
   focused: true,
+  session: { generation: 1, ready: 1 },
+  sessionChanged: new Set<() => void>(),
   locale: "en-US",
   rpc: vi.fn(),
   alert: vi.fn(),
   openAuthSessionAsync: vi.fn(async () => ({ type: "dismiss" })),
   platform: { OS: "ios" },
   openURL: vi.fn(),
+  /** Null in a build made before in-app purchases. */
+  storefront: null as string | null,
 }));
 vi.mock("../platform/app-version", () => ({ analyticsAppVersion: () => undefined }));
 vi.mock("../layout/side-insets", () => ({ useSideInsets: () => ({}) }));
 vi.mock("../i18n/i18n", () => ({ useDateLocale: () => mocks.locale }));
-vi.mock("./referral", () => ({ rememberReferral: vi.fn() }));
+vi.mock("./store-purchase", () => ({
+  storeLibrary: async () =>
+    mocks.storefront && {
+      initConnection: async () => true,
+      getStorefront: async () => mocks.storefront,
+    },
+}));
+vi.mock("./referral", () => ({ rememberReferral: vi.fn(), forgetReferrals: vi.fn() }));
 vi.mock("../settings/settings-sheet", () => ({ openFromSettingsSheet: vi.fn() }));
 vi.mock("expo-web-browser", () => ({ openAuthSessionAsync: mocks.openAuthSessionAsync }));
 vi.mock("expo-router", () => ({
@@ -44,7 +55,14 @@ vi.mock("../api/api", () => ({
     headers: spaceId ? { "x-rakazo-space-id": spaceId } : {},
   }),
 }));
-vi.mock("../api/session", () => ({ currentSessionGeneration: () => 1 }));
+vi.mock("../api/session", () => ({
+  currentReadySessionGeneration: () => mocks.session.ready,
+  currentSessionGeneration: () => mocks.session.generation,
+  subscribeSessionGeneration: (listener: () => void) => {
+    mocks.sessionChanged.add(listener);
+    return () => mocks.sessionChanged.delete(listener);
+  },
+}));
 vi.mock("../platform/app-foreground", () => ({ useAppForeground: () => true }));
 vi.mock("@expo/ui/community/menu", () => ({
   MenuView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -108,8 +126,10 @@ beforeEach(() => {
   queryClient.clear();
   mocks.selectedSpace = "space-1";
   mocks.focused = true;
+  mocks.session = { generation: 1, ready: 1 };
   mocks.locale = "en-US";
   mocks.platform.OS = "ios";
+  mocks.storefront = null;
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -149,6 +169,7 @@ it.each([
 });
 
 it("opens the portal once for a double tap and refreshes the status in the Space it opened in", async () => {
+  mocks.platform.OS = "android";
   const portal = deferred<{ url: string }>();
   mocks.rpc.mockImplementation(async (method: string) => {
     if (method === "billing/status") return status;
@@ -197,22 +218,26 @@ it("does not alert over another page when the status read fails after leaving", 
   expect(mocks.alert).not.toHaveBeenCalled();
 });
 
-it.each(["none", "trialing"])("hides web billing on Android with plan state %s", async (state) => {
-  mocks.platform.OS = "android";
-  mocks.rpc.mockImplementation(async (method: string) => {
-    if (method === "billing/status")
-      return {
-        ...status,
-        state,
-        access: state !== "none",
-        monthlyAmountCents: state === "none" ? null : 2000,
-      };
-    throw new Error(`Unexpected ${method}`);
-  });
-  await render();
-  expect(container.textContent).toContain("Available credits");
-  expect(container.querySelectorAll("button")).toHaveLength(0);
-});
+it.each(["none", "trialing"])(
+  "allows plans but hides top-ups on Android with plan state %s",
+  async (state) => {
+    mocks.platform.OS = "android";
+    mocks.rpc.mockImplementation(async (method: string) => {
+      if (method === "billing/status")
+        return {
+          ...status,
+          state,
+          access: state !== "none",
+          monthlyAmountCents: state === "none" ? null : 2000,
+        };
+      throw new Error(`Unexpected ${method}`);
+    });
+    await render();
+    expect(container.textContent).toContain("Available credits");
+    expect(container.textContent).toContain("Manage billing");
+    expect(container.textContent).not.toContain("Add credits");
+  },
+);
 
 it.each([
   [googlePlaySubscriptionsUrl("com.example.app"), true],
@@ -232,11 +257,11 @@ it.each([
   expect(mocks.openURL.mock.calls).toEqual(opens ? [[url]] : []);
 });
 
-it("lets Android owners choose a Play plan without offering web billing or top-ups", async () => {
+it("lets Android owners choose a plan even without a Play offer", async () => {
   mocks.platform.OS = "android";
   mocks.rpc.mockImplementation(async (method: string) => {
     if (method === "billing/status")
-      return { ...status, access: false, state: "none", storeBilling: "google-play" };
+      return { ...status, access: false, state: "none", hasCustomer: false };
     throw new Error(`Unexpected ${method}`);
   });
   await render();
@@ -246,3 +271,24 @@ it("lets Android owners choose a Play plan without offering web billing or top-u
   expect(openFromSettingsSheet).toHaveBeenCalledWith(expect.anything(), "/paywall?dismissible=1");
   expect(mocks.openAuthSessionAsync).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["USA", true],
+  ["DEU", false],
+] as const)(
+  "keeps plan changes available on the %s storefront with web extras enabled: %s",
+  async (storefront, web) => {
+    mocks.storefront = storefront;
+    mocks.rpc.mockImplementation(async (method: string) => {
+      if (method === "billing/status") return status;
+      throw new Error(`Unexpected ${method}`);
+    });
+    await render();
+    await vi.waitFor(() => expect(queryClient.getQueryData(["web-checkout"])).toBe(web));
+    await act(async () => {});
+    expect(container.textContent).toContain("Change plan");
+    expect(container.textContent?.includes("Add credits")).toBe(web);
+    // An existing web subscriber can still cancel or fix a card anywhere.
+    expect(container.textContent).toContain("Manage billing");
+  },
+);
