@@ -216,7 +216,7 @@ export default function ModelConnection() {
 
   function selectModel(id: string) {
     setModelId(id);
-    setThinkingLevel(null);
+    form.setThinkingLevel(null);
   }
 
   const modelsForProvider = catalog.filter((entry) => entry.provider === provider);

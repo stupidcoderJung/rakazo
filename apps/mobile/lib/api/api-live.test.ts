@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   subscribeIncomingCallEvents,
   subscribeRosterSignals,
+  subscribeSessionInbox,
   subscribeThread,
 } from "./api-live.js";
 
@@ -27,6 +28,33 @@ describe("mobile thread subscription", () => {
     vi.restoreAllMocks();
     vi.mocked(SecureStore.getItemAsync).mockReset();
     vi.mocked(SecureStore.getItemAsync).mockResolvedValue("");
+  });
+
+  it("refreshes only the parked inbox for roster and run signals without active credentials", async () => {
+    const frames = ["heartbeat", "roster", "runs"]
+      .map((type) => "data: " + JSON.stringify({ json: { type } }) + "\n\n")
+      .join("");
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response(frames));
+    vi.stubGlobal("fetch", fetch);
+    const refresh = vi.fn();
+    await subscribeSessionInbox(
+      { apiBase: "https://other.example.com", token: "parked", headers: {} },
+      "other",
+      refresh,
+      new AbortController().signal,
+    );
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledWith(
+      "https://other.example.com/rpc/notifications/subscribe",
+      expect.objectContaining({
+        credentials: "omit",
+        redirect: "error",
+        headers: expect.objectContaining({
+          authorization: "Bearer parked",
+          "x-rakazo-space-id": "other",
+        }),
+      }),
+    );
   });
 
   it("distinguishes a paused Space from lost thread access", async () => {

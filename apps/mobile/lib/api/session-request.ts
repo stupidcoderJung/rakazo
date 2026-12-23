@@ -43,22 +43,21 @@ export async function requestAsSession<T>(
       "Request timed out",
     );
     // Native fetch can follow redirects; only the requested endpoint itself confirms delivery.
-    if (response.url) {
-      const requested = new URL(url);
-      const answered = new URL(response.url);
-      if (
-        answered.origin !== requested.origin ||
-        answered.pathname.replace(/\/$/, "") !== requested.pathname
-      ) {
-        return null;
-      }
-    } else if (response.redirected) {
-      return null;
-    }
+    if (!matchesSessionEndpoint(response, url)) return null;
     return await read(response, controller.signal);
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+export function matchesSessionEndpoint(response: Response, url: string) {
+  if (!response.url) return !response.redirected;
+  const requested = new URL(url);
+  const answered = new URL(response.url);
+  return (
+    answered.origin === requested.origin &&
+    answered.pathname.replace(/\/$/, "") === requested.pathname
+  );
 }

@@ -1,8 +1,11 @@
 import { useLingui } from "@lingui/react/macro";
+import { abortableDelay, refreshQueriesAfterSignal, retryDelayMs } from "@rakazo/core";
+import type { QueryFilters } from "@tanstack/react-query";
 import { useQueries } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { Text } from "react-native";
 import { currentApiBase, readSessionInbox } from "../../lib/api/api";
+import { subscribeSessionInbox } from "../../lib/api/api-live";
 import { inboxAccountTitle, otherAccounts } from "../../lib/api/server-menu";
 import type { ParkedAccount } from "../../lib/api/server-sessions";
 import {
@@ -17,6 +20,7 @@ import { useSnoozeClock } from "../../lib/inbox/use-snooze-clock";
 import { native, useThemedStyles } from "../../lib/native/native";
 import { useAppForeground } from "../../lib/platform/app-foreground";
 import { useAllAccounts } from "../../lib/preferences/all-accounts";
+import { queryClient } from "../../lib/query/query";
 import { accountServer, useAccountSwitching } from "./account-switching";
 import { BotRow, GroupRow, SelectedChatContext } from "./inbox-rows";
 import { createInboxStyles } from "./inbox-styles";
@@ -44,6 +48,46 @@ export function listRowKey(row: ListRow) {
     : inboxItemKey(row);
 }
 
+function inboxKey(account: ParkedAccount) {
+  return ["parked-inbox", account.apiBase, account.userId, account.leftAt];
+}
+
+async function followInbox(account: ParkedAccount, signal: AbortSignal) {
+  let delay = 1000;
+  while (!signal.aborted) {
+    let failure: unknown;
+    try {
+      const kept = await loadServerSession(account.apiBase, account.userId);
+      if (signal.aborted || !kept.ok || !kept.value || !parkedAccounts().includes(account)) return;
+      const { token, spaceId } = kept.value;
+      await subscribeSessionInbox(
+        { ...accountServer(account), token },
+        spaceId,
+        () => {
+          if (signal.aborted || !parkedAccounts().includes(account)) return;
+          delay = 1000;
+          void refreshQueriesAfterSignal<QueryFilters>(queryClient, {
+            queryKey: inboxKey(account),
+            exact: true,
+          });
+        },
+        signal,
+      );
+    } catch (error) {
+      if (
+        signal.aborted ||
+        (error instanceof Error &&
+          "status" in error &&
+          (error.status === 401 || error.status === 403))
+      )
+        return;
+      failure = error;
+    }
+    await abortableDelay(retryDelayMs(failure, delay), signal);
+    delay = Math.min(30000, delay * 2);
+  }
+}
+
 async function loadInbox(account: ParkedAccount) {
   const kept = await loadServerSession(account.apiBase, account.userId);
   if (!kept.ok || !kept.value || !parkedAccounts().includes(account)) return null;
@@ -62,9 +106,16 @@ export function useAccountInboxes(enabled: boolean, visible: boolean, activeSpac
   const others = enabled && showAll ? otherAccounts(current, active, parked) : [];
   const foreground = useAppForeground();
   const switching = useAccountSwitching(current, active);
+  useEffect(() => {
+    if (!enabled || !showAll || !visible || !foreground) return;
+    const controller = new AbortController();
+    for (const account of otherAccounts(current, active, parked))
+      void followInbox(account, controller.signal);
+    return () => controller.abort();
+  }, [enabled, showAll, visible, foreground, current, active, parked]);
   const results = useQueries({
     queries: others.map((account) => ({
-      queryKey: ["parked-inbox", account.apiBase, account.userId, account.leftAt],
+      queryKey: inboxKey(account),
       queryFn: () => loadInbox(account),
       enabled: visible && foreground,
       staleTime: 0,

@@ -32,6 +32,8 @@ import type { ApiRequestContext } from "./api";
 import { captureApiRequestContext, currentApiBase, httpError, noteServerReachable } from "./api";
 import { fetchServer } from "./server-headers";
 import { currentSessionGeneration } from "./session";
+import type { SessionRequest } from "./session-request";
+import { clientBuild, matchesSessionEndpoint } from "./session-request";
 
 type ThreadEvent = {
   id?: string;
@@ -282,7 +284,59 @@ async function subscribeRpcEvents<Event = ThreadEvent>(
     } else cancelResponseBody(res);
     throw refusal();
   }
-  const reader = res.body.getReader();
+  return readEvents(res.body, signal, read, onEvent, current, onClose, () =>
+    noteServerReachable(false),
+  );
+}
+
+export async function subscribeSessionInbox(
+  record: SessionRequest,
+  spaceId: string,
+  refresh: () => void,
+  signal: AbortSignal,
+) {
+  const url = record.apiBase + "/rpc/notifications/subscribe";
+  const res = await fetch(url, {
+    method: "POST",
+    credentials: "omit",
+    redirect: "error",
+    signal,
+    headers: {
+      ...clientBuild.headers(),
+      ...record.headers,
+      "content-type": "application/json",
+      accept: "text/event-stream",
+      origin: "rakazo://",
+      authorization: "Bearer " + record.token,
+      ...(spaceId ? { "x-rakazo-space-id": spaceId } : {}),
+    },
+    body: JSON.stringify({ json: {} }),
+  });
+  if (!matchesSessionEndpoint(res, url) || !res.ok || !res.body) {
+    cancelResponseBody(res);
+    throw httpError("Inbox subscription failed", res);
+  }
+  return readEvents(
+    res.body,
+    signal,
+    threadEventFrame,
+    (event) => {
+      if (event.type === "roster" || event.type === "runs") refresh();
+    },
+    () => !signal.aborted,
+  );
+}
+
+async function readEvents<Event>(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+  read: (json: ThreadEvent) => Event | null,
+  onEvent: (event: Event) => void,
+  current: () => boolean,
+  onClose: () => void = () => {},
+  unreachable?: () => void,
+) {
+  const reader = body.getReader();
   let finished = false;
   try {
     const decoder = new TextDecoder();
@@ -331,8 +385,7 @@ async function subscribeRpcEvents<Event = ThreadEvent>(
       let onAbort: (() => void) | undefined;
       const read = await Promise.race([
         reader.read().catch((error) => {
-          if (current() && !signal.aborted && isServerUnreachable(error))
-            noteServerReachable(false);
+          if (current() && !signal.aborted && isServerUnreachable(error)) unreachable?.();
           throw error;
         }),
         new Promise<"idle" | "aborted">((resolve) => {
