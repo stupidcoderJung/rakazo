@@ -503,13 +503,14 @@ describe("posting into a group from outside it", () => {
 describe("a member's private chat", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("sends nothing to a group, a group's bot or a connected agent", async () => {
+  it("sends nothing to a group, a connected agent or a Space event subscriber", async () => {
     const { ctx } = context("computer-team");
     const privateCtx = { ...ctx, privateMemberUserId: "user-1" } as RunContext;
     for (const [name, args] of [
       ["message_group", { bot_id: undefined, group_id: "g" }],
       ["message_group", { group_id: "g" }],
       ["message_agent", { group_id: "g" }],
+      ["emit_event", { topic: "private.note", data: { note: "private" } }],
     ] as const) {
       const result = await messagingTools[name]!(privateCtx, callWith(name, { ...args }));
       expect(result).toEqual({ error: expect.stringContaining("Nothing was sent.") });

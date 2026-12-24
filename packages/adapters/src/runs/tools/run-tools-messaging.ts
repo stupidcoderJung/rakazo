@@ -435,6 +435,7 @@ export const messagingTools: ToolHandlers = {
     });
   },
   async emit_event(ctx, call) {
+    if (ctx.privateMemberUserId) return call.finish({ error: PRIVATE_CHAT_STAYS });
     const { deps, run, bot } = ctx;
     const result = await emitSpaceEvent(
       deps,

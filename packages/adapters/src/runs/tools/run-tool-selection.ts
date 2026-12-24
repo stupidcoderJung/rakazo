@@ -213,6 +213,7 @@ export function offersAgentConnectionTools(options: {
 
 /** Tools that would carry a private chat's words into a place other members read. */
 export const PRIVATE_CHAT_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
+  "emit_event",
   "message_group",
   "spawn_bot",
   "ticket_create",
