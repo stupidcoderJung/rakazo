@@ -183,16 +183,20 @@ export const ROUTINE_EARLIER_RESULTS = 2;
 /**
  * How much of the chat a run reads. A routine that runs in its chat reads all of it; one that runs
  * alongside reads its latest messages and its own earlier results. A creation intro and a check-in
- * read none.
+ * read none. An owner-computer routine only reads the chat when explicitly run in it.
  */
-export function runHistoryReach(run: {
-  trigger: string;
-  routine?: { inChat: boolean } | null;
-}): HistoryReach {
+export function runHistoryReach(
+  run: {
+    trigger: string;
+    routine?: { inChat: boolean } | null;
+  },
+  ownerComputerRoutine: boolean,
+): HistoryReach {
   if (run.trigger === "created") return "none";
   if (run.trigger !== "routine") return "all";
   if (!run.routine) return "none";
-  return run.routine.inChat ? "all" : "recent";
+  if (run.routine.inChat) return "all";
+  return ownerComputerRoutine ? "none" : "recent";
 }
 
 /** A routine tracks items only in its bot's own chat: the shared one or a member's private one. */
@@ -267,7 +271,7 @@ export async function loadRunRecords(
   const unknownChannelSourceId =
     messagingChannelRun && !channelId ? messagingSource?.id : undefined;
   const ownerComputerRoutine = await routineRunUsesOwnerComputer(deps.prisma, run);
-  const historyReach = runHistoryReach(run);
+  const historyReach = runHistoryReach(run, ownerComputerRoutine);
   // Skip fetching and decrypting toolHistory whenever the trigger or channel already rules out replay.
   const mayReplayToolHistory = runReplaysToolHistory(run.trigger, {
     fromUser: true,
@@ -284,11 +288,12 @@ export async function loadRunRecords(
     // Two members are enough to tell a shared Space from a personal one.
     include: { space: { select: { memberships: { select: { id: true }, take: 2 } } } },
   });
-  const historyLimit = ownerComputerRoutine
-    ? 0
-    : historyReach === "recent"
-      ? ROUTINE_RECENT_MESSAGES
-      : LEGACY_HISTORY_WINDOW_SIZE;
+  const historyLimit =
+    ownerComputerRoutine && historyReach === "none"
+      ? 0
+      : historyReach === "recent"
+        ? ROUTINE_RECENT_MESSAGES
+        : LEGACY_HISTORY_WINDOW_SIZE;
   const historyGroupTurn =
     run.trigger === BACKGROUND_HELPER_TRIGGER
       ? undefined

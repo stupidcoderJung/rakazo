@@ -5,6 +5,7 @@ import {
   connectRun,
   isContiguousAfterCursor,
   isFreshChat,
+  runHistoryReach,
   tracksRoutineItemsIn,
 } from "./run-assembly-records.js";
 
@@ -158,4 +159,11 @@ describe("skipping already-compacted history rows", () => {
     expect(isContiguousAfterCursor([{ seq: 152 }, { seq: 151 }], 149)).toBe(false);
     expect(isContiguousAfterCursor([{ seq: 153 }, { seq: 151 }, { seq: 150 }], 149)).toBe(false);
   });
+});
+
+it("only includes chat history for owner-computer routines explicitly running in chat", () => {
+  const routine = (inChat: boolean) => ({ trigger: "routine", routine: { inChat } });
+  expect(runHistoryReach(routine(true), true)).toBe("all");
+  expect(runHistoryReach(routine(false), true)).toBe("none");
+  expect(runHistoryReach(routine(false), false)).toBe("recent");
 });
