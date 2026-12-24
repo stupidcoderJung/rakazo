@@ -50,7 +50,6 @@ import { imagePartCount } from "../context/context-pruning.js";
 import type { RuntimeContextDecision } from "../context/runtime-context.js";
 import type { RejectedProviderRequest } from "../provider-request-shape.js";
 import { attachRejectedRequests } from "../provider-request-shape.js";
-import { fallbackSystemPrompt } from "../runtime.prompt.js";
 import { withoutThinkingFrom } from "../thinking-signatures.js";
 import {
   boundedInRunCheckpoint,
@@ -86,13 +85,7 @@ import {
   fallbackAwareModelStream,
   MAX_SELF_RECOVERIES_PER_RUN,
 } from "./pi-runtime-fallback.js";
-import {
-  isHistoryReply,
-  resumedHistory,
-  toHistory,
-  toPiImages,
-  withoutSteeringMessages,
-} from "./pi-runtime-history.js";
+import { isHistoryReply, resumedHistory, toHistory, toPiImages } from "./pi-runtime-history.js";
 import type { RuntimeModelTarget } from "./pi-runtime-models.js";
 import {
   cardOutputCeiling,
@@ -103,12 +96,13 @@ import {
   sameModelTarget,
   thinkingLevelFor,
 } from "./pi-runtime-models.js";
-import type { PiSessionHandle, PiSessionRecorder } from "./pi-session.js";
+import { preparePiTurn } from "./pi-runtime-turn.js";
+import type { PiSessionRecorder } from "./pi-session.js";
 import { PiJsonlSessionRecorder } from "./pi-session.js";
-import { turnSteering } from "./pi-steering.js";
 import { createTurnContext } from "./pi-turn-context.js";
 import { conversationSessionId, reliableModelStream } from "./stream/pi-runtime-stream.js";
 import { withPiThinkingActivity } from "./stream/pi-thinking-activity.js";
+import { RunChecklist } from "./tools/checklist.js";
 import {
   COMPUTER_MODE_TOOLS,
   computerTarget,
@@ -119,19 +113,18 @@ import {
 } from "./tools/pi-runtime-computer-mode.js";
 import type { ToolCallBudget, ToolHost } from "./tools/pi-runtime-tools.js";
 import {
-  agentToolDefinitions,
   createQueue,
   maxToolCallsPerTurn,
   redactAskUserDetailInMessage,
   releaseToolCallBudget,
-  toAgentTools,
   toolCallBudgetExceededMessage,
   toolCallBudgetFor,
   WRAP_UP_STOPPED_NOTE,
 } from "./tools/pi-runtime-tools.js";
 import { describeToolActivity } from "./tools/tool-activity.js";
 import { turnBudget } from "./tools/turn-budget.js";
-import { omitRunContent, withPiTelemetry } from "./usage/pi-telemetry.js";
+import { effectivePiCacheRetention } from "./usage/pi-cache-retention.js";
+import { withPiTelemetry } from "./usage/pi-telemetry.js";
 import { observedPiStream } from "./usage/pi-usage.js";
 
 const MAX_REJECTED_REQUESTS = 5;
@@ -328,6 +321,10 @@ export class PiAgentRuntime implements AgentRuntime {
         let lastAssistantText = streamed;
         let assistantTextStart = 0;
         const host: ToolHost = {
+          checklist:
+            request.checklist && (!saved || saved.checklist)
+              ? new RunChecklist(saved?.checklist)
+              : undefined,
           queue,
           context,
           modelFetch: this.modelFetch,
@@ -351,102 +348,28 @@ export class PiAgentRuntime implements AgentRuntime {
           steersBudgetWarning: true,
         };
         resumeHost = host;
-        const allTools = toAgentTools(toolDefs, host);
-        const toolsByAgentName = agentToolDefinitions(toolDefs, request.botId);
-        // Replayed calls to tools the model no longer has say so in their results.
-        const offeredToolNames = new Set(allTools.map((tool) => tool.name));
-        // Tools the run can call but does not list are reached through use_tool, and replay so.
-        const deferredToolNames = new Set(
-          [...toolsByAgentName.keys()].filter((name) => !offeredToolNames.has(name)),
-        );
-        let tools = allTools;
-        const seenSteeringIds: string[] = [];
-        const initialSteering = request.claimSteering ? await request.claimSteering([]) : [];
-        let hasCurrentImages = Boolean(
-          request.currentRunRequiresImageInput ||
-            (request.currentTurnImages?.length && !request.currentTurnImageFileFallback) ||
-            initialSteering.some((item) => item.images?.length && !item.imageFileFallback),
-        );
-        seenSteeringIds.push(...initialSteering.map((item) => item.id));
-        // A computer-mode checkpoint was written by the computer model; keep its thinking.
-        const restored = request.turnCheckpoint
-          ? restoreTurnCheckpoint(
-              request.turnCheckpoint,
-              mode === "computer" && computer ? computer.model : model,
-            )
-          : undefined;
-        // The history messages this turn's transcript stands for: its prompt and its steering.
-        // A steering continuation's source is also one of its steering messages.
-        let turnMessageIds =
-          request.sourceMessageId &&
-          (!restored || restored.turnMessageIds?.[0] === request.sourceMessageId)
-            ? new Set([
-                request.sourceMessageId,
-                ...(restored?.turnMessageIds ?? []),
-                ...initialSteering.map((item) => item.messageId),
-              ])
-            : undefined;
+        const prepared = await preparePiTurn(host, this.sessionRecorder);
+        const {
+          allTools,
+          toolsByAgentName,
+          offeredToolNames,
+          deferredToolNames,
+          seenSteeringIds,
+          initialSteering,
+          restored,
+          history,
+          representedHistoryIds,
+          prompt,
+          initialPrompt,
+          steeringText,
+          midTurn,
+          systemPrompt,
+          piSession,
+        } = prepared;
+        let { hasCurrentImages, turnMessageIds } = prepared;
         let currentPrompt: string | undefined;
-        if (restored?.foundConnectorTools)
-          host.foundConnectorTools = new Map(restored.foundConnectorTools);
-        const history =
-          restored?.messages ??
-          toHistory(
-            withoutSteeringMessages(request.history, initialSteering),
-            request.prompt,
-            request.sourceMessageId,
-            offeredToolNames,
-            deferredToolNames,
-          );
-        const representedHistoryIds = new Set(
-          restored
-            ? (restored.historyMessageIds ??
-                history.flatMap((message) => {
-                  const id = (message as Message & { rakazoMessageId?: string }).rakazoMessageId;
-                  return id ? [id] : [];
-                }))
-            : [
-                ...request.history.flatMap((message) => (message.id ? [message.id] : [])),
-                ...(request.sourceMessageId ? [request.sourceMessageId] : []),
-                ...initialSteering.map((item) => item.messageId),
-              ],
-        );
-        const steering = turnSteering(request, initialSteering);
-        const { prompt, initialPrompt, steeringText, midTurn } = steering;
-        const systemPrompt =
-          restored?.systemPrompt ??
-          (request.instructions ||
-            fallbackSystemPrompt(toolDefs.some((tool) => tool.name === "computer_observe")));
+        let tools = allTools;
         const thinkingLevel = thinkingLevelFor(model, request.model.thinkingLevel);
-        let piSession: PiSessionHandle | undefined;
-        // Never write an unscoped transcript. Production requests carry userId;
-        // callers without an authenticated context simply skip optional recording.
-        if (this.sessionRecorder && context?.userId && !omitRunContent(request)) {
-          try {
-            piSession = await this.sessionRecorder.start({
-              runId: request.runId,
-              threadId: request.threadId,
-              botId: request.botId,
-              userId: context.userId,
-              traceId: context?.traceId,
-              // A resumed computer-mode turn starts on the computer model.
-              provider: host.activeModel.model.provider,
-              model: host.activeModel.model.id,
-              thinkingLevel: thinkingLevelFor(
-                host.activeModel.model,
-                host.activeModel.config.thinkingLevel,
-              ),
-              systemPrompt,
-              initialMessages: history.map(withoutSavedToolEvidence),
-            });
-          } catch (error) {
-            getLogger().warn("Pi session recording could not start", {
-              runId: request.runId,
-              error,
-            });
-          }
-        }
-
         const turnContext = createTurnContext(host, () => activeStreamTarget, saved?.cacheProof);
         const { prepareContext, wireContext, usageHooks, contextPolicyFor } = turnContext;
         // The idle watchdog may clone a terminal message, preserving its content array. Each
@@ -500,6 +423,7 @@ export class PiAgentRuntime implements AgentRuntime {
           if (steering.length === 0) return [];
           seenSteeringIds.push(...steering.map((item) => item.id));
           for (const item of steering) {
+            if (item.origin === "user") host.checklist?.clear();
             representedHistoryIds.add(item.messageId);
             turnMessageIds?.add(item.messageId);
           }
@@ -597,7 +521,11 @@ export class PiAgentRuntime implements AgentRuntime {
                     },
                   );
                 },
-                target.config.cacheCapabilities?.retentionMode,
+                effectivePiCacheRetention(
+                  target.model,
+                  target.config.cacheCapabilities?.retentionMode,
+                  request.preferLongAnthropicCache,
+                ),
                 () => request.onResponseStage?.("model_fetch"),
               ),
               setThinking,
@@ -806,7 +734,8 @@ export class PiAgentRuntime implements AgentRuntime {
             if (turn.toolResults.length > 0 && !signal.aborted) {
               const next = budget.afterTools();
               if (next?.action === "end") return next;
-              if (next) agent.steer({ role: "user", content: next.content, timestamp: Date.now() });
+              const content = next?.content ?? host.checklist?.reminder(host.toolCallBudget.count);
+              if (content) agent.steer({ role: "user", content, timestamp: Date.now() });
             }
             // Steered, so the output reaches the next model request like a tool result. A
             // follow-up waits until the model stops and then costs one model turn each.
@@ -1052,7 +981,11 @@ export class PiAgentRuntime implements AgentRuntime {
             turnMessageIds,
             foundConnectorTools: host.foundConnectorTools,
           });
-          return { ...checkpoint, cacheProof: turnContext.policy.checkpointProof() };
+          return {
+            ...checkpoint,
+            checklist: host.checklist?.state,
+            cacheProof: turnContext.policy.checkpointProof(),
+          };
         };
         host.captureCheckpoint = async (toolCallId, executionId) => {
           if (!request.onCheckpoint) return;
@@ -1099,6 +1032,16 @@ export class PiAgentRuntime implements AgentRuntime {
           streamed += text;
           queue.push({ type: "text", text });
         };
+        let heldDraft = "";
+        let checklistFollowUp = false;
+        const canContinueChecklist = () =>
+          host.checklist?.canContinue &&
+          !host.pausePending &&
+          !terminatedReply &&
+          !signal.aborted &&
+          !host.toolCallBudget.exceeded &&
+          (!host.toolCallBudget.limit || host.toolCallBudget.count < host.toolCallBudget.limit) &&
+          !request.wrapUpAfterToolCalls;
         let toolWorkPendingFinal = false;
         // Text streamed before this point is tool-turn narration. Only text after
         // it counts as the final reply, including when the completed message omits it.
@@ -1155,6 +1098,7 @@ export class PiAgentRuntime implements AgentRuntime {
             queue.push({ type: "progress", text: step, activity: true });
           }
           if (event.type === "message_start" && event.message.role === "assistant") {
+            heldDraft = "";
             host.modelResponses = (host.modelResponses ?? 0) + 1;
             currentMessageStreamed = "";
             // A later assistant turn supersedes a terminating result's carried reply,
@@ -1191,6 +1135,11 @@ export class PiAgentRuntime implements AgentRuntime {
                 toolActivityShowing = false;
                 queue.push({ type: "progress", text: "", activity: true });
               }
+              // Hold a possible early answer until we know whether the checklist needs another pass.
+              if (!joinCutReply && canContinueChecklist()) {
+                heldDraft += delta;
+                return;
+              }
               currentMessageStreamed += delta;
               if (joinCutReply) {
                 if (appendContinuation(joinCutReply, delta)) releaseJoin();
@@ -1201,6 +1150,10 @@ export class PiAgentRuntime implements AgentRuntime {
             }
           }
           if (event.type === "turn_end") {
+            if (checklistFollowUp) {
+              checklistFollowUp = false;
+              return;
+            }
             if (checkpointPhase !== "idle") return;
             const messageText =
               event.message.role === "assistant" ? assistantText(event.message) : "";
@@ -1245,6 +1198,29 @@ export class PiAgentRuntime implements AgentRuntime {
           if (event.type === "message_end" && event.message.role === "assistant") {
             const text = assistantText(event.message);
             if (checkpointMessageEnd) return;
+            if (
+              event.message.stopReason === "stop" &&
+              !messageHasToolCall(event.message) &&
+              !joinCutReply &&
+              !limitContinuation &&
+              !fallbackState.cutReplies?.has(event.message.content) &&
+              canContinueChecklist()
+            ) {
+              const content = host.checklist?.continue();
+              if (content) {
+                checklistFollowUp = true;
+                agent.followUp({ role: "user", content, timestamp: Date.now() });
+                return;
+              }
+            }
+
+            if (heldDraft && messageHasToolCall(event.message)) {
+              const draft = text || heldDraft;
+              streamed += draft;
+              currentMessageStreamed = draft;
+              queue.push({ type: "text", text: draft });
+            }
+
             // The completed text can hold more of a continuation than arrived as deltas, so its
             // repeat of the cut reply is judged on all of it.
             if (
@@ -1454,6 +1430,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 // Messages this run took up mid-turn stay its steering until it ends, and the
                 // saved turn may already hold them.
                 if (representedHistoryIds.has(item.messageId)) continue;
+                if (item.origin === "user") host.checklist?.clear();
                 representedHistoryIds.add(item.messageId);
                 const images = toPiImages(item.images);
                 agent.state.messages.push({

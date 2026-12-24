@@ -4,6 +4,7 @@ import { linuxComputerBrowsers, raw } from "../../../computers/computer-provider
 
 export const daytonaComputer: ComputerProviderDefinition = {
   capabilities: {
+    refNamesLatestDisk: true,
     browsers: linuxComputerBrowsers,
     terminal: true,
     inPlaceUpdate: true,

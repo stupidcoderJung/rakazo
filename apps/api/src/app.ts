@@ -169,7 +169,6 @@ import { desktopSsoRoutes } from "./telemetry/desktop-sso.js";
 import { monitoringRoutes } from "./telemetry/monitoring.js";
 import { mountWebhookHttpRoutes } from "./webhooks/webhook.js";
 
-// A stop that hands runs back is allowed 30 seconds before the process is killed.
 const REQUEST_DRAIN_MS = 20_000;
 
 export interface AppHandles extends AppLifecycle {
@@ -364,7 +363,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
     ? createBillingService({
         prisma,
         provider: billingProvider,
-        experiments,
         stores,
         seatBackups: Boolean(seatPool),
         sandbox,

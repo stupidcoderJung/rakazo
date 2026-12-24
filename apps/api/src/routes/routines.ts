@@ -1,13 +1,11 @@
 import { ORPCError } from "@orpc/server";
 import { routineJobKey, routineWakeupJob } from "@rakazo/adapter-kit";
 import {
-  botsWithEventRoutines,
   captureRoutineCreated,
   eventFiltersAfterUpdate,
   firstWatchCheck,
   hasRoutineEvents,
   isMcpEventRetryable,
-  listAgentSkillRecords,
   lockOwnerComputerApproval,
   McpEventRequestError,
   ownerComputerRefusal,
@@ -34,14 +32,17 @@ import {
 } from "@rakazo/adapters";
 import type { Actor, PageRoutineAction, RoutineWatch } from "@rakazo/contracts";
 import {
+  botAllowsUserComputer,
   canonicalPiProviderId,
+  hasSpaceEventSubscriptions,
   legacyRoutineFromSubscriptions,
+  mergeSubscriptionsWithLegacy,
   ROUTINE_TRIGGER_REQUIRED,
   RoutineEmailSendersSchema,
   RoutineEventFiltersSchema,
+  RoutineSubscriptionsSchema,
   routineEventFiltersIssue,
   routineWatchNarrowable,
-  subscriptionsFromLegacyRoutine,
 } from "@rakazo/contracts";
 import {
   ACTIVE_RUN_STATUSES,
@@ -142,47 +143,36 @@ export function routinesRoutes(ctx: RouterContext) {
     userId: string;
     botId: string;
     botUserId: string;
+    botDisabledBuiltinTools: readonly string[] | undefined;
     threadId: string | null;
     prompt: string | undefined;
-    inChat: boolean;
-    watch: RoutineWatch | null;
-    eventTriggered: boolean;
   }): Promise<string> {
     const { prompt } = routine;
     if (prompt === undefined || !(await deps.userDevices?.pairedSince(routine.userId))) {
       throw new ClientError("BAD_REQUEST", "This routine can't use your computer.");
     }
-    const [otherEventRoutines, thread, skills] = await Promise.all([
-      botsWithEventRoutines(deps.prisma, [routine.botId], routine.id),
-      routine.threadId
-        ? deps.prisma.thread.findUnique({
-            where: { id: routine.threadId },
-            select: { groupId: true },
-          })
-        : null,
-      listAgentSkillRecords(deps.prisma, routine),
-    ]);
-    const fingerprint = routineComputerFingerprint(prompt, skills);
+    const thread = routine.threadId
+      ? await deps.prisma.thread.findUnique({
+          where: { id: routine.threadId },
+          select: { groupId: true },
+        })
+      : null;
+    const fingerprint = routineComputerFingerprint(prompt);
     const refused = ownerComputerRefusal({
       ownerId: routine.userId,
       userId: routine.userId,
       botUserId: routine.botUserId,
-      inChat: routine.inChat,
-      watch: routine.watch,
       groupThread: Boolean(thread?.groupId),
-      botEventRoutines: routine.eventTriggered || otherEventRoutines.size > 0,
+      botAllowsComputer: botAllowsUserComputer(routine.botDisabledBuiltinTools),
       current: fingerprint,
     });
-    if (refused === "event_routines") {
+    if (refused === "bot_disabled") {
       throw new ClientError(
         "BAD_REQUEST",
-        "A bot with webhook, email, git or chat app triggers can't use your computer.",
+        "This bot doesn't have permission to use your computer.",
       );
     }
-    if (refused === "text_changed") {
-      throw new ClientError("BAD_REQUEST", "A routine that uses a skill can't use your computer.");
-    }
-    if (refused || !fingerprint) {
+    if (refused) {
       throw new ClientError("BAD_REQUEST", "This routine can't use your computer.");
     }
     return fingerprint;
@@ -358,14 +348,17 @@ export function routinesRoutes(ctx: RouterContext) {
         const bot = await repos.getBot(context.actor, input.botId);
         await assertCanChangeBot(deps.prisma, context.actor, bot, { ignorePrivateMode: true });
         const events = resolveCreateRoutineEvents(input);
-        // Webhook, GitHub, and email deliveries run as the bot's creator and select only their routines.
+        // Webhook, GitHub, email, and Space event deliveries run as the bot's creator and select only their routines.
         if (
-          (events.webhookEnabled || events.githubEnabled || events.emailSenders) &&
+          (events.webhookEnabled ||
+            events.githubEnabled ||
+            events.emailSenders ||
+            hasSpaceEventSubscriptions(events.subscriptions)) &&
           context.actor.userId !== bot.userId
         ) {
           throw new ClientError(
             "FORBIDDEN",
-            "Only the bot's creator can add a webhook, GitHub, or email trigger to its routines.",
+            "Only the bot's creator can add a webhook, GitHub, email, or Space event trigger to its routines.",
           );
         }
         const binding = input.watch && (await validateWatch(input.watch, context.actor, bot));
@@ -390,7 +383,7 @@ export function routinesRoutes(ctx: RouterContext) {
           {
             ...data,
             watch: input.watch,
-            events: hasRoutineEvents(events),
+            events: hasRoutineEvents(events) || hasSpaceEventSubscriptions(events.subscriptions),
           },
           { end: true, nextRun: true },
         );
@@ -399,7 +392,8 @@ export function routinesRoutes(ctx: RouterContext) {
           data.watch = { ...input.watch, ...binding } as Prisma.InputJsonValue;
         const row = await saveInboundTrigger(
           deps.prisma,
-          input.active && hasRoutineEvents(input)
+          input.active &&
+            (hasRoutineEvents(input) || hasSpaceEventSubscriptions(events.subscriptions))
             ? { ...context.actor, botId: bot.id, modelProvider: input.modelProvider }
             : null,
           (tx) => tx.routine.create({ data }),
@@ -466,22 +460,35 @@ export function routinesRoutes(ctx: RouterContext) {
             : input.emailSenders === undefined
               ? existing.emailSenders
               : input.emailSenders;
-        // Webhook, GitHub, and email deliveries run as the bot's creator and select only their routines.
+        const existingSubscriptions =
+          RoutineSubscriptionsSchema.safeParse(existing.subscriptions).data ?? [];
+        const existingSpaceEvents = existingSubscriptions.filter((sub) => sub.kind === "event");
+        const nextSpaceEvents =
+          input.subscriptions !== undefined
+            ? input.subscriptions.filter((sub) => sub.kind === "event")
+            : existingSpaceEvents;
+        const addsSpaceEvent =
+          input.subscriptions !== undefined &&
+          nextSpaceEvents.length > 0 &&
+          stableStringify(nextSpaceEvents) !== stableStringify(existingSpaceEvents);
+        // Webhook, GitHub, email, and Space event deliveries run as the bot's creator and select only their routines.
         if (
           ((webhookEnabled && !existing.webhookEnabled) ||
             (githubEnabled && !existing.githubEnabled) ||
-            (emailSenders && emailSenders !== existing.emailSenders)) &&
+            (emailSenders && emailSenders !== existing.emailSenders) ||
+            addsSpaceEvent) &&
           existing.userId !== bot.userId
         ) {
           throw new ClientError(
             "FORBIDDEN",
-            "Only the bot's creator can add a webhook, GitHub, or email trigger to its routines.",
+            "Only the bot's creator can add a webhook, GitHub, email, or Space event trigger to its routines.",
           );
         }
         if (emailSenders && emailSenders !== existing.emailSenders) {
           await assertEmailTrigger(deps.prisma, deps.env.inboundEmailDomain, bot.id);
         }
         const triggers = {
+          subscriptions: nextSpaceEvents,
           webhookEnabled,
           githubEnabled,
           messageProvider,
@@ -507,7 +514,7 @@ export function routinesRoutes(ctx: RouterContext) {
           eventFilters !== undefined;
         const nextSubscriptions = touchesEvents
           ? (input.subscriptions ??
-            subscriptionsFromLegacyRoutine({
+            mergeSubscriptionsWithLegacy(existingSpaceEvents, {
               webhookEnabled,
               githubEnabled,
               messageProvider,
@@ -549,6 +556,7 @@ export function routinesRoutes(ctx: RouterContext) {
           active &&
           (modelChanged ||
             input.active === true ||
+            input.subscriptions !== undefined ||
             input.messageProvider !== undefined ||
             input.webhookEnabled !== undefined ||
             input.githubEnabled !== undefined ||
@@ -598,6 +606,7 @@ export function routinesRoutes(ctx: RouterContext) {
           !githubEnabled &&
           !messageProvider &&
           !emailSenders &&
+          nextSpaceEvents.length === 0 &&
           !watch &&
           !keepsUnreadableWatch
         ) {
@@ -684,7 +693,7 @@ export function routinesRoutes(ctx: RouterContext) {
             crons,
             watch: keepsUnreadableWatch ? existing.watch : watch,
             nextRunAt,
-            events: hasRoutineEvents(triggers),
+            events: hasRoutineEvents(triggers) || nextSpaceEvents.length > 0,
           },
           {
             end: input.endsAt !== undefined && endChanged,
@@ -702,12 +711,8 @@ export function routinesRoutes(ctx: RouterContext) {
                   ...existing,
                   // The text the owner's editor showed, never a stored one they may not have seen.
                   prompt: input.prompt,
-                  inChat: inChat ?? existing.inChat,
-                  watch,
                   botUserId: bot.userId,
-                  eventTriggered: Boolean(
-                    webhookEnabled || githubEnabled || messageProvider || emailSenders,
-                  ),
+                  botDisabledBuiltinTools: bot.disabledBuiltinTools,
                 })
               : null;
         const writesSchedule = nextRunAt?.getTime() !== existing.nextRunAt?.getTime();
@@ -798,7 +803,9 @@ export function routinesRoutes(ctx: RouterContext) {
               })
             : saveInboundTrigger(
                 deps.prisma,
-                active && hasRoutineEvents(triggers) ? { ...existing, modelProvider } : null,
+                active && (hasRoutineEvents(triggers) || nextSpaceEvents.length > 0)
+                  ? { ...existing, modelProvider }
+                  : null,
                 writeRoutine,
               );
         const row = await write.catch(async (error: unknown) => {

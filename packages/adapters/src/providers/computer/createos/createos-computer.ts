@@ -4,6 +4,7 @@ import { raw } from "../../../computers/computer-provider-descriptor.js";
 
 export const createosComputer: ComputerProviderDefinition = {
   capabilities: {
+    refNamesLatestDisk: true,
     terminal: false,
     inPlaceUpdate: true,
     forceRestart: false,

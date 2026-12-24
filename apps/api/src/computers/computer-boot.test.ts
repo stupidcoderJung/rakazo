@@ -172,6 +172,8 @@ describe("computer boot", () => {
       id: "computer-1",
       homeKey: "home",
       kind: "fake",
+      state: "running",
+      screenGeneration: 2,
       providerRef: "box",
       runningSince: new Date(),
       spaceId: actor.spaceId,
@@ -183,7 +185,9 @@ describe("computer boot", () => {
     expect(updateMany).toHaveBeenCalledWith({
       where: expect.objectContaining({
         id: computer.id,
+        kind: "fake",
         state: "running",
+        screenGeneration: 2,
         providerRef: "box",
         updatedAt: computer.updatedAt,
       }),
@@ -196,6 +200,52 @@ describe("computer boot", () => {
     });
     await recordUnavailableSandbox(deps, computer, error);
     expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a gone sandbox read while booting and fences running gone updates by screenGeneration", async () => {
+    const updateMany = vi.fn().mockResolvedValue({ count: 0 });
+    const end = vi.fn();
+    const deps = routerDeps({
+      computer: { updateMany, findUnique: vi.fn().mockResolvedValue(null) },
+      $executeRaw: end,
+    } as unknown as PrismaClient);
+    const base = {
+      id: "computer-1",
+      homeKey: "home",
+      kind: "fake",
+      providerRef: "box",
+      screenGeneration: 3,
+      runningSince: new Date(),
+      spaceId: actor.spaceId,
+      controlLeaseId: null,
+      updatedAt: new Date(),
+    };
+
+    const gone = () => Object.assign(new Error("Sandbox gone"), { name: "SandboxNotFoundError" });
+
+    expect(await recordUnavailableSandbox(deps, { ...base, state: "booting" }, gone())).toBe(
+      "stale",
+    );
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(end).not.toHaveBeenCalled();
+
+    expect(await recordUnavailableSandbox(deps, { ...base, state: "running" }, gone())).toBe(
+      "stale",
+    );
+    expect(updateMany).toHaveBeenCalledWith({
+      where: {
+        id: base.id,
+        providerRef: "box",
+        kind: "fake",
+        state: "running",
+        screenGeneration: 3,
+        maintenanceId: null,
+      },
+      data: expect.objectContaining({
+        state: "stopped",
+      }),
+    });
+    expect(end).not.toHaveBeenCalled();
   });
 
   it("refuses a private chat's computer routes when the bot's computer is on someone's own machine", async () => {

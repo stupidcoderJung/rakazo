@@ -86,6 +86,8 @@ export async function resumeRoutinesAfterRestore(
           githubEnabled: true,
           messageProvider: true,
           emailSenders: true,
+          spaceEvents: true,
+          subscriptions: true,
         },
       });
       if (!routine) return;

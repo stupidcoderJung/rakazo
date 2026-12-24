@@ -1,5 +1,12 @@
-import type { ScryptOptions } from "node:crypto";
-import { createCipheriv, createDecipheriv, createHash, randomBytes, scrypt } from "node:crypto";
+import type { KeyObject, ScryptOptions } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createSecretKey,
+  hash,
+  randomBytes,
+  scrypt,
+} from "node:crypto";
 import type {
   AdapterContext,
   SecretContext,
@@ -20,10 +27,6 @@ export function isSealedSecret(value: string): boolean {
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
-
-function legacyKeyFrom(secret: string): Buffer {
-  return createHash("sha256").update(secret).digest();
-}
 
 const SCRYPT_OPTIONS: ScryptOptions = { N: 16_384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 /**
@@ -72,11 +75,14 @@ export function isPermanentDecryptFailure(error: unknown): boolean {
 }
 
 export class EncryptedSecretStore extends SecretChanges implements SecretStore {
+  readonly #legacyReadKey: KeyObject;
   private warnedRemoteRef = false;
   private readonly derivedKeys = new Map<string, Promise<Buffer>>();
 
   constructor(private readonly encryptionKey: string) {
     super();
+    // Only the deployment key participates in pre-v2 reads. Never derive this from a record.
+    this.#legacyReadKey = createSecretKey(hash("sha256", encryptionKey, "buffer"));
   }
 
   describe() {
@@ -124,7 +130,7 @@ export class EncryptedSecretStore extends SecretChanges implements SecretStore {
     const iv = buf.subarray(0, IV_BYTES);
     const tag = buf.subarray(IV_BYTES, IV_BYTES + TAG_BYTES);
     const enc = buf.subarray(IV_BYTES + TAG_BYTES);
-    const decipher = createDecipheriv("aes-256-gcm", legacyKeyFrom(this.encryptionKey), iv);
+    const decipher = createDecipheriv("aes-256-gcm", this.#legacyReadKey, iv);
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
   }

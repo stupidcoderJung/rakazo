@@ -40,6 +40,7 @@ export function SandboxedHtmlViewer({
   html,
   title,
   className = "bg-white",
+  allowPrint = false,
   previewScrollTop,
   hostMessage,
   onFrameMessage,
@@ -48,6 +49,8 @@ export function SandboxedHtmlViewer({
   html: string;
   title: string;
   className?: string;
+  /** Lets an opened HTML artifact call `window.print()` (e.g. Save as PDF); off for inline previews. */
+  allowPrint?: boolean;
   /** For a Page card, scroll the rendered document to match the card's native scroll position. */
   previewScrollTop?: number;
   /** The current app state for this document, repeated when the document first reports its height. */
@@ -103,7 +106,7 @@ export function SandboxedHtmlViewer({
       title={title}
       src={HTML_VIEWER_PATH}
       onLoad={() => setLoads((count) => count + 1)}
-      sandbox="allow-scripts"
+      sandbox={allowPrint ? "allow-scripts allow-modals" : "allow-scripts"}
       referrerPolicy="no-referrer"
       // The viewer shell declares no colour scheme. Against a dark app the browser would paint
       // the frame opaque white until the document draws; matching schemes keep it see-through.
