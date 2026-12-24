@@ -25,7 +25,7 @@ export function triggerSaveError(error: unknown) {
  * editor checks them. A one-time schedule takes none: it is done once it ran.
  */
 export async function routineEventsFor(
-  deps: Pick<ScheduleToolDeps, "prisma" | "inboundEmailDomain">,
+  deps: Pick<ScheduleToolDeps, "prisma" | "inboundEmailDomain" | "appTriggers">,
   input: {
     spaceId: string;
     botId: string;
@@ -38,15 +38,22 @@ export async function routineEventsFor(
   if (input.on === undefined) return { ok: true, events: NO_ROUTINE_EVENTS };
   const parsed = toolEventsFromArg(input.on);
   if ("error" in parsed) return parsed;
-  const { webhook, git, chat, email } = parsed.on;
-  if (!webhook && !git && !chat && !email) return { ok: true, events: NO_ROUTINE_EVENTS };
+  const { webhook, git, chat, email, spaceEvents = [], appEvents = [] } = parsed.on;
+  if (!webhook && !git && !chat && !email && spaceEvents.length === 0 && appEvents.length === 0) {
+    return { ok: true, events: NO_ROUTINE_EVENTS };
+  }
   if (input.oneShot) return { error: "A one-time schedule takes no events (on)." };
   const bot = await deps.prisma.bot.findFirst({
     where: { id: input.botId, spaceId: input.spaceId, archivedAt: null },
     select: { id: true, userId: true, modelProvider: true },
   });
   if (!bot) return { error: "Bot not found." };
-  const resolved = await resolveRoutineEvents(deps, bot, input.userId, parsed.on);
+  const resolved = await resolveRoutineEvents(
+    deps,
+    { ...bot, spaceId: input.spaceId },
+    input.userId,
+    parsed.on,
+  );
   if ("error" in resolved) return resolved;
   const refusal = await inboundRoutineModelRefusal(
     deps.prisma,

@@ -76,6 +76,21 @@ const OPTIONAL_BROWSERS: KnownSandboxKind[] = [
   "railway",
 ];
 const OFFERS_HOST_COMPUTER: string[] = ["docker", "local-vm"];
+
+// Not boat: after a forced stop it can resume an older disk under the same reference.
+const REF_NAMES_LATEST_DISK: string[] = [
+  "boxd",
+  "createos",
+  "daytona",
+  "digitalocean",
+  "e2b",
+  "exe",
+  "incus",
+  "instabox",
+  "local-vm",
+  "novita",
+  "railway",
+];
 const UNAVAILABLE: string[] = ["none"];
 const STREAMED_WORKSPACE_ARCHIVE: string[] = ["boat"];
 const SYSTEMD_ON_RESUME: string[] = ["boat"];
@@ -127,6 +142,7 @@ describe("sandbox kind capabilities", () => {
         ? { browsers: [{ id: "camouwolf", name: "Camouwolf", experimental: true }] }
         : {}),
       ...(OFFERS_HOST_COMPUTER.includes(kind) ? { offersHostComputer: true } : {}),
+      ...(REF_NAMES_LATEST_DISK.includes(kind) ? { refNamesLatestDisk: true } : {}),
       ...(UNAVAILABLE.includes(kind) ? { unavailable: true } : {}),
       ...(STREAMED_WORKSPACE_ARCHIVE.includes(kind) ? { streamedWorkspaceArchive: true } : {}),
       ...(SYSTEMD_ON_RESUME.includes(kind) ? { systemdOnResume: true } : {}),

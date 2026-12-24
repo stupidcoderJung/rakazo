@@ -41,6 +41,7 @@ export function searchMemoryNotes(
   documents: MemoryPromptDocument[],
   query: string,
   hide: (text: string) => string,
+  indexed: readonly string[] = [],
 ) {
   const rows = documents.flatMap(({ scope, content, path }) =>
     hide(content)
@@ -48,14 +49,24 @@ export function searchMemoryNotes(
       .filter((line) => line.trim())
       .map((line) => ({ scope, path, fact: withoutStamp(line), line })),
   );
-  return rankedMatches(rows, query)
-    .filter((hit) => hit.score > 0)
-    .slice(0, maxMatches)
-    .map(({ row }) => ({
-      scope: row.scope,
-      path: hide(row.path),
-      memory: Array.from(row.line).slice(0, 500).join(""),
-    }));
+  const lexical = rankedMatches(rows, query).filter((hit) => hit.score > 0);
+  // Reciprocal rank fusion preserves exact codes alongside matches by meaning.
+  const ranks = new Map(lexical.map((hit, i) => [hit.index, 1 / (10 + i)]));
+  // Only rank current, visible lines. A provider copy can be stale or paraphrased.
+  if (indexed.length) {
+    rows.forEach(({ fact }, index) => {
+      const rank = indexed.indexOf(fact);
+      if (rank >= 0) ranks.set(index, (ranks.get(index) ?? 0) + 1 / (10 + rank));
+    });
+  }
+  const matches = [...ranks]
+    .map(([index, score]) => ({ index, score, row: rows[index]! }))
+    .sort((a, b) => b.score - a.score);
+  return matches.slice(0, maxMatches).map(({ row }) => ({
+    scope: row.scope,
+    path: hide(row.path),
+    memory: Array.from(row.line).slice(0, 500).join(""),
+  }));
 }
 
 /**

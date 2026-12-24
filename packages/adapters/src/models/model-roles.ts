@@ -16,6 +16,7 @@ import { ClientError } from "@rakazo/core";
 import type { ModelRoleTarget, PrismaClient } from "@rakazo/db";
 import {
   appliedModelRole,
+  cachedRead,
   getModelRole,
   holdsUnspentCreditGrant,
   lockSpacePolicy,
@@ -239,27 +240,33 @@ export async function memberOrganizationMainModel(
   prisma: Pick<PrismaClient, "spaceMember">,
   scope: { userId: string; spaceId: string },
 ): Promise<MemberMainModel | null> {
-  const organization = await prisma.spaceMember.findUnique({
-    where: { spaceId_userId: { spaceId: scope.spaceId, userId: scope.userId } },
-    select: {
-      organizationModelConnectionId: true,
-      organizationModelProvider: true,
-      organizationModelId: true,
+  return cachedRead(
+    prisma,
+    `memberOrganizationMainModel:${scope.spaceId}:${scope.userId}`,
+    async () => {
+      const organization = await prisma.spaceMember.findUnique({
+        where: { spaceId_userId: { spaceId: scope.spaceId, userId: scope.userId } },
+        select: {
+          organizationModelConnectionId: true,
+          organizationModelProvider: true,
+          organizationModelId: true,
+        },
+      });
+      if (
+        organization?.organizationModelConnectionId &&
+        organization.organizationModelProvider &&
+        organization.organizationModelId
+      ) {
+        return {
+          provider: organization.organizationModelProvider,
+          modelId: organization.organizationModelId,
+          credential: null,
+          organizationConnectionId: organization.organizationModelConnectionId,
+        };
+      }
+      return null;
     },
-  });
-  if (
-    organization?.organizationModelConnectionId &&
-    organization.organizationModelProvider &&
-    organization.organizationModelId
-  ) {
-    return {
-      provider: organization.organizationModelProvider,
-      modelId: organization.organizationModelId,
-      credential: null,
-      organizationConnectionId: organization.organizationModelConnectionId,
-    };
-  }
-  return null;
+  );
 }
 
 /** A shared bot brings its model choice, but the connection belongs to the run's member. */
@@ -350,6 +357,9 @@ function activeInbound(userId?: string) {
   return {
     active: true,
     OR: [
+      { NOT: { spaceEvents: { equals: [] } } },
+      { subscriptions: { array_contains: [{ kind: "event" }] } },
+      { subscriptions: { array_contains: [{ kind: "app" }] } },
       { webhookEnabled: true },
       { githubEnabled: true },
       {
@@ -380,6 +390,8 @@ async function spaceInboundChoices(
       modelProvider: true,
       modelId: true,
       messageProvider: true,
+      spaceEvents: true,
+      subscriptions: true,
       webhookEnabled: true,
       githubEnabled: true,
       emailSenders: true,
@@ -389,9 +401,15 @@ async function spaceInboundChoices(
   return choices.filter(
     (row) =>
       !row.messageProvider ||
+      (Array.isArray(row.spaceEvents) && row.spaceEvents.length > 0) ||
       row.webhookEnabled ||
       row.githubEnabled ||
       row.emailSenders != null ||
+      (Array.isArray(row.subscriptions) &&
+        row.subscriptions.some(
+          (s) =>
+            s && typeof s === "object" && "kind" in s && (s.kind === "event" || s.kind === "app"),
+        )) ||
       row.bot.conversationMode === "private" ||
       row.bot.userId === row.userId,
   );

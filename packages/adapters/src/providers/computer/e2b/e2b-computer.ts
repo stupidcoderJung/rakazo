@@ -4,6 +4,7 @@ import { linuxComputerBrowsers, raw } from "../../../computers/computer-provider
 
 export const e2bComputer: ComputerProviderDefinition = {
   capabilities: {
+    refNamesLatestDisk: true,
     browsers: linuxComputerBrowsers,
     terminal: true,
     inPlaceUpdate: true,

@@ -4,6 +4,7 @@ import { linuxComputerBrowsers } from "../../../computers/computer-provider-desc
 
 export const boxdComputer: ComputerProviderDefinition = {
   capabilities: {
+    refNamesLatestDisk: true,
     browsers: linuxComputerBrowsers,
     terminal: true,
     inPlaceUpdate: true,

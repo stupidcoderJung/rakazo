@@ -42,7 +42,7 @@ export type WebhookDeps = {
   jobs: Pick<JobPublisher, "enqueue">;
 };
 
-export type WebhookTarget = {
+type WebhookTarget = {
   bot: {
     id: string;
     spaceId: string;
@@ -54,7 +54,7 @@ export type WebhookTarget = {
   expected: string;
 };
 
-export type InboundTarget = {
+type InboundTarget = {
   bot: Pick<WebhookTarget["bot"], "id" | "spaceId" | "userId">;
   threadId: string;
   memberUserId?: string | null;
@@ -389,9 +389,11 @@ export async function deliverWebhookEvent(
                 ? "Inbound GitHub event metadata:"
                 : input.source === "messaging"
                   ? "Inbound messaging event:"
-                  : input.source === "email"
-                    ? "Inbound email:"
-                    : "Inbound webhook payload:",
+                  : input.source === "app_trigger"
+                    ? "Inbound app event metadata:"
+                    : input.source === "email"
+                      ? "Inbound email:"
+                      : "Inbound webhook payload:",
               input.prompt,
             ].join("\n")
           : input.prompt;

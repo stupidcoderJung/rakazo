@@ -38,7 +38,7 @@ export type KeyCaller = { userId: string; email: string; keyId: string };
 export type BotCaller = KeyCaller | McpOAuthGrant;
 
 /** Why a request was refused before it reached a bot, answered as each surface's own error. */
-export class ApiKeyRefusal extends ClientError {
+class ApiKeyRefusal extends ClientError {
   constructor(
     kind: "UNAUTHORIZED" | "TOO_MANY_REQUESTS",
     message: string,
