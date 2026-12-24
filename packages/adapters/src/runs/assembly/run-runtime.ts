@@ -510,7 +510,6 @@ export function createRunReconciler(
     | "reconcileHomeStorage"
     | "reconcileCliCleanups"
     | "reconcileDeadJobs"
-    | "reconcileAppTriggers"
   > = {},
   chat: { messagingDelivery?: MessagingDelivery; teamChat?: TeamChat } = {},
 ) {

@@ -323,15 +323,10 @@ export function useRoutineEditor({
               }
               const name = routineDraft.name || routineDefaults().name;
               const prompt = routineDraft.prompt || routineDefaults().prompt;
-              const hasNonLegacyEventsChange =
+              const hasSpaceEventsChange =
                 routineDraft.spaceEvents.length > 0 ||
-                routineDraft.appTriggers.length > 0 ||
-                Boolean(
-                  targetRoutine.subscriptions?.some(
-                    (sub) => sub.kind === "event" || sub.kind === "app",
-                  ),
-                );
-              const builtSubscriptions = hasNonLegacyEventsChange
+                Boolean(targetRoutine.subscriptions?.some((sub) => sub.kind === "event"));
+              const builtSubscriptions = hasSpaceEventsChange
                 ? subscriptionsFromDraft(routineDraft, conditions.filters)
                 : undefined;
               if (builtSubscriptions && "error" in builtSubscriptions) {
@@ -380,10 +375,9 @@ export function useRoutineEditor({
               });
             } else {
               const createTimezone = routineDraft.timezone ?? timezone ?? localTimezone();
-              const builtSubscriptions =
-                routineDraft.spaceEvents.length > 0 || routineDraft.appTriggers.length > 0
-                  ? subscriptionsFromDraft(routineDraft, conditions.filters)
-                  : undefined;
+              const builtSubscriptions = routineDraft.spaceEvents.length
+                ? subscriptionsFromDraft(routineDraft, conditions.filters)
+                : undefined;
               if (builtSubscriptions && "error" in builtSubscriptions) {
                 setRoutineError(builtSubscriptions.error);
                 return;

@@ -1,12 +1,6 @@
 import { createHash } from "node:crypto";
 
-export type InboundSource =
-  | "webhook"
-  | "github"
-  | "messaging"
-  | "email"
-  | "space_event"
-  | "app_trigger";
+export type InboundSource = "webhook" | "github" | "messaging" | "email" | "space_event";
 
 /** Idempotency key of a messaging wake: one per provider message. */
 export function messagingWakeIdempotencyKey(provider: string, handle: string): string {

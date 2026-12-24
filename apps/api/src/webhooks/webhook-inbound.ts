@@ -389,11 +389,9 @@ export async function deliverWebhookEvent(
                 ? "Inbound GitHub event metadata:"
                 : input.source === "messaging"
                   ? "Inbound messaging event:"
-                  : input.source === "app_trigger"
-                    ? "Inbound app event metadata:"
-                    : input.source === "email"
-                      ? "Inbound email:"
-                      : "Inbound webhook payload:",
+                  : input.source === "email"
+                    ? "Inbound email:"
+                    : "Inbound webhook payload:",
               input.prompt,
             ].join("\n")
           : input.prompt;

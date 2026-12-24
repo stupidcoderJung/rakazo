@@ -6,11 +6,7 @@ import type {
   SandboxProvider,
   SecretStore,
 } from "@rakazo/adapter-kit";
-import type {
-  AppTriggerService,
-  MeetingCalendarService,
-  MemoryProviderResolver,
-} from "@rakazo/adapters";
+import type { MeetingCalendarService, MemoryProviderResolver } from "@rakazo/adapters";
 import {
   cleanDeletedTemplate,
   destroyBot,
@@ -67,21 +63,15 @@ export type SpaceDeletionDeps = {
     MeetingCalendarService,
     "disconnectSpace" | "disconnectOwner" | "disconnectUser" | "prepareCalendarCleanup"
   >;
-  appTriggers?: Pick<AppTriggerService, "disconnectTriggersForScope">;
   /** Retire page tokens and identify personal CLI logins before account deletion. */
   secrets?: Pick<SecretStore, "delete"> & Partial<Pick<SecretStore, "load">>;
 };
 
 /** Keep provider handles available until the disconnect has been confirmed. */
 export async function disconnectMeetingCalendarsForDeletion(
-  {
-    prisma,
-    meetingCalendar,
-    appTriggers,
-  }: Pick<SpaceDeletionDeps, "prisma" | "meetingCalendar" | "appTriggers">,
+  { prisma, meetingCalendar }: Pick<SpaceDeletionDeps, "prisma" | "meetingCalendar">,
   scope: { spaceId: string } | { userId: string },
 ) {
-  await appTriggers?.disconnectTriggersForScope(scope);
   const requireDisconnected = async (cause?: unknown) => {
     const remaining = await runAsSystem("check meeting calendar teardown before deletion", () =>
       prisma.meetingCalendarConnection.findFirst({ where: scope, select: { id: true } }),

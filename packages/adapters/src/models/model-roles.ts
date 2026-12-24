@@ -359,7 +359,6 @@ function activeInbound(userId?: string) {
     OR: [
       { NOT: { spaceEvents: { equals: [] } } },
       { subscriptions: { array_contains: [{ kind: "event" }] } },
-      { subscriptions: { array_contains: [{ kind: "app" }] } },
       { webhookEnabled: true },
       { githubEnabled: true },
       {
@@ -407,8 +406,7 @@ async function spaceInboundChoices(
       row.emailSenders != null ||
       (Array.isArray(row.subscriptions) &&
         row.subscriptions.some(
-          (s) =>
-            s && typeof s === "object" && "kind" in s && (s.kind === "event" || s.kind === "app"),
+          (s) => s && typeof s === "object" && "kind" in s && s.kind === "event",
         )) ||
       row.bot.conversationMode === "private" ||
       row.bot.userId === row.userId,

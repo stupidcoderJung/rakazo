@@ -44,8 +44,6 @@ export type MobileRoutineDraft = RoutineDraft &
     useComputer?: boolean;
     /** Space event subscriptions edited on mobile; undefined keeps whatever the routine already has. */
     spaceEvents?: MobileSpaceEventDraft[];
-    /** External app push trigger subscriptions; undefined keeps whatever the routine already has. */
-    appTriggers?: Array<Extract<RoutineSubscription, { kind: "app" }>>;
   };
 
 export function routineSpaceEvents(
@@ -58,21 +56,6 @@ export function routineSpaceEvents(
       ...(contains ? { contains } : {}),
       ...(where ? { where } : {}),
     }));
-}
-
-export function routineAppTriggers(
-  routine: Pick<Routine, "subscriptions"> | null,
-): Array<Extract<RoutineSubscription, { kind: "app" }>> {
-  return (routine?.subscriptions ?? []).filter(
-    (sub): sub is Extract<RoutineSubscription, { kind: "app" }> => sub.kind === "app",
-  );
-}
-
-function effectiveAppTriggers(
-  draft: MobileRoutineDraft,
-  source: Routine | null,
-): Array<Extract<RoutineSubscription, { kind: "app" }>> {
-  return draft.appTriggers ?? routineAppTriggers(source);
 }
 
 function effectiveSpaceEvents(
@@ -142,9 +125,7 @@ export function routineDraftEventTriggered(
       githubEnabled: web.githubEnabled,
       messageProvider: web.messageProvider,
       emailSenders: draft.emailSenders,
-    }) ||
-    effectiveSpaceEvents(draft, source).length > 0 ||
-    effectiveAppTriggers(draft, source).length > 0
+    }) || effectiveSpaceEvents(draft, source).length > 0
   );
 }
 
@@ -169,11 +150,7 @@ function routineChanges(draft: MobileRoutineDraft, routine: Routine) {
   const prompt = draft.prompt !== routine.prompt ? draft.prompt.trim() : undefined;
   const savedEvents = routineSpaceEvents(routine);
   const nextEvents = effectiveSpaceEvents(draft, routine);
-  const savedApps = routineAppTriggers(routine);
-  const nextApps = effectiveAppTriggers(draft, routine);
-  const eventsChanged =
-    JSON.stringify(nextEvents) !== JSON.stringify(savedEvents) ||
-    JSON.stringify(nextApps) !== JSON.stringify(savedApps);
+  const eventsChanged = JSON.stringify(nextEvents) !== JSON.stringify(savedEvents);
   const validatedEvents = eventsChanged ? validateSpaceEvents(nextEvents) : null;
   const effectiveLegacy = {
     webhookEnabled: draft.webhookEnabled ?? routine.webhookEnabled,
@@ -192,11 +169,7 @@ function routineChanges(draft: MobileRoutineDraft, routine: Routine) {
     ...routinePreferenceUpdate(draft, routine),
     ...(eventsChanged && validatedEvents
       ? {
-          subscriptions: [
-            ...subscriptionsFromLegacyRoutine(effectiveLegacy),
-            ...validatedEvents,
-            ...nextApps,
-          ],
+          subscriptions: [...subscriptionsFromLegacyRoutine(effectiveLegacy), ...validatedEvents],
         }
       : {
           ...(draft.webhookEnabled !== undefined && draft.webhookEnabled !== routine.webhookEnabled
@@ -243,10 +216,8 @@ export function routineDraftChanged(draft: MobileRoutineDraft, routine: Routine 
     );
   }
   if (
-    (draft.spaceEvents !== undefined &&
-      JSON.stringify(draft.spaceEvents) !== JSON.stringify(routineSpaceEvents(routine))) ||
-    (draft.appTriggers !== undefined &&
-      JSON.stringify(draft.appTriggers) !== JSON.stringify(routineAppTriggers(routine)))
+    draft.spaceEvents !== undefined &&
+    JSON.stringify(draft.spaceEvents) !== JSON.stringify(routineSpaceEvents(routine))
   ) {
     return true;
   }
@@ -285,16 +256,9 @@ export function routineSaveRequest(
   const kept = source ? routineWithDraftTriggers(source, draft) : null;
   const otherTriggers = routineWebTriggers(draftWebTriggers(source, draft)).length > 0;
   const spaceEvents = effectiveSpaceEvents(draft, source);
-  const appTriggers = effectiveAppTriggers(draft, source);
   const validatedSpaceEvents = validateSpaceEvents(spaceEvents);
   if (!validatedSpaceEvents) return { error: "topic" };
-  if (
-    !crons.length &&
-    !draft.emailSenders &&
-    !otherTriggers &&
-    !validatedSpaceEvents.length &&
-    !appTriggers.length
-  ) {
+  if (!crons.length && !draft.emailSenders && !otherTriggers && !validatedSpaceEvents.length) {
     return { error: "trigger" };
   }
   if (!routine) {
@@ -342,12 +306,11 @@ export function routineSaveRequest(
         rememberItems: draft.rememberItems,
         ...(endsAt ? { endsAt } : {}),
         notify: kept?.notify ?? true,
-        ...(validatedSpaceEvents.length || appTriggers.length
+        ...(validatedSpaceEvents.length
           ? {
               subscriptions: [
                 ...subscriptionsFromLegacyRoutine(createLegacy),
                 ...validatedSpaceEvents,
-                ...appTriggers,
               ],
               ...(kept ? { watch: kept.watch, inChat: kept.inChat, eventFilters } : {}),
             }

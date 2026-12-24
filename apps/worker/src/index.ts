@@ -12,11 +12,9 @@ loadRootEnv();
 await unwrapEnvFromKeyManager();
 
 import {
-  AppTriggerService,
   apnsVoipConfig,
   CodexCatalogCache,
   closeServerFoundation,
-  configuredAppTriggerRegistry,
   configuredBotEmailProvider,
   configuredEmailProvider,
   configuredMessaging,
@@ -224,21 +222,8 @@ async function main() {
     calendar: meetingCalendar,
   } = await createMeetingServices({ prisma, jobs, events, env });
   const phoneCalls = await configuredPhoneCalls({ prisma, events, jobs, realtime, notifications });
-  const appTriggerOrigin = process.env.API_URL?.trim() || env.webOrigin;
-  const appTriggerRegistry = configuredAppTriggerRegistry({
-    ...process.env,
-    API_URL: appTriggerOrigin,
-  });
-  const appTriggers =
-    appTriggerRegistry.list().length > 0
-      ? new AppTriggerService(prisma, appTriggerRegistry, {
-          encryptionKey: env.encryptionKey,
-          apiOrigin: appTriggerOrigin,
-        })
-      : undefined;
   const { executor, jobHandlers, messagingDelivery, teamChat } = createRunRuntime(env, connectors, {
     analytics,
-    appTriggers,
     experiments,
     phoneCalls,
     pageRevisionRuntime: new PiAgentRuntime(),
@@ -295,8 +280,6 @@ async function main() {
       }),
     );
 
-  let lastTriggerRenewAt = 0;
-
   const reconciler = createRunReconciler(
     {
       analytics,
@@ -322,15 +305,6 @@ async function main() {
       reconcileHomeStorage: homeStorageSweeper(home, shutdown.signal),
       reconcileCliCleanups: inMemoryJobs ? undefined : () => recoverCliCleanups(pool),
       reconcileDeadJobs: inMemoryJobs ? undefined : createDeadJobPruner(pool),
-      reconcileAppTriggers: appTriggers
-        ? async () => {
-            await appTriggers.reconcileMissingTriggers();
-            const now = Date.now();
-            if (now - lastTriggerRenewAt < 6 * 60 * 60 * 1000) return;
-            lastTriggerRenewAt = now;
-            await appTriggers.renewExpiringTriggers();
-          }
-        : undefined,
     },
     { messagingDelivery, teamChat },
   );
