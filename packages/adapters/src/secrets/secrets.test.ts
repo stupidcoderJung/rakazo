@@ -16,6 +16,18 @@ const context = {
 };
 
 describe("EncryptedSecretStore", () => {
+  it("reads a pre-v2 fixture and writes it back with record binding", async () => {
+    const store = new EncryptedSecretStore("test-only-encryption-key");
+    const value = await store.load(
+      "vP06fINVpaJkbLhJEMgxA0+mMbezM7h3fmQGgAorHAAVtKHP54CR",
+      "legacy",
+    );
+    expect(value).toBe("test-record");
+    const record = await store.put(value, context, { recordId: "legacy" });
+    expect(record.ciphertext.startsWith("v2:")).toBe(true);
+    await expect(store.load(record.ciphertext, "legacy")).resolves.toBe(value);
+    await expect(store.load(record.ciphertext, "different")).rejects.toThrow();
+  });
   it("derives each record's key once however often it is read", async () => {
     const store = new EncryptedSecretStore("test-only-encryption-key");
     const records = await Promise.all(

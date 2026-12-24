@@ -1,7 +1,8 @@
 import { BOT_MESSAGE_MAX_HOPS, messageDeliveryHop } from "@rakazo/core";
 import type * as Database from "@rakazo/db";
 import { describe, expect, it, vi } from "vitest";
-import { emitSpaceEvent, formatSpaceEventPrompt } from "./space-events.js";
+import { emitSpaceEvent } from "./space-events.js";
+import { formatSpaceEventPrompt } from "./space-events.prompt.js";
 
 vi.mock("@rakazo/db", async (original) => ({
   ...(await original<typeof Database>()),
@@ -16,6 +17,7 @@ function fakeDeps(routines: Array<Record<string, unknown>> = [], sourceHop?: num
   const jobs = { enqueue: vi.fn(async () => undefined) };
   const prisma = {
     space: { findUnique: vi.fn(async () => ({ pausedAt: null })) },
+    bot: { findFirst: vi.fn(async () => ({ access: "all" })) },
     routine: { findMany: vi.fn(async () => routines) },
     message: {
       findFirst: vi.fn(async () => null),
@@ -112,6 +114,18 @@ describe("emitSpaceEvent", () => {
     expect(result).toEqual({ ok: true, topic: "feature.ready" });
   });
 
+  it("refuses a restricted sender before looking up subscribers", async () => {
+    const deps = fakeDeps();
+    Object.assign(deps.prisma.bot, { findFirst: async () => ({ access: "selected" }) });
+    const outcome = await emitSpaceEvent(deps, sender, {
+      topic: "feature.ready",
+      data: {},
+      deliveryKey: "k",
+      secrets: [],
+    });
+    expect(outcome.ok).toBe(false);
+    expect(deps.prisma.routine.findMany).not.toHaveBeenCalled();
+  });
   it("signals the committed recipient even when the run cannot start", async () => {
     const deps = fakeDeps([
       {
@@ -128,6 +142,7 @@ describe("emitSpaceEvent", () => {
     Object.assign(deps.prisma, {
       $transaction: async (write: (tx: unknown) => Promise<unknown>) => {
         const result = await write({
+          $queryRaw: async () => [{ id: "bot-sender" }, { id: "target" }],
           task: { create: async () => ({ id: "task" }) },
           run: { create: async () => ({ id: "run" }) },
           message: { update: async () => ({}) },
