@@ -23,6 +23,7 @@ import {
   THREAD_LOCK_TRANSACTION_OPTIONS,
   withTransactionRetry,
 } from "@rakazo/db";
+import { bestEffort } from "@rakazo/logging";
 import { currentBotMessageHop } from "../messaging/bot-messages.js";
 import { routineRunModelPin } from "../models/model-selection.js";
 import type { ExecutorDeps } from "../runs/executor/executor-deps.js";
@@ -185,7 +186,7 @@ export async function emitSpaceEvent(
             if (!(await isOwnerChat(tx, { ...owner, threadId, privateOnly }))) {
               throw new OwnerChatMovedError();
             }
-            const runIds: string[] = [];
+            const committed: { runId: string; seq: number }[] = [];
             let root: string | undefined;
             for (const group of groupByRoutineModel(eligible)) {
               const pin = routineRunModelPin(group[0]!);
@@ -203,7 +204,9 @@ export async function emitSpaceEvent(
                 threadId,
                 role: "user",
                 blocks,
-                clientNonce: root ? deliveryGroupPrefix(root) + (runIds.length - 1) : clientNonce,
+                clientNonce: root
+                  ? deliveryGroupPrefix(root) + (committed.length - 1)
+                  : clientNonce,
               });
               root ??= inbound.id;
               const task = await tx.task.create({
@@ -231,7 +234,7 @@ export async function emitSpaceEvent(
                 select: { id: true },
               });
               await tx.message.update({ where: { id: inbound.id }, data: { runId: nextRun.id } });
-              await appendEventInTransaction(tx, {
+              const event = await appendEventInTransaction(tx, {
                 spaceId: sender.spaceId,
                 threadId,
                 botId: targetBotId,
@@ -244,9 +247,9 @@ export async function emitSpaceEvent(
                   blocks,
                 },
               });
-              runIds.push(nextRun.id);
+              committed.push({ runId: nextRun.id, seq: event.seq });
             }
-            return runIds;
+            return { threadId, committed };
           }, THREAD_LOCK_TRANSACTION_OPTIONS);
         } catch (error) {
           if (isUniqueViolation(error)) return null;
@@ -261,7 +264,16 @@ export async function emitSpaceEvent(
       if (!moved || moved.id === chat.id) return null;
       return deliver(moved.id, moved.memberUserId);
     });
-    if (delivered) await Promise.all(delivered.map((id) => wakeRun(deps.jobs, id)));
+    if (delivered)
+      await Promise.all(
+        delivered.committed.flatMap(({ runId, seq }) => [
+          bestEffort(
+            "notify Space event recipient",
+            deps.events.notify(delivered.threadId, seq, runId),
+          ),
+          wakeRun(deps.jobs, runId),
+        ]),
+      );
   }
 
   return { ok: true, topic };
