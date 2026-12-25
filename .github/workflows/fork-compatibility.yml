@@ -1,0 +1,30 @@
+name: Fork compatibility
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-compatibility-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  computer:
+    name: Server and computer compatibility
+    if: github.event.repository.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/start-postgres
+      - uses: ./.github/actions/setup-workspace
+      - name: Test computer lifecycle on the merged schema
+        run: |
+          bash .github/actions/start-postgres/wait.sh
+          pnpm test:integration --spec=/computers/computer- --spec=/run-drain.postgres.test.ts
+      # The integration harness generates the client from this merge before running tests.
+      - name: Check server packages against the generated client
+        run: pnpm --filter @rakazo/api --filter @rakazo/worker --filter @rakazo/adapters --workspace-concurrency=1 run check
