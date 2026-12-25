@@ -510,6 +510,7 @@ export function createRunReconciler(
     | "reconcileHomeStorage"
     | "reconcileCliCleanups"
     | "reconcileDeadJobs"
+    | "reconcileAbandonedWorkers"
   > = {},
   chat: { messagingDelivery?: MessagingDelivery; teamChat?: TeamChat } = {},
 ) {
@@ -566,7 +567,7 @@ export function createRunReconciler(
       (now) => pruneRoutineItems(prisma, now),
       { intervalMs: 60_000 },
     ),
-    reconcileIdleComputers: createIdleComputerSweeper({ prisma, jobs }),
+    reconcileIdleComputers: createIdleComputerSweeper({ prisma, jobs, events: deps.events }),
     reconcileEndedRoutines: () => deleteStrandedEndedRoutines({ prisma, events: deps.events }),
   });
 }

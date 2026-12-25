@@ -26,7 +26,6 @@ import {
 } from "../../approvals/approval-effect.js";
 import { deliverFinishedShells } from "../../computers/sandbox/shell-command-stream.js";
 import { withAutomatedLabels } from "../../messaging/automated-messages.js";
-import { withCloudflareAuth } from "../../models/endpoints/cloudflare-ai-gateway.js";
 import { turnMedia } from "../../models/endpoints/turn-media.js";
 import {
   CUT_REPLY_CONTINUATION_PROMPT,
@@ -90,6 +89,7 @@ import type { RuntimeModelTarget } from "./pi-runtime-models.js";
 import {
   cardOutputCeiling,
   modelForCompletion,
+  modelStreamOptions,
   modelTargetKey,
   resizeRuntimeTarget,
   resolveRuntimeModel,
@@ -470,7 +470,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 target.models,
                 target.model,
                 ctx,
-                withCloudflareAuth(target.config, options),
+                modelStreamOptions(target, request, context, options),
                 target.config.maxTokens,
                 () => target.credentials?.accessToken ?? target.apiKey,
                 (preparedOptions) => {

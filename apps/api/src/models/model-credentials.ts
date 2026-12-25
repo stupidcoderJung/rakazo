@@ -105,12 +105,6 @@ export function prepareAllowedThinkingLevels(
   );
 }
 
-async function allowedThinkingLevels(
-  ...args: Parameters<typeof prepareAllowedThinkingLevels>
-): Promise<string[] | undefined> {
-  return (await prepareAllowedThinkingLevels(...args)).allowed;
-}
-
 export async function requirePersonalModels(deps: RouterDeps, actor: Actor) {
   if (!(await organizationPolicyForSpace(deps.prisma, actor.spaceId)).allowPersonalModels)
     throw new ClientError(
@@ -223,7 +217,7 @@ export async function prepareModelCredential(
         ).allowed
       : parsedSecret.kind === "cli"
         ? cliThinkingLevels(parsedSecret, defaultModel)
-        : await allowedThinkingLevels(deps, actor, input.provider, defaultModel);
+        : (await prepareAllowedThinkingLevels(deps, actor, input.provider, defaultModel)).allowed;
   // Selecting another model on a saved login does not issue a new sign-in.
   // The write still compares the source snapshot before reusing its secret.
   const previous = input.expectedSecret;
@@ -573,6 +567,10 @@ export async function saveConnectionModelSettings(
     (secret) => {
       if (secret.kind === "cli" && secret.profileId && Object.keys(input.settings).length)
         throw new ClientError("BAD_REQUEST", "This connection manages its own model settings.");
+      if (input.settings.apiProtocol && secret.kind !== "openai_compatible")
+        throw new ORPCError("BAD_REQUEST", {
+          message: "Only OpenAI-compatible connections allow a protocol per model",
+        });
       // Clearing a model's settings always works, even after the model left the connection.
       if (
         Object.keys(input.settings).length > 0 &&
