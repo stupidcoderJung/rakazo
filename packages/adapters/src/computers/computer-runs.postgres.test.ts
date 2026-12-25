@@ -84,8 +84,12 @@ describePostgres("computer runs (PostgreSQL)", () => {
     };
     // Starts run in the signed-in user's request, so they also prove the tenant policy.
     const start = () => runAsTenant(tenant, () => provisionComputer(deps, computer.id, context));
-    const sleep = (mode?: "shutdown") =>
-      runAsSystem("idle job", () => sleepComputerIfIdle(deps, computer.id, mode));
+    const sleep = async (mode?: "shutdown") => {
+      // A start or reconnect counts as foreground activity on self-hosted computers.
+      if (!mode)
+        await system.computer.update({ where: { id }, data: { lastForegroundAt: new Date(0) } });
+      return runAsSystem("idle job", () => sleepComputerIfIdle(deps, computer.id, mode));
+    };
     const runs = () =>
       system.computerRun.findMany({
         where: { computerId: computer.id },
@@ -271,6 +275,7 @@ describePostgres("computer runs (PostgreSQL)", () => {
           botId: bot.id,
           runId: run.id,
           expiresAt: new Date(0),
+          updatedAt: new Date(0),
         },
       });
       await o.sleep();

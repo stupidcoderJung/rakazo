@@ -734,7 +734,7 @@ describePostgres("Team Computer takeover recovery (PostgreSQL)", () => {
           // Idle sleep stops an abandoned claim on it without saving.
           await prisma.computer.update({
             where: { id: computerId },
-            data: { state: "suspending", updatedAt: new Date(0) },
+            data: { state: "suspending", updatedAt: new Date(0), lastForegroundAt: new Date(0) },
           });
           await sleepComputerIfIdle(deps, computerId);
           expect(await homeFiles()).toEqual(expected);
@@ -752,7 +752,7 @@ describePostgres("Team Computer takeover recovery (PostgreSQL)", () => {
           await checkpointAndStopComputer(deps, stopping, toComputerRef(stopping), context);
           await prisma.computer.update({
             where: { id: computerId },
-            data: { state: "suspending", updatedAt: new Date(0) },
+            data: { state: "suspending", updatedAt: new Date(0), lastForegroundAt: new Date(0) },
           });
           await sleepComputerIfIdle(deps, computerId);
           expect(await homeFiles()).toEqual(expected);
@@ -1841,6 +1841,10 @@ describePostgres("Team Computer takeover recovery (PostgreSQL)", () => {
           data: { kind: "fake", state: "stopped", providerRef: null, restorePending: false },
         });
         await provisionComputer(deps, computerId, context);
+        await prisma.computer.update({
+          where: { id: computerId },
+          data: { lastForegroundAt: new Date(0) },
+        });
         if (phase === "saving") {
           const exportWorkspace = sandbox.exportWorkspace.bind(sandbox);
           vi.spyOn(sandbox, "exportWorkspace").mockImplementationOnce(async function* (ref, ctx) {
