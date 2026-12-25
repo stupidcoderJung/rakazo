@@ -272,7 +272,7 @@ dbTests("own-key plan", () => {
     provider.completeByokCheckout(customer);
     await service.sync(customer);
     const paid = await service.status(actor);
-    expect(paid).toMatchObject({ access: true, funding: "byok", state: "active", balanceUsd: 5 });
+    expect(paid).toMatchObject({ access: true, funding: "byok", state: "active", balanceUsd: 0 });
     await service.selectFunding(actor, "credits");
     await expect(service.status(actor)).resolves.toMatchObject({ access: true, funding: "byok" });
     expect(paid.freePeriodEnded).toBeUndefined();
@@ -481,16 +481,16 @@ dbTests("own-key plan", () => {
       byokTiers: [
         {
           tier: "standard",
-          monthlyPriceCents: 2000,
+          monthlyPriceCents: 1500,
           computerSize: "standard",
           computerHours: 37.5,
         },
-        { tier: "pro", monthlyPriceCents: 5000, computerSize: "large", computerHours: 100 },
-        { tier: "max", monthlyPriceCents: 10000, computerSize: "xlarge", computerHours: 200 },
+        { tier: "pro", monthlyPriceCents: 4900, computerSize: "large", computerHours: 100 },
+        { tier: "max", monthlyPriceCents: 9900, computerSize: "xlarge", computerHours: 200 },
         {
           tier: "ultra",
-          monthlyPriceCents: 20000,
-          annualPriceCents: 192000,
+          monthlyPriceCents: 19900,
+          annualPriceCents: 190800,
           computerSize: "xlarge",
           computerHours: 600,
         },
@@ -551,7 +551,7 @@ dbTests("own-key plan", () => {
     await service.changeTier(actor, "ultra");
     await expect(service.status(actor)).resolves.toMatchObject({
       byokTier: "ultra",
-      byokPriceCents: 192000,
+      byokPriceCents: 190800,
       byokInterval: "year",
     });
     await service.changeTier(actor, "pro");

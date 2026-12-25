@@ -338,7 +338,6 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
         webOrigin: env.webOrigin,
         managedModelsAvailable: resolveDeploymentModel().configured,
         analytics,
-        experiments,
         partnerProgram,
         scheduleLifecycleEmail:
           lifecycleEmailKinds.length > 0

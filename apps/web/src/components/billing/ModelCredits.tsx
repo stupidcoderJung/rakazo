@@ -11,7 +11,6 @@ import {
   MODEL_CREDIT_AMOUNTS,
   ModelCreditAmountSchema,
   offeredCreditAmounts,
-  usdToCredits,
 } from "@rakazo/contracts";
 import {
   formatComputerHoursLeft,
@@ -24,7 +23,6 @@ import {
   formatBillingAmount,
   formatBillingDate,
   formatBillingPrice,
-  formatCredits,
 } from "@rakazo/i18n/billing";
 import { tierComputerDescription } from "@rakazo/i18n/computer-usage";
 import {
@@ -154,7 +152,12 @@ export function ModelCreditsSettings({
   });
   const action = change.run;
   const pending = change.pending;
-  const balance = formatCredits(usdToCredits(status.balanceUsd ?? 0), i18n.locale);
+  const balance = new Intl.NumberFormat(i18n.locale, {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(status.balanceUsd ?? 0);
   const freeUntil = status.byokFreeUntil
     ? formatBillingDate(status.byokFreeUntil, i18n.locale || "en")
     : null;
@@ -214,7 +217,7 @@ export function ModelCreditsSettings({
       {ownKeyPrice || status.storeManaged ? (
         <SettingsCard data-testid="own-key-plan">
           <SectionHeading variant="label">
-            {status.unifiedPlan ? <Trans>Plan</Trans> : <Trans>Your subscription or API key</Trans>}
+            <Trans>Your subscription or API key</Trans>
           </SectionHeading>
           {ownKeyPrice ? (
             <p className="mt-2 text-display font-medium tabular-nums">{ownKeyPrice}</p>
@@ -266,15 +269,8 @@ export function ModelCreditsSettings({
           </Button>
         </div>
         {status.planUsage ? (
-          <div className="mt-3 space-y-2">
+          <div className="mt-3">
             <IncludedUsageMeter usage={status.planUsage} ending={status.cancelAtPeriodEnd} />
-            {status.unifiedPlan && status.planUsage.usedPercent >= 90 ? (
-              <p className="text-body-sm text-muted-foreground">
-                <Trans>
-                  Upgrade your plan, add extra credits, or connect your own AI for unlimited usage.
-                </Trans>
-              </p>
-            ) : null}
           </div>
         ) : (
           <p className="mt-2 text-display font-medium tabular-nums">{balance}</p>
@@ -333,7 +329,7 @@ export function ModelCreditsSettings({
               disabled={!status.creditPurchasesEnabled}
               onClick={() => setPurchaseOpen(true)}
             >
-              {status.planUsage ? <Trans>Add extra credits</Trans> : <Trans>Add credits</Trans>}
+              {status.planUsage ? <Trans>Add extra usage</Trans> : <Trans>Add credits</Trans>}
             </Button>
           </div>
         ) : null}
@@ -480,7 +476,7 @@ export function ModelCreditsSettings({
         }
         confirmLabel={<Trans>Switch</Trans>}
       />
-      {status.canManage && !status.unifiedPlan ? (
+      {status.canManage ? (
         <SettingsCard>
           <SectionHeading variant="label">
             <Trans>AI included</Trans>
@@ -553,19 +549,6 @@ export function ModelCreditsSettings({
             </Button>
           ) : null}
         </SettingsCard>
-      ) : status.canManage && status.unifiedPlan && status.hasCustomer ? (
-        <Button
-          variant="ghost"
-          disabled={pending}
-          onClick={() =>
-            action(async (client) => {
-              const { url } = await client.billing.portal();
-              window.location.assign(url);
-            })
-          }
-        >
-          <Trans>Manage billing</Trans>
-        </Button>
       ) : null}
       {status.canManage && status.funding === "byok" && (status.balanceUsd ?? 0) > 0 ? (
         <Button
@@ -602,13 +585,11 @@ export function ModelCreditsSettings({
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>
             <DialogTitle>
-              {status.planUsage ? <Trans>Add extra credits</Trans> : <Trans>Add credits</Trans>}
+              {status.planUsage ? <Trans>Add extra usage</Trans> : <Trans>Add credits</Trans>}
             </DialogTitle>
             <DialogDescription>
               {status.planUsage ? (
-                <Trans>
-                  One-time purchase. Used after your monthly allowance and never expires.
-                </Trans>
+                <Trans>One-time purchase. Used after your monthly usage and does not expire.</Trans>
               ) : (
                 <Trans>One-time purchase. Credits do not expire.</Trans>
               )}

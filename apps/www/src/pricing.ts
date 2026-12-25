@@ -2,6 +2,7 @@ import type { ByokTier } from "@rakazo/contracts";
 import {
   BYOK_TIERS,
   byokTierPriceCents,
+  MODEL_CREDIT_AMOUNTS,
   TRIAL_DAYS,
   TRIAL_SANDBOX_ALLOWANCE_CENTS,
 } from "@rakazo/contracts";
@@ -17,9 +18,10 @@ function dollars(cents: number) {
 }
 
 const STANDARD = BYOK_TIERS.standard;
+const STANDARD_ANNUAL_CENTS = byokTierPriceCents("standard", "year");
 
 function trialHref(tier: ByokTier) {
-  return `${APP_URL}/app?${new URLSearchParams({ plans: tier, interval: "year" })}`;
+  return `${APP_URL}/app?${new URLSearchParams({ plans: tier, interval: "month" })}`;
 }
 
 export type PricingPlan = {
@@ -66,6 +68,8 @@ const SANDBOX_PROVIDERS = [
   "Apple container",
 ];
 
+const CREDITS_PRICE = `From ${dollars(MODEL_CREDIT_AMOUNTS[0])}/mo`;
+
 const SELF_HOSTED_PLAN: PricingPlan = {
   name: "Self-hosted",
   price: "Free",
@@ -78,45 +82,38 @@ const SELF_HOSTED_PLAN: PricingPlan = {
   action: { label: "Self-hosting guide", href: SELF_HOST_GUIDE_PATH },
 };
 
-const COMPUTER_LABELS: Record<ByokTier, string> = {
-  standard: "Standard computer",
-  pro: "Large computer",
-  max: "XL computer",
-  ultra: "XL computer",
+const STANDARD_YEARLY =
+  STANDARD_ANNUAL_CENTS === null ? undefined : yearlyPrice(STANDARD_ANNUAL_CENTS);
+
+const OWN_MODEL_PLAN: PricingPlan = {
+  name: "Your model",
+  price: STANDARD.monthlyPriceCents === null ? "Free" : `${dollars(STANDARD.monthlyPriceCents)}/mo`,
+  note: STANDARD_YEARLY && `${STANDARD_YEARLY.price} billed yearly`,
+  yearly: STANDARD_YEARLY,
+  features: [
+    "Hosted by us",
+    "Claude, ChatGPT, or any API key",
+    "Bot computer included",
+    `${TRIAL_DAYS}-day free trial`,
+  ],
+  action: { label: "Start free trial", href: trialHref("standard") },
 };
 
-const TIER_PLANS: PricingPlan[] = (Object.keys(BYOK_TIERS) as ByokTier[]).flatMap((tier) => {
-  const monthly = byokTierPriceCents(tier, "month");
-  if (monthly === null && tier !== "standard") return [];
-  const annual = byokTierPriceCents(tier, "year");
-  const terms = BYOK_TIERS[tier];
-  const yearly = annual === null ? undefined : yearlyPrice(annual);
-  return [
-    {
-      name: terms.name,
-      price: monthly === null ? "Free" : `${dollars(monthly)}/mo`,
-      note: yearly && `${yearly.price} billed yearly`,
-      yearly,
-      features: [
-        terms.aiUsageMultiple === 1 ? "AI included" : `${terms.aiUsageMultiple}× AI usage`,
-        "Bring your ChatGPT, Claude, or API key",
-        COMPUTER_LABELS[tier],
-        `${TRIAL_DAYS}-day free trial`,
-      ],
-      action: { label: "Start free trial", href: trialHref(tier) },
-    },
-  ];
-});
+export const PRICING_PLANS: PricingPlan[] = [SELF_HOSTED_PLAN, OWN_MODEL_PLAN];
 
-export const PRICING_PLANS: PricingPlan[] = TIER_PLANS;
-
-/** Self-hosted free option, shown in the strip below the cloud plan cards. */
+/** The less common hosted option, shown below the main plans. */
 export const CREDITS_PLAN: PricingPlan = {
-  name: SELF_HOSTED_PLAN.name,
-  price: SELF_HOSTED_PLAN.price,
-  note: "Open source, Apache-2.0. Run on your server or your own computer with any model.",
-  features: SELF_HOSTED_PLAN.features,
-  action: SELF_HOSTED_PLAN.action,
+  name: "Rakazo credits",
+  price: CREDITS_PRICE,
+  note: "Model usage with no markup, plus computer hours",
+  features: [
+    "Hosted by us",
+    "No model account needed",
+    "Model usage at the provider's price, no markup",
+    "Bot computer hours included",
+    "Top up any time",
+  ],
+  action: { label: "Get started", href: APP_URL },
 };
 
 /** A comparison cell: included, not included, or a short value with optional detail on hover. */
@@ -135,7 +132,6 @@ const TIERS = (Object.keys(BYOK_TIERS) as ByokTier[]).flatMap((tier) => {
       price: monthly === null ? "Free" : `${dollars(monthly)}/mo`,
       yearlyPrice: annual === null ? undefined : yearlyPrice(annual).price,
       computerAllowanceCents: terms.computerAllowanceCents,
-      aiUsageMultiple: terms.aiUsageMultiple,
     },
   ];
 });
@@ -150,11 +146,7 @@ function tierComputerCell(tier: (typeof TIERS)[number]): PricingCell {
   };
 }
 
-function tierAiCell(tier: (typeof TIERS)[number]): PricingCell {
-  return tier.aiUsageMultiple === 1 ? "Included" : `${tier.aiUsageMultiple}× AI usage`;
-}
-
-const COLUMN_COUNT = TIERS.length + 1;
+const COLUMN_COUNT = TIERS.length + 2;
 const included = (cell: PricingCell): PricingCell[] => Array(COLUMN_COUNT).fill(cell);
 
 export const PRICING_COMPARISON = {
@@ -175,17 +167,16 @@ export const PRICING_COMPARISON = {
         ariaLabel: `Start ${tier.name} trial`,
       },
     })),
+    { name: CREDITS_PLAN.name, price: CREDITS_PRICE, action: CREDITS_PLAN.action },
   ],
   /** Most important first: what sets Rakazo apart, then the limits. */
   rows: [
     {
-      feature: "Included AI",
-      cells: [false, ...TIERS.map(tierAiCell)],
-    },
-    {
-      feature: "Your own AI",
-      hint: "Connect ChatGPT, Claude, or any API key for unlimited usage.",
-      cells: included("Unlimited"),
+      feature: "Any model",
+      cells: [
+        ...included(true).slice(1),
+        { label: "Our catalog", detail: "Credits cover the models Rakazo offers" },
+      ],
     },
     {
       feature: "Sandbox",
@@ -195,23 +186,40 @@ export const PRICING_COMPARISON = {
           detail: `Your own computer through the desktop app, or ${SANDBOX_PROVIDERS.join(", ")}`,
         },
         ...TIERS.map(() => "Included"),
+        "Included",
+      ],
+    },
+    {
+      feature: "Model usage",
+      cells: [
+        "Unlimited",
+        ...TIERS.map(() => "Unlimited"),
+        { label: "Credits", detail: "Charged at the provider's price, with no markup" },
       ],
     },
     { feature: "Integrations and MCP", cells: included(true) },
     {
       feature: "Bot computer",
       hint: "A computer your bot can use to run code, edit files, and browse.",
-      cells: ["Unlimited", ...TIERS.map(tierComputerCell)],
+      cells: [
+        "Unlimited",
+        ...TIERS.map(tierComputerCell),
+        {
+          label: "Included",
+          detail: `Your computer allowance grows with your monthly plan. ${COMPUTER_TIME_NOTE}`,
+        },
+      ],
     },
-    { feature: "EU hosting", cells: ["Your choice", ...TIERS.map(() => true)] },
+    { feature: "EU hosting", cells: ["Your choice", ...TIERS.map(() => true), true] },
     {
       feature: "Free trial",
       cells: [
         false,
         ...TIERS.map(() => ({
           label: `${TRIAL_DAYS} days`,
-          detail: `Includes ${dollars(TRIAL_SANDBOX_ALLOWANCE_CENTS)} in computer time and starter AI credits`,
+          detail: `Includes ${dollars(TRIAL_SANDBOX_ALLOWANCE_CENTS)} in computer time`,
         })),
+        false,
       ],
     },
     { feature: "Open source", cells: included(true) },
@@ -224,6 +232,11 @@ export const PRICE_OFFERS: readonly (
 )[] = [
   { name: SELF_HOSTED_PLAN.name, monthlyCents: 0 },
   ...TIERS.map((tier) => ({ name: tier.name, monthlyCents: tier.monthlyCents })),
+  {
+    name: CREDITS_PLAN.name,
+    fromMonthlyCents: MODEL_CREDIT_AMOUNTS[0],
+    description: CREDITS_PLAN.note ?? "",
+  },
 ];
 
 function markdownCell(cell: PricingCell) {
