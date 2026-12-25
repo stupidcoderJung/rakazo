@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Context, JsonValue, Message } from "@earendil-works/pi-ai";
@@ -11,6 +12,7 @@ import type {
   ModelCallObserver,
 } from "@rakazo/adapter-kit";
 import { ModelOutputError } from "@rakazo/adapter-kit";
+import { OPENAI_COMPATIBLE_PROVIDER_ID } from "@rakazo/contracts";
 import {
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   MODEL_IMAGE_INPUT_ERROR,
@@ -464,6 +466,30 @@ export class PiAgentRuntime implements AgentRuntime {
             let accepted = false;
             if (hasCurrentImages && !target.model.input.includes("image")) {
               throw new Error(MODEL_IMAGE_INPUT_ERROR);
+            }
+            // Scope the session after fallback selects the connection, independently of history.
+            const config = target.config;
+            if (
+              config.provider === OPENAI_COMPATIBLE_PROVIDER_ID &&
+              config.cacheCapabilities?.sessionAffinity
+            ) {
+              const sessionId = createHash("sha256")
+                .update(
+                  JSON.stringify([
+                    context?.spaceId,
+                    context?.userId,
+                    request.threadId,
+                    request.botId,
+                    config.connectionId,
+                    config.baseUrl,
+                  ]),
+                )
+                .digest("hex");
+              options = {
+                ...options,
+                sessionId,
+                headers: { "x-session-id": sessionId, ...options?.headers },
+              };
             }
             return withPiThinkingActivity(
               reliableModelStream(

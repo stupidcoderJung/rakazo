@@ -9,7 +9,7 @@ import { createRuntimeContextPolicy, withLeadingUser } from "../context/runtime-
 import { turnHistorySignals } from "../context/turn-cache.js";
 import { estimatePiImageTokens } from "./pi-image-context.js";
 import type { RuntimeModelTarget } from "./pi-runtime-models.js";
-import { captureTurnTranscript } from "./pi-runtime-transcript.js";
+import { captureTurnTranscript, captureVisibleHistoryPrefix } from "./pi-runtime-transcript.js";
 import type { ToolHost } from "./tools/pi-runtime-tools.js";
 import type { Upstream } from "./usage/pi-cache-observation.js";
 import { cacheObservation } from "./usage/pi-cache-observation.js";
@@ -116,6 +116,14 @@ export function createTurnContext(
           contextPolicy.turnCache(),
         );
         if (transcript) request.onTranscript(transcript);
+      }
+      if (request.onVisibleTurnCache && request.sourceMessageId && !host.pausePending) {
+        const hint = captureVisibleHistoryPrefix(
+          sentContext?.context.messages,
+          request.sourceMessageId,
+          contextPolicy.turnCache(),
+        );
+        if (hint) request.onVisibleTurnCache(hint);
       }
     },
     prepareContext,

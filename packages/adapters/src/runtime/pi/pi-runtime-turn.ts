@@ -61,6 +61,7 @@ export async function preparePiTurn(host: ToolHost, sessionRecorder?: PiSessionR
       request.sourceMessageId,
       offeredToolNames,
       deferredToolNames,
+      request.visibleTurnCache,
     );
   const representedHistoryIds = new Set(
     restored

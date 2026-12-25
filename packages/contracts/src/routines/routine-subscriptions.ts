@@ -209,7 +209,7 @@ function filterParts(filter: RoutineEventFilter | undefined): {
 
 /**
  * Convert legacy per-source routine columns + `eventFilters` into canonical subscriptions.
- * compat-shim(after v0.41.0)
+ * compat-shim(after v0.42.0)
  */
 export function subscriptionsFromLegacyRoutine(input: {
   webhookEnabled: boolean;
@@ -245,7 +245,7 @@ export function subscriptionsFromLegacyRoutine(input: {
 
 /**
  * Project canonical subscriptions back to legacy columns + `eventFilters` for rollout compatibility.
- * compat-shim(after v0.41.0)
+ * compat-shim(after v0.42.0)
  */
 export function legacyRoutineFromSubscriptions(
   subscriptions: readonly RoutineSubscription[],
