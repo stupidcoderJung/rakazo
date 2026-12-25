@@ -734,7 +734,7 @@ describePostgres("Team Computer takeover recovery (PostgreSQL)", () => {
           // Idle sleep stops an abandoned claim on it without saving.
           await prisma.computer.update({
             where: { id: computerId },
-            data: { state: "suspending", updatedAt: new Date(0) },
+            data: { state: "suspending", updatedAt: new Date(0), lastForegroundAt: new Date(0) },
           });
           await sleepComputerIfIdle(deps, computerId);
           expect(await homeFiles()).toEqual(expected);
@@ -752,7 +752,7 @@ describePostgres("Team Computer takeover recovery (PostgreSQL)", () => {
           await checkpointAndStopComputer(deps, stopping, toComputerRef(stopping), context);
           await prisma.computer.update({
             where: { id: computerId },
-            data: { state: "suspending", updatedAt: new Date(0) },
+            data: { state: "suspending", updatedAt: new Date(0), lastForegroundAt: new Date(0) },
           });
           await sleepComputerIfIdle(deps, computerId);
           expect(await homeFiles()).toEqual(expected);
@@ -1805,7 +1805,7 @@ describePostgres("Team Computer takeover recovery (PostgreSQL)", () => {
       });
       await prisma.computerExecutionLease.updateMany({
         where: { computerId },
-        data: { expiresAt: new Date(0) },
+        data: { expiresAt: new Date(0), updatedAt: new Date(0) },
       });
       const dataDir = await mkdtemp(path.join(tmpdir(), "rakazo-sleep-write-"));
       const sandbox = new FakeSandboxProvider();
@@ -1830,17 +1830,22 @@ describePostgres("Team Computer takeover recovery (PostgreSQL)", () => {
         signal: new AbortController().signal,
       } satisfies AdapterContext;
       // A write that does not take the computer, as a person's control renewal does.
-      const unrelatedWrite = () =>
+      const unrelatedWrite = vi.fn(() =>
         prisma.computer.updateMany({
           where: { id: computerId },
           data: { diskDismissedPercent: 90 },
-        });
+        }),
+      );
       try {
         await prisma.computer.update({
           where: { id: computerId },
           data: { kind: "fake", state: "stopped", providerRef: null, restorePending: false },
         });
         await provisionComputer(deps, computerId, context);
+        await prisma.computer.update({
+          where: { id: computerId },
+          data: { lastForegroundAt: new Date(0) },
+        });
         if (phase === "saving") {
           const exportWorkspace = sandbox.exportWorkspace.bind(sandbox);
           vi.spyOn(sandbox, "exportWorkspace").mockImplementationOnce(async function* (ref, ctx) {
@@ -1856,6 +1861,7 @@ describePostgres("Team Computer takeover recovery (PostgreSQL)", () => {
         }
 
         await sleepComputerIfIdle(deps, computerId);
+        expect(unrelatedWrite).toHaveBeenCalledOnce();
 
         const { state } = await prisma.computer.findUniqueOrThrow({ where: { id: computerId } });
         expect(state).toBe(phase === "saving" ? "running" : "suspended");

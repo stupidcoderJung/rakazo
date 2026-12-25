@@ -38,7 +38,6 @@ export function readComputerDiskState(prisma: Pick<PrismaClient, "computer">, co
       homeBackupPendingAt: true,
       homeSaveLimit: true,
       homeStorageRevision: true,
-      homeDiskId: true,
       autoRecoveredAt: true,
     },
   });

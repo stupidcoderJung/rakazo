@@ -118,7 +118,6 @@ export function createIdleComputerSweeper(
           homeBackupPendingAt: true,
           homeSaveLimit: true,
           homeStorageRevision: true,
-          homeDiskId: true,
           restorePending: true,
         },
       }),
