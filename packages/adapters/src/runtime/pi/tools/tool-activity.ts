@@ -27,7 +27,6 @@ const BUILTIN_TOOL_ACTIVITY: Record<BuiltinToolName, ActivityFormatter> = {
   browser_navigate: (r) => pageActivity("Opening page", r.url),
   browser_snapshot: "Reading the page",
   browser_act: "Using the page",
-  browser_run: "Running a browser script",
   list_files: "Checking files",
   read_file: "Reading a file",
   write_file: "Writing a file",

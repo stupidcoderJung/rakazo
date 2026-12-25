@@ -11,44 +11,27 @@ import type {
   ModelCredentialFailedState,
   ModelCredentialRetireReason,
 } from "@rakazo/adapter-kit";
-import { isModelCredentialRejected } from "@rakazo/adapter-kit";
 import {
   canonicalPiProviderId,
   creditOfferingFromConnectionId,
   OPENAI_COMPATIBLE_PROVIDER_ID,
 } from "@rakazo/contracts";
-import {
-  ClientError,
-  isTimeoutError,
-  MISSING_MODEL_RUN_ERROR,
-  savedThinkingLevel,
-} from "@rakazo/core";
+import { ClientError, MISSING_MODEL_RUN_ERROR, savedThinkingLevel } from "@rakazo/core";
 import { readSpacePolicy } from "@rakazo/db";
 import { agentCli } from "../../cli-models/agent-clis.js";
 import {
   approvedModelCreditOffering,
   modelCreditOfferings,
 } from "../../model-credits/offerings.js";
-import {
-  approvedModelCreditMaterial,
-  ModelCreditConnectionUnavailableError,
-} from "../../model-credits/routing.js";
-import {
-  HostedModelCreditsRequiredError,
-  hostedModelCreditObserver,
-} from "../../models/credits/model-credit-observer.js";
+import { approvedModelCreditMaterial } from "../../model-credits/routing.js";
+import { hostedModelCreditObserver } from "../../models/credits/model-credit-observer.js";
 import type { SavedDeploymentModel } from "../../models/deployment-model.js";
 import {
   loadAdminDeploymentConnection,
   matchingAdminDeploymentModel,
   resolveDeploymentModel,
 } from "../../models/deployment-model.js";
-import {
-  CLOUDFLARE_AI_GATEWAY_CONFIG_MESSAGE,
-  CLOUDFLARE_WORKERS_AI_PROVIDER_ID,
-  cloudflareModelConfigMessage,
-  cloudflareProviderEnv,
-} from "../../models/endpoints/cloudflare-ai-gateway.js";
+import { cloudflareProviderEnv } from "../../models/endpoints/cloudflare-ai-gateway.js";
 import { assertAllowedOpenAiCompatibleUrl } from "../../models/endpoints/openai-compatible-url.js";
 import { readModelCredential } from "../../models/model-credential-read.js";
 import {
@@ -98,7 +81,6 @@ import { LOCAL_PROVIDER_ID } from "../../runtime/pi/models/pi-local-provider.js"
 import { creditsCanPriceModel } from "../../runtime/pi/models/pi-models.js";
 import {
   CHATGPT_OAUTH_PROVIDER,
-  isRetiredModelCredentialError,
   RetiredModelCredentialError,
 } from "../../runtime/pi/models/pi-oauth.js";
 import type { FleetPrepareDeps } from "../../tools/fleet-tools.js";
@@ -108,36 +90,7 @@ export function runtimeFallbackModel(runtime: AgentRuntime) {
   return runtime.describe().capabilities.scripted ? { provider: "scripted", id: "scripted" } : null;
 }
 
-export function isTerminalModelSetupError(error: unknown): boolean {
-  return (
-    error instanceof UnavailableModelForAuthError ||
-    error instanceof ModelCreditConnectionUnavailableError ||
-    error instanceof HostedModelCreditsRequiredError ||
-    isRetiredModelCredentialError(error) ||
-    (error instanceof Error &&
-      (error.message === CLOUDFLARE_AI_GATEWAY_CONFIG_MESSAGE ||
-        error.message === cloudflareModelConfigMessage(CLOUDFLARE_WORKERS_AI_PROVIDER_ID)))
-  );
-}
-
-/** Bounded failure reason for model setup/fallback logs, without leaking raw error text. */
-export function modelSetupFailureReason(error: unknown): string {
-  if (error instanceof HostedModelCreditsRequiredError) return "credits_required";
-  if (error instanceof ModelCreditConnectionUnavailableError)
-    return "credit_connection_unavailable";
-  if (isRetiredModelCredentialError(error)) return "credential_retired";
-  if (isModelCredentialRejected(error)) return "credential_rejected";
-  if (error instanceof ModelConnectionGoneError) return "connection_gone";
-  if (error instanceof UnavailableModelForAuthError) return "model_unavailable_for_auth";
-  if (
-    error instanceof Error &&
-    (error.message === CLOUDFLARE_AI_GATEWAY_CONFIG_MESSAGE ||
-      error.message === cloudflareModelConfigMessage(CLOUDFLARE_WORKERS_AI_PROVIDER_ID))
-  )
-    return "gateway_config_error";
-  if (isTimeoutError(error)) return "timeout";
-  return "setup_error";
-}
+export { isTerminalModelSetupError, modelSetupFailureReason } from "./model-setup-errors.js";
 
 export async function fleetPrepareDeps(
   deps: ExecutorDeps,

@@ -5,8 +5,6 @@ import type {
   BrowserNavigateRequest,
   BrowserNavigateResult,
   BrowserProvider,
-  BrowserRunRequest,
-  BrowserRunResult,
   BrowserSnapshotRequest,
   BrowserSnapshotResult,
   ComputerRef,
@@ -139,20 +137,6 @@ export class FakeBrowserProvider implements BrowserProvider {
       };
     }
     return session.act(request.actions);
-  }
-
-  async run(
-    _computer: ComputerRef,
-    _request: BrowserRunRequest,
-    _context: AdapterContext,
-  ): Promise<BrowserRunResult> {
-    return {
-      ok: false,
-      uncertain: false,
-      url: "",
-      title: "",
-      error: "browser_run requires a live Chrome browser.",
-    };
   }
 }
 

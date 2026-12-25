@@ -1,13 +1,15 @@
+import { createHash } from "node:crypto";
 import type {
   Api,
   Model,
   Models,
+  ModelsSimpleStreamOptions,
   ModelThinkingLevel,
   MutableModels,
   ThinkingLevelMap,
 } from "@earendil-works/pi-ai";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
-import type { AgentRunRequest } from "@rakazo/adapter-kit";
+import type { AdapterContext, AgentRunRequest } from "@rakazo/adapter-kit";
 import {
   canonicalPiProviderId,
   DEFAULT_MODEL_CONTEXT_WINDOW,
@@ -15,6 +17,7 @@ import {
   usableModelId,
 } from "@rakazo/contracts";
 import { DEFAULT_OPENROUTER_MODEL_ID } from "../../models/deployment-model.js";
+import { withCloudflareAuth } from "../../models/endpoints/cloudflare-ai-gateway.js";
 import { withDataRetention } from "../../models/endpoints/data-retention.js";
 import { withVertexRouting } from "../../models/endpoints/google-vertex-routing.js";
 import type { turnMedia } from "../../models/endpoints/turn-media.js";
@@ -349,4 +352,37 @@ export function modelTargetKey(target: ModelTarget): string {
 
 export function sameModelTarget(left: ModelTarget, right: ModelTarget): boolean {
   return modelTargetKey(left) === modelTargetKey(right);
+}
+
+export function modelStreamOptions(
+  target: RuntimeModelTarget,
+  request: AgentRunRequest,
+  context: Partial<AdapterContext> | undefined,
+  options: ModelsSimpleStreamOptions | undefined,
+) {
+  // Scope the session after fallback selects the connection, independently of history.
+  const config = target.config;
+  if (
+    config.provider === OPENAI_COMPATIBLE_PROVIDER_ID &&
+    config.cacheCapabilities?.sessionAffinity
+  ) {
+    const sessionId = createHash("sha256")
+      .update(
+        JSON.stringify([
+          context?.spaceId,
+          context?.userId,
+          request.threadId,
+          request.botId,
+          config.connectionId,
+          config.baseUrl,
+        ]),
+      )
+      .digest("hex");
+    options = {
+      ...options,
+      sessionId,
+      headers: { "x-session-id": sessionId, ...options?.headers },
+    };
+  }
+  return withCloudflareAuth(config, options);
 }

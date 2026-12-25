@@ -105,12 +105,6 @@ export function prepareAllowedThinkingLevels(
   );
 }
 
-async function allowedThinkingLevels(
-  ...args: Parameters<typeof prepareAllowedThinkingLevels>
-): Promise<string[] | undefined> {
-  return (await prepareAllowedThinkingLevels(...args)).allowed;
-}
-
 export async function requirePersonalModels(deps: RouterDeps, actor: Actor) {
   if (!(await organizationPolicyForSpace(deps.prisma, actor.spaceId)).allowPersonalModels)
     throw new ClientError(
@@ -223,7 +217,7 @@ export async function prepareModelCredential(
         ).allowed
       : parsedSecret.kind === "cli"
         ? cliThinkingLevels(parsedSecret, defaultModel)
-        : await allowedThinkingLevels(deps, actor, input.provider, defaultModel);
+        : (await prepareAllowedThinkingLevels(deps, actor, input.provider, defaultModel)).allowed;
   // Selecting another model on a saved login does not issue a new sign-in.
   // The write still compares the source snapshot before reusing its secret.
   const previous = input.expectedSecret;

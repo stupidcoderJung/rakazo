@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, Context, JsonValue, Message } from "@earendil-works/pi-ai";
@@ -12,7 +11,6 @@ import type {
   ModelCallObserver,
 } from "@rakazo/adapter-kit";
 import { ModelOutputError } from "@rakazo/adapter-kit";
-import { OPENAI_COMPATIBLE_PROVIDER_ID } from "@rakazo/contracts";
 import {
   MISSING_TOOL_FINAL_RESPONSE_ERROR,
   MODEL_IMAGE_INPUT_ERROR,
@@ -28,7 +26,6 @@ import {
 } from "../../approvals/approval-effect.js";
 import { deliverFinishedShells } from "../../computers/sandbox/shell-command-stream.js";
 import { withAutomatedLabels } from "../../messaging/automated-messages.js";
-import { withCloudflareAuth } from "../../models/endpoints/cloudflare-ai-gateway.js";
 import { turnMedia } from "../../models/endpoints/turn-media.js";
 import {
   CUT_REPLY_CONTINUATION_PROMPT,
@@ -92,6 +89,7 @@ import type { RuntimeModelTarget } from "./pi-runtime-models.js";
 import {
   cardOutputCeiling,
   modelForCompletion,
+  modelStreamOptions,
   modelTargetKey,
   resizeRuntimeTarget,
   resolveRuntimeModel,
@@ -467,36 +465,12 @@ export class PiAgentRuntime implements AgentRuntime {
             if (hasCurrentImages && !target.model.input.includes("image")) {
               throw new Error(MODEL_IMAGE_INPUT_ERROR);
             }
-            // Scope the session after fallback selects the connection, independently of history.
-            const config = target.config;
-            if (
-              config.provider === OPENAI_COMPATIBLE_PROVIDER_ID &&
-              config.cacheCapabilities?.sessionAffinity
-            ) {
-              const sessionId = createHash("sha256")
-                .update(
-                  JSON.stringify([
-                    context?.spaceId,
-                    context?.userId,
-                    request.threadId,
-                    request.botId,
-                    config.connectionId,
-                    config.baseUrl,
-                  ]),
-                )
-                .digest("hex");
-              options = {
-                ...options,
-                sessionId,
-                headers: { "x-session-id": sessionId, ...options?.headers },
-              };
-            }
             return withPiThinkingActivity(
               reliableModelStream(
                 target.models,
                 target.model,
                 ctx,
-                withCloudflareAuth(target.config, options),
+                modelStreamOptions(target, request, context, options),
                 target.config.maxTokens,
                 () => target.credentials?.accessToken ?? target.apiKey,
                 (preparedOptions) => {
