@@ -252,7 +252,7 @@ it("shows the routine split only when the selection includes routine usage", asy
 it("shows every bot's usage first, then narrows it by bot, model and date range", async () => {
   const panel = await renderPanel();
   try {
-    expect(breakdown.fetch).toHaveBeenLastCalledWith({ range: "30d" });
+    expect(breakdown.fetch).toHaveBeenLastCalledWith({ splitByBilling: true, range: "30d" });
     expect(panel.totals()).toEqual(["3", "467", "$0.04"]);
     expect(await panel.options("Bot")).toEqual(["All bots", "Alpha", "Old bot (deleted)"]);
     expect(
@@ -262,12 +262,17 @@ it("shows every bot's usage first, then narrows it by bot, model and date range"
     ).toEqual([["2. Unlisted model", "3", "399", "250", "1", "$0.04"]]);
 
     await panel.choose("Bot", "Alpha");
-    expect(breakdown.fetch).toHaveBeenLastCalledWith({ range: "30d", botId: "bot-a" });
+    expect(breakdown.fetch).toHaveBeenLastCalledWith({
+      splitByBilling: true,
+      range: "30d",
+      botId: "bot-a",
+    });
     expect(panel.totals()).toEqual(["2", "400", "$0.04"]);
 
     // The model list keeps every model, and a provider id with a colon survives the round trip.
     await panel.choose("Model", "2. Unlisted model");
     expect(breakdown.fetch).toHaveBeenLastCalledWith({
+      splitByBilling: true,
       range: "30d",
       botId: "bot-a",
       provider: "p:1",
@@ -281,6 +286,7 @@ it("shows every bot's usage first, then narrows it by bot, model and date range"
 
     await panel.pick("7 days");
     expect(breakdown.fetch).toHaveBeenLastCalledWith({
+      splitByBilling: true,
       range: "7d",
       botId: "bot-a",
       provider: "p:1",
@@ -304,9 +310,13 @@ it("breaks the account's usage down by Space only once there are two", async () 
   ];
   const panel = await renderPanel();
   try {
-    expect(breakdown.fetch).toHaveBeenLastCalledWith({ range: "30d" });
+    expect(breakdown.fetch).toHaveBeenLastCalledWith({ splitByBilling: true, range: "30d" });
     await panel.choose("Space", "Acme team");
-    expect(breakdown.fetch).toHaveBeenLastCalledWith({ range: "30d", spaceId: "space-b" });
+    expect(breakdown.fetch).toHaveBeenLastCalledWith({
+      splitByBilling: true,
+      range: "30d",
+      spaceId: "space-b",
+    });
   } finally {
     ownSpaces.list = [{ id: "space-a", name: "Home" }];
     await panel.unmount();
@@ -324,7 +334,7 @@ it("goes back to all bots when the chosen bot has no usage in the new range", as
     }));
     await panel.pick("Today");
     expect(panel.chosen("Bot")).toBe("All bots");
-    expect(breakdown.fetch).toHaveBeenLastCalledWith({ range: "today" });
+    expect(breakdown.fetch).toHaveBeenLastCalledWith({ splitByBilling: true, range: "today" });
   } finally {
     await panel.unmount();
   }
@@ -525,6 +535,7 @@ it("uses stable matching references for table rows and colliding final filter la
     expect(rowLabels()).toEqual(labels);
     await panel.choose("Model", labels[1]!);
     expect(breakdown.fetch).toHaveBeenLastCalledWith({
+      splitByBilling: true,
       range: "7d",
       provider: "b",
       model: "opaque-b",
@@ -579,7 +590,12 @@ it("names custom usage without guessing a server or changing the model filter", 
     ).toEqual(names);
     expect(await panel.options("Model")).toEqual(["All models", ...names]);
     await panel.choose("Model", "Local Chat");
-    expect(breakdown.fetch).toHaveBeenLastCalledWith({ range: "30d", provider, model: "local-1" });
+    expect(breakdown.fetch).toHaveBeenLastCalledWith({
+      splitByBilling: true,
+      range: "30d",
+      provider,
+      model: "local-1",
+    });
   } finally {
     await panel.unmount();
   }

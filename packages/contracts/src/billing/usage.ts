@@ -67,6 +67,8 @@ export const UsageBreakdownInputSchema = z.object({
   botId: Id.nullish(),
   provider: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
+  /** Split a model only for clients that display the billing source. */
+  splitByBilling: z.boolean().optional(),
   range: UsageDateRangeSchema.default("30d"),
 });
 export type UsageBreakdownInput = z.infer<typeof UsageBreakdownInputSchema>;

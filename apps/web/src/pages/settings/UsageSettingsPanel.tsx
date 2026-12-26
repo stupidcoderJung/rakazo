@@ -55,6 +55,7 @@ export function UsageSettingsPanel({ panelRef }: { panelRef?: RefObject<HTMLDivE
   const modelKey = selectedModel?.key ?? "all";
 
   const input = {
+    splitByBilling: true,
     range,
     ...(spaceId ? { spaceId } : {}),
     ...(botId !== "all" ? { botId } : {}),

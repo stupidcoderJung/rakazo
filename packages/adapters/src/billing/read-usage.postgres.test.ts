@@ -3,6 +3,7 @@ import {
   asSystem,
   createDb,
   provisionMessagingIdentity,
+  readUsageBreakdown,
   runAsSystem,
   runAsTenant,
 } from "@rakazo/db";
@@ -65,6 +66,7 @@ describePostgres("read_usage (PostgreSQL)", () => {
         costUsd: number | null;
         botId?: string;
         runId?: string;
+        billing?: string;
       }) =>
         system.usageRecord.create({
           data: {
@@ -74,14 +76,15 @@ describePostgres("read_usage (PostgreSQL)", () => {
             runId: data.runId,
             provider: "example",
             model: data.model,
+            billing: data.billing,
             inputTokens: data.model === "unpriced" ? null : 100,
             outputTokens: 20,
             totalTokens: 120,
             costUsd: data.costUsd,
           },
         });
-      await usage({ model: "small", costUsd: 0.01, runId: failed.id });
-      await usage({ model: "small", costUsd: 0.01 });
+      await usage({ model: "small", costUsd: 0.01, runId: failed.id, billing: "api_key" });
+      await usage({ model: "small", costUsd: 0.01, billing: "subscription" });
       await usage({ model: "large", costUsd: 0.5 });
       await usage({ model: "unpriced", costUsd: null });
       await usage({ model: "small", costUsd: 2, botId: helper.id });
@@ -102,7 +105,21 @@ describePostgres("read_usage (PostgreSQL)", () => {
         cost_partial: true,
         unpriced_calls: 1,
       });
-      expect(result.top_models_by_calls[0]).toMatchObject({ model: "small", calls: 2 });
+      expect(result.top_models_by_calls[0]).toMatchObject({
+        model: "small",
+        calls: 2,
+        total_tokens: 240,
+        cost_usd: expect.closeTo(0.02),
+      });
+      const split = await readUsageBreakdown(db.prisma, me, {
+        spaceId: me.spaceId,
+        botId: me.botId,
+        range: "7d",
+        model: "small",
+        splitByBilling: true,
+      });
+      expect(split.models.map((row) => row.billing).sort()).toEqual(["api_key", "subscription"]);
+      expect(split.totals.modelCalls).toBe(2);
       expect(result.top_models_by_cost.map(({ model }) => model)).toEqual([
         "large",
         "small",

@@ -212,7 +212,8 @@ async function breakdown(
     WITH RECURSIVE calls AS (
       SELECT COALESCE(u."parentRunId", u."runId") AS "runId",
         width_bucket(u."createdAt", ${dayStarts}::timestamp(3)[]) AS day,
-        u.provider, u.model, u."botId", u.billing,
+        u.provider, u.model, u."botId",
+        ${input.splitByBilling ? Prisma.sql`u.billing` : Prisma.sql`NULL::text`} AS billing,
         COUNT(*) AS "modelCalls",
         SUM(u."inputTokens")::double precision AS "inputTokens",
         BOOL_AND(u."inputTokens" IS NOT NULL OR ${isMedia}) AS "inputComplete",
