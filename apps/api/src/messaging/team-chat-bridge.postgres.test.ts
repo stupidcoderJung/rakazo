@@ -652,7 +652,11 @@ describePostgres("team chat engagement through Graphile jobs (PostgreSQL)", () =
       sandbox: {} as never,
       secrets: {} as never,
       artifacts: {} as never,
-      env: { maxUploadSizeBytes: 10, messagingOpenSignup: false } as never,
+      env: {
+        maxUploadSizeBytes: 10,
+        messagingOpenSignup: false,
+        encryptionKey: "0".repeat(64),
+      } as never,
       messaging: {
         onInbound: (sink: typeof deliver) => {
           deliver = sink;
