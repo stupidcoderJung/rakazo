@@ -639,12 +639,7 @@ export default function Integrations() {
                           label={t`Connect`}
                           accessibilityLabel={t`Connect ${ph({ name: preset.name })}`}
                           onPress={() =>
-                            startAdding({
-                              id: preset.id,
-                              label: preset.name,
-                              kind: preset.kind ?? "mcp",
-                              preset,
-                            })
+                            startAdding({ id: preset.id, label: preset.name, kind: "mcp", preset })
                           }
                           prominence="secondary"
                         />

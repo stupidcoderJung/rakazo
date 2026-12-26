@@ -136,7 +136,7 @@ export function useCustomSourceForm({
     ...addMenuPresets(sourcePresets).map((preset) => ({
       id: `preset:${preset.id}`,
       label: preset.name,
-      kind: preset.kind ?? ("mcp" as const),
+      kind: "mcp" as const,
       preset,
     })),
     { id: "github", label: t`From GitHub`, kind: "github" },

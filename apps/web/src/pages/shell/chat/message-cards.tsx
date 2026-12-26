@@ -563,20 +563,8 @@ export function AppConnectCard({
             <Input
               type="password"
               autoComplete="new-password"
-              aria-label={
-                preset?.kind === "api"
-                  ? t`API key`
-                  : preset?.credentialHelpUrl
-                    ? t`Personal access token`
-                    : t`Bearer token`
-              }
-              placeholder={
-                preset?.kind === "api"
-                  ? t`API key`
-                  : preset?.credentialHelpUrl
-                    ? t`Personal access token`
-                    : t`Bearer token`
-              }
+              aria-label={preset?.credentialHelpUrl ? t`Personal access token` : t`Bearer token`}
+              placeholder={preset?.credentialHelpUrl ? t`Personal access token` : t`Bearer token`}
               value={token}
               onChange={(event) => setToken(event.target.value)}
               disabled={busy}
@@ -593,11 +581,7 @@ export function AppConnectCard({
                 rel="noreferrer"
                 className="text-body-sm text-muted-foreground underline underline-offset-2 hover:text-foreground"
               >
-                {preset.kind === "api" ? (
-                  <Trans>Get your API key</Trans>
-                ) : (
-                  <Trans>Create a personal access token</Trans>
-                )}
+                <Trans>Create a personal access token</Trans>
               </a>
             ) : (
               <span />

@@ -15,7 +15,6 @@ import type { LabFeature } from "@rakazo/contracts";
 import {
   attachmentCountFromEnv,
   availableChatApps,
-  filterCatalogResultsForOrigin,
   mcpSourcePresetsFor,
   messagingProviderName,
   PUBLIC_INTEGRATION_CATALOG_URL,
@@ -390,16 +389,13 @@ export function createRunRuntime(
       defaultListsServer(await connectors.mcpOAuthDefaults.load(), endpoint),
     searchPublicMcpCatalog:
       executorDeps.searchPublicMcpCatalog ??
-      (async (query, signal) =>
-        filterCatalogResultsForOrigin(
-          await searchIntegrationCatalog({
-            baseUrl: env.integrationsCatalogUrl ?? PUBLIC_INTEGRATION_CATALOG_URL,
-            query,
-            signal,
-            fetch: connectors.networkFetch,
-          }),
-          env.webOrigin,
-        )),
+      ((query, signal) =>
+        searchIntegrationCatalog({
+          baseUrl: env.integrationsCatalogUrl ?? PUBLIC_INTEGRATION_CATALOG_URL,
+          query,
+          signal,
+          fetch: connectors.networkFetch,
+        })),
     mcpEvents: connectors.mcpEvents,
     userCloudAgents: connectors.userCloudAgents,
     listConnectedPlugins: (userId) => connectors.integrationSettings.listConnectedPlugins(userId),
