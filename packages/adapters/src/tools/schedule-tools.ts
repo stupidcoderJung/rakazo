@@ -376,7 +376,11 @@ export async function createScheduleFromTool(deps: ScheduleToolDeps, input: Sche
     ...routineNoticeTarget(row),
     change: "created",
     name: row.name,
-    routine: { webhookEnabled: row.webhookEnabled, active: row.active },
+    routine: {
+      webhookEnabled: row.webhookEnabled,
+      githubEnabled: row.githubEnabled,
+      active: row.active,
+    },
   });
 
   return {
@@ -568,7 +572,11 @@ async function createWatchFromTool(
     ...routineNoticeTarget(row),
     change: "created",
     name: row.name,
-    routine: { webhookEnabled: row.webhookEnabled, active: row.active },
+    routine: {
+      webhookEnabled: row.webhookEnabled,
+      githubEnabled: row.githubEnabled,
+      active: row.active,
+    },
   });
   return {
     ok: true as const,

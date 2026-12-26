@@ -62,7 +62,11 @@ import {
 import { fleetPrepareDeps } from "../turn/run-model.js";
 import { refusal } from "../turn/tool-refusal.js";
 import { prepareOwnBotUpdate } from "./own-bot-update-request.js";
-import { dispatchToolName, FLEET_WRITE_TOOL_NAMES_SET } from "./run-tool-selection.js";
+import {
+  dispatchToolName,
+  FLEET_WRITE_TOOL_NAMES_SET,
+  NON_OWNER_CHAT_ALLOWED_TOOLS,
+} from "./run-tool-selection.js";
 import {
   prepareApprovalRuleSuggestion,
   SUGGEST_APPROVAL_RULE,
@@ -457,9 +461,15 @@ export async function prepareToolRequest(
       request.ignoresAllowRules = true;
     }
   }
+  if (ctx.source?.nonOwnerMessagingRun && !NON_OWNER_CHAT_ALLOWED_TOOLS.has(name)) {
+    return refusal(
+      "shared_channel_tool_unavailable",
+      "This tool is unavailable after a shared-channel message.",
+    );
+  }
   if (
     (SCHEDULE_TOOL_NAMES.has(name) || SKILL_TOOL_NAMES.has(name) || name === "remove_mcp_server") &&
-    (ctx.source.messagingChannelRun ||
+    (ctx.source?.messagingChannelRun ||
       (await deps.prisma.steeringMessage.findFirst({
         where: {
           runId: ctx.runId,

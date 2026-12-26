@@ -445,6 +445,7 @@ function modelTurnRequest(
     },
     resumeFromCheckpoint: takeoverResume?.checkpoint,
     turnCheckpoint,
+    checkpointSteps: true,
     yieldSignal: deps.stoppingSignal,
     allowQuotaWait:
       run.trigger === "user" && !run.modelPinned && !turn.records.modelLocked && !thread.groupId,
@@ -600,6 +601,16 @@ function turnInstructions(parts: Parameters<typeof splitUserTurnInstructions>[0]
     ],
     messaging: [parts.messagingContext, parts.replyGuidance],
     history: [parts.hasHistoricalContext, parts.historyRetrievalEnabled, parts.historyMyChats],
+    capabilities: [
+      parts.disabledBuiltinTools ? [...parts.disabledBuiltinTools].sort() : null,
+      parts.pageBrowserAllowed,
+      parts.taskCatalogInstruction,
+      parts.offeredFleetTools,
+      parts.followUpsOffered,
+      parts.backgroundHelpersAllowed,
+      parts.memoryRecallOffered,
+      parts.currentTurnDataInPrompt,
+    ],
   };
   const { shared, scoped } = splitUserTurnInstructions(parts);
   const sharedText = shared.filter(Boolean).join("\n\n");

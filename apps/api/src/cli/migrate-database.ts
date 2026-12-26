@@ -5,7 +5,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { migrateJobQueue, unwrapEnvFromKeyManager } from "@rakazo/adapters";
+import { unwrapEnvFromKeyManager } from "@rakazo/adapters";
+import { migrateJobQueue } from "@rakazo/adapters/job-queue-migrate";
 import { loadRootEnv } from "@rakazo/core/node/load-root-env";
 import {
   databaseUrls,

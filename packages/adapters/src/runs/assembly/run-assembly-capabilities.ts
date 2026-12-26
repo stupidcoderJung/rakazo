@@ -26,7 +26,6 @@ import { loadGroupContext } from "../../bots/group-handoff.js";
 import { recordComputerDisk } from "../../computers/computer-disk.js";
 import { routineSleepNotAfter, scheduleComputerSleep } from "../../computers/computer-idle.js";
 import {
-  provisionComputer,
   screenLeaseIdForRun,
   waitForRunComputerLease,
 } from "../../computers/computer-lifecycle.js";
@@ -104,6 +103,7 @@ import { isFreshChat } from "./run-assembly-records.js";
 import { runBrowserRouting } from "./run-browser-routing.js";
 import {
   lazyRunComputer,
+  provisionRunComputer,
   runningComputerForSave,
   saveSignal,
   workspaceSaveTarget,
@@ -309,7 +309,7 @@ export async function prepareRunComputer(
       }
       computerUse.leaseWaitMs = Math.round(performance.now() - requestedAt);
       getLogger().info("computer.requested");
-      const computer = await provisionComputer(deps, storedComputer.id, context, "bot");
+      const computer = await provisionRunComputer(hold, storedComputer.id, context);
       provisionedAt = performance.now();
       earlierFiles.computerStarted();
       computerUse.screenRelease = { computer, context, keepWarm: false };
@@ -518,7 +518,7 @@ export async function preloadRunMetadata(
         select: { id: true },
         take: 1,
       }),
-      helperToolAllowed("stop_subagent", run.trigger)
+      helperToolAllowed("stop_subagent", run.trigger) && !records.nonOwnerChatRun
         ? bestEffort(
             "load running subagents",
             runningHelpers(deps.prisma, { threadId: thread.id, botId: run.botId }),
@@ -734,6 +734,7 @@ export async function selectRunTools(
     bot,
     channelId,
     conversationRun,
+    nonOwnerMessagingRun,
     nonOwnerChatRun,
     sourceBlocks,
     task,
@@ -884,6 +885,7 @@ export async function selectRunTools(
     // open, approve or use one.
     ...(run.userId === bot.userId &&
     !privateMemberUserId &&
+    !nonOwnerMessagingRun &&
     offersAgentConnectionTools({
       hasMessagingIdentity,
       crossSpaceCommunication: bot.crossSpaceCommunication === true,
@@ -946,9 +948,9 @@ export async function selectRunTools(
   }
   const initialOutsideText = replayOutsideText(recordedHistory, newestHistoryResults(history));
   // The creation intro only asks what the bot is for (see selectBuiltinToolsForRun),
-  // so it gets no connector tools either.
+  // and non-owner chat runs never reach the owner's connected apps.
   const tools =
-    run.trigger === "created"
+    run.trigger === "created" || nonOwnerMessagingRun
       ? strategicBuiltins
       : [...strategicBuiltins, ...strategicConnectorTools];
   const unavailableToolReasons = unavailableBuiltinToolReasons(

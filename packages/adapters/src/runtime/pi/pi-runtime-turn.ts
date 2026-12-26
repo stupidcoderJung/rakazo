@@ -1,4 +1,5 @@
 import type { Message } from "@earendil-works/pi-ai";
+import type { AgentSteeringMessage } from "@rakazo/adapter-kit";
 import { getLogger } from "@rakazo/logging";
 import {
   restoreTurnCheckpoint,
@@ -15,7 +16,11 @@ import type { ToolHost } from "./tools/pi-runtime-tools.js";
 import { agentToolDefinitions, toAgentTools } from "./tools/pi-runtime-tools.js";
 import { omitRunContent } from "./usage/pi-telemetry.js";
 
-export async function preparePiTurn(host: ToolHost, sessionRecorder?: PiSessionRecorder) {
+export async function preparePiTurn(
+  host: ToolHost,
+  sessionRecorder?: PiSessionRecorder,
+  initialSteeringPromise?: Promise<AgentSteeringMessage[]>,
+) {
   const { request, context } = host;
   const toolDefs = request.tools;
   const allTools = toAgentTools(toolDefs, host);
@@ -28,7 +33,7 @@ export async function preparePiTurn(host: ToolHost, sessionRecorder?: PiSessionR
   );
 
   const seenSteeringIds: string[] = [];
-  const initialSteering = request.claimSteering ? await request.claimSteering([]) : [];
+  const initialSteering = await (initialSteeringPromise ?? request.claimSteering?.([]) ?? []);
   const hasCurrentImages = Boolean(
     request.currentRunRequiresImageInput ||
       (request.currentTurnImages?.length && !request.currentTurnImageFileFallback) ||
@@ -62,6 +67,7 @@ export async function preparePiTurn(host: ToolHost, sessionRecorder?: PiSessionR
       offeredToolNames,
       deferredToolNames,
       request.visibleTurnCache,
+      Boolean(request.onVisibleTurnCache || request.visibleTurnCache),
     );
   const representedHistoryIds = new Set(
     restored

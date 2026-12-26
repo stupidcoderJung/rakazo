@@ -67,8 +67,12 @@ export async function mcpPresetCatalogItems(
   ]);
   const [installs, servers] = await Promise.all([
     prisma.capabilityInstall.findMany({
-      where: { ...personalOrOrganizationItemIn(scope), kind: "mcp", AND: [installsAllowed] },
-      select: { source: true, secretId: true, config: true },
+      where: {
+        ...personalOrOrganizationItemIn(scope),
+        kind: { in: ["mcp", "api"] },
+        AND: [installsAllowed],
+      },
+      select: { kind: true, source: true, secretId: true, config: true },
     }),
     prisma.mcpServer.findMany({
       where: { ...serversAllowed, endpoint: { not: null } },
@@ -77,6 +81,7 @@ export async function mcpPresetCatalogItems(
   ]);
   const saved = [
     ...installs.map((row) => ({
+      kind: row.kind === "api" ? ("api" as const) : ("mcp" as const),
       url: normalizeMcpEndpoint(row.source),
       secretId: row.secretId,
       presetId: installPresetId(row.config),
@@ -84,6 +89,7 @@ export async function mcpPresetCatalogItems(
       slugKey: null as string | null,
     })),
     ...servers.map((row) => ({
+      kind: "mcp" as const,
       url: normalizeMcpEndpoint(row.endpoint),
       secretId: row.secretId,
       presetId: null as string | null,
@@ -91,10 +97,11 @@ export async function mcpPresetCatalogItems(
       slugKey: row.slug ? presetKey(row.slug) : null,
     })),
   ];
-  const eligibleRows = (noAuth: boolean) =>
-    noAuth ? saved : saved.filter((row) => Boolean(row.secretId));
+  const eligibleRows = (kind: "mcp" | "api", noAuth: boolean) =>
+    saved.filter((row) => row.kind === kind && (noAuth || Boolean(row.secretId)));
   return presets.flatMap((preset) => {
-    const rows = eligibleRows(Boolean(preset.noAuth));
+    const kind = preset.kind ?? "mcp";
+    const rows = eligibleRows(kind, Boolean(preset.noAuth));
     const fixedUrl = normalizeMcpEndpoint(preset.url);
     let connected: boolean;
     if (fixedUrl !== null) {
@@ -112,7 +119,8 @@ export async function mcpPresetCatalogItems(
           row.slugKey === idKey,
       );
     }
-    return connected || policy.allowPersonalMcp ? [mcpPresetCatalogItem(preset, connected)] : [];
+    const allowed = kind === "api" ? policy.allowCustomApis : policy.allowPersonalMcp;
+    return connected || allowed ? [mcpPresetCatalogItem(preset, connected)] : [];
   });
 }
 

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ComputerRef } from "@rakazo/adapter-kit";
+import type { AdapterContext, ComputerRef } from "@rakazo/adapter-kit";
 import {
   COMPUTER_DAMAGED_ERROR,
   COMPUTER_OWN_ACCOUNT_ERROR,
@@ -17,12 +17,14 @@ import { bestEffort } from "@rakazo/logging";
 import { computerIdleSleepEnabled, providerKeepsHome } from "../../computers/computer-idle.js";
 import {
   ComputerRecoveryRequiredError,
+  provisionComputer,
   toComputerRef,
 } from "../../computers/computer-lifecycle.js";
 import { isSandboxDamagedError } from "../../computers/sandbox/sandbox-errors.js";
 import { sandboxKindCapabilities } from "../../computers/sandbox/sandbox-kind-capabilities.js";
 import { workspaceSaveTimeoutMs } from "../../storage/workspace-save-policy.js";
 import type { RunHold } from "../lifecycle/run-attempt.js";
+import { bindRunShutdown } from "../lifecycle/run-attempt.js";
 import type { RunContext } from "./run-context.js";
 
 /** Bind a resumed save to the original guest without putting its provider reference in the turn. */
@@ -142,4 +144,32 @@ export async function handbackSaveTarget(ctx: RunContext) {
 
 export function saveSignal(signal: AbortSignal, hold: RunHold) {
   return hold.lease.completed ? deadlineSignal(replySaveTimeout(hold.deps.home), signal) : signal;
+}
+
+export async function provisionRunComputer(
+  hold: RunHold,
+  computerId: string,
+  context: AdapterContext,
+) {
+  const { deps } = hold;
+  const turnShutdown = deps.shutdownSignal;
+  const transferShutdown = deps.checkpointShutdownSignal;
+  let restoreDrainBound = false;
+  try {
+    return transferShutdown
+      ? await provisionComputer(deps, computerId, context, "bot", async (stage) => {
+          if (
+            stage === "restoring" &&
+            !restoreDrainBound &&
+            !turnShutdown?.aborted &&
+            hold.lease.valid
+          ) {
+            restoreDrainBound = true;
+            bindRunShutdown(hold, transferShutdown);
+          }
+        })
+      : await provisionComputer(deps, computerId, context, "bot");
+  } finally {
+    if (restoreDrainBound) bindRunShutdown(hold, turnShutdown);
+  }
 }
