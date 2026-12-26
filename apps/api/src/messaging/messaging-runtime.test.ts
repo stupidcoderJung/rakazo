@@ -42,7 +42,11 @@ describe("startMessagingRuntime", () => {
       sandbox: {} as never,
       secrets: {} as never,
       artifacts: {} as never,
-      env: { maxUploadSizeBytes: 10, messagingOpenSignup: false } as never,
+      env: {
+        maxUploadSizeBytes: 10,
+        messagingOpenSignup: false,
+        encryptionKey: "0".repeat(64),
+      } as never,
       messaging: messaging as never,
       messagingInstallations: undefined,
       delivery: {} as never,
@@ -120,6 +124,7 @@ describe("startMessagingRuntime", () => {
         }),
       },
       externalMessage: {
+        findFirst: vi.fn(async () => null),
         findUnique: vi.fn(async () => null),
         create: vi.fn(async () => ({
           id: "ext-msg-1",
@@ -154,7 +159,11 @@ describe("startMessagingRuntime", () => {
       sandbox: {} as never,
       secrets: {} as never,
       artifacts: {} as never,
-      env: { maxUploadSizeBytes: 10, messagingOpenSignup: false } as never,
+      env: {
+        maxUploadSizeBytes: 10,
+        messagingOpenSignup: false,
+        encryptionKey: "0".repeat(64),
+      } as never,
       messaging: messaging as never,
       messagingInstallations: undefined,
       delivery: {} as never,

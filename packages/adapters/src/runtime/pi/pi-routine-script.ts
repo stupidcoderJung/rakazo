@@ -18,6 +18,13 @@ export async function replayRoutineScript(
   const args = { code: script.code, save: true };
   // Consume before dispatch. A model retry must never repeat a partially executed script.
   script.code = undefined;
+  if (script.connectorTools) {
+    host.foundConnectorTools ??= new Map();
+    for (const [name, connectorId] of Object.entries(script.connectorTools)) {
+      host.foundConnectorTools.set(name, connectorId);
+    }
+    script.connectorTools = undefined;
+  }
   const id = `routine_${request.runId}`;
   used.add(id);
   // Keep connector data in a tool result, separate from the owner's instructions.

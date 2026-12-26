@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { AgentEvent, AgentMessage, AgentTool } from "@earendil-works/pi-agent-core";
 import type { Context, JsonValue, Message, ToolCall } from "@earendil-works/pi-ai";
-import type { AgentRunModel } from "@rakazo/adapter-kit";
+import type { AgentRunModel, AgentRuntimeEvent } from "@rakazo/adapter-kit";
 import { isAnsweredOnResumeCall } from "../../runs/turn/answered-on-resume.js";
 import { runToolCallIds } from "../../runs/turn/tool-call-ids.js";
 import type {
@@ -218,4 +218,23 @@ export function recordFinishedToolCall(
       timestamp: Date.now(),
     });
   }
+}
+
+export function stepSaver(signal: AbortSignal, queue: { push(event: AgentRuntimeEvent): void }) {
+  // Queue behind the step's reply events and wait for the executor before the next request.
+  return (checkpoint: string, action: "continue" | "yield", retryAt?: number) =>
+    new Promise<boolean>((resolve) => {
+      if (signal.aborted) return resolve(false);
+      const stop = () => resolve(false);
+      signal.addEventListener("abort", stop, { once: true });
+      const answer = (handedBack: boolean) => {
+        signal.removeEventListener("abort", stop);
+        resolve(handedBack);
+      };
+      queue.push(
+        action === "yield"
+          ? { type: "yielded", retryAt, checkpoint, answer }
+          : { type: "checkpoint", blob: checkpoint, resume: () => answer(false) },
+      );
+    });
 }

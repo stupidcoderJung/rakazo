@@ -303,8 +303,7 @@ function botSecretMetadataDto(
   };
 }
 
-export { enqueueBotIntroRun } from "../bots/bot-intro.js";
-
+export { enqueueBotIntroRun };
 export function botsRoutes(ctx: RouterContext) {
   const { deps, repos, botModelValidation, removeBot, agentImportServices, groupRepos, authed } =
     ctx;
@@ -758,9 +757,8 @@ export function botsRoutes(ctx: RouterContext) {
           where: { id: bot.id },
           select: { webhookSecretId: true },
         });
-        if (current?.webhookSecretId !== stored.id) {
+        if (current?.webhookSecretId !== stored.id)
           throw new ORPCError("CONFLICT", { message: "The webhook key just changed" });
-        }
         await recordSecurityEvent({
           type: "credential.revealed",
           userId: context.actor.userId,
@@ -768,7 +766,9 @@ export function botsRoutes(ctx: RouterContext) {
           metadata: { procedure: "bots.revealWebhookSecret", kind: "webhook", botId: bot.id },
         });
         const origin = deps.env.publishedInboundOrigin;
-        return origin ? { secret, url: botInboundUrl(origin, bot.id, "webhook") } : { secret };
+        if (!origin) return { secret };
+        const inbound = (kind: "webhook" | "github") => botInboundUrl(origin, bot.id, kind);
+        return { secret, url: inbound("webhook"), githubUrl: inbound("github") };
       }),
     },
     groups: {

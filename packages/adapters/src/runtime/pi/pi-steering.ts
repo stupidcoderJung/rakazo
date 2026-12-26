@@ -1,5 +1,6 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { AgentRunRequest, AgentSteeringMessage } from "@rakazo/adapter-kit";
+import { bestEffort } from "@rakazo/logging";
 import {
   midTaskMessageFromPrompt,
   midTaskMessagePrompt,
@@ -46,4 +47,15 @@ export function turnSteering(
     };
   };
   return { prompt, initialPrompt, steeringText, midTurn };
+}
+
+export function claimInitialSteering(request: AgentRunRequest) {
+  if (!request.claimSteering) return;
+  request.onResponseStage?.("steering_start");
+  const pending = request
+    .claimSteering([])
+    .finally(() => request.onResponseStage?.("steering_done"));
+  // Observe failures even if setup throws before awaiting the claim.
+  void bestEffort("claim initial steering", pending);
+  return pending;
 }
