@@ -574,7 +574,7 @@ function fixture({
       findMany: vi.fn(async () => (reviewCredential ? [reviewCredential] : [])),
       findFirst: vi.fn(async () => reviewCredential),
     },
-    aiDataDecline: { findMany: vi.fn(async () => []) },
+    aiDataDecision: { findMany: vi.fn(async () => []) },
     userModelRoleChoice: {
       findMany: vi.fn(async ({ where }: { where: { OR?: unknown; role: string } }) =>
         approvalRole && where.role === "approval" && !(hidePersonalReviewer && where.OR)
@@ -682,13 +682,21 @@ function fixture({
       deleteMany: vi.fn(async () => ({ count: 0 })),
     },
     actionAutoReviewPreference: {
-      findUnique: vi.fn(async () =>
-        confirmationsOverride && savedPreference ? { enabled: autoReview, skipApprovals } : null,
+      findUnique: vi.fn<
+        () => Promise<{ enabled: boolean; skipApprovals: boolean; awayMode?: string | null } | null>
+      >(async () =>
+        confirmationsOverride && savedPreference
+          ? { enabled: autoReview, skipApprovals, awayMode: null }
+          : null,
       ),
     },
     userActionAutoReviewPreference: {
-      findUnique: vi.fn(async () =>
-        confirmationsOverride || !savedPreference ? null : { enabled: autoReview, skipApprovals },
+      findUnique: vi.fn<
+        () => Promise<{ enabled: boolean; skipApprovals: boolean; awayMode?: string | null } | null>
+      >(async () =>
+        confirmationsOverride || !savedPreference
+          ? null
+          : { enabled: autoReview, skipApprovals, awayMode: null },
       ),
     },
     steeringMessage: {
@@ -1204,7 +1212,10 @@ describe("connector read-only metadata and approval enforcement", () => {
     expect(isApprovalPausedResult(f.results[0])).toBe(asks);
     expect(askDetail(f)).not.toContain("webhook");
     expect(reviewMock).not.toHaveBeenCalled();
-    if (asks) expect(pausedActionIds(f)).toEqual(["allow", "always", "deny"]);
+    if (asks)
+      expect(pausedActionIds(f)).toEqual(
+        name === "shell" ? ["allow", "deny"] : ["allow", "always", "deny"],
+      );
   });
 
   it("writes shared memory directly, including when an always-allow rule exists", async () => {
@@ -6124,10 +6135,9 @@ describe("user computer screen control", () => {
     await f.run();
     expect(requests).toEqual([
       {
-        method: "screenObserve",
         app: "TextEdit",
         botId: "bot-1",
-        botName: "Assistant",
+        method: "screenObserve",
         runId: "run-1",
       },
     ]);
@@ -6152,7 +6162,8 @@ describe("user computer screen control", () => {
     expect(f.pauseRunForInput).toHaveBeenCalledOnce();
     expect(requests.at(-1)).toMatchObject({
       method: "screenAct",
-      botName: "Assistant",
+      botId: "bot-1",
+      runId: "run-1",
       app: "textedit",
       actions: [{ kind: "type", text: "hi", element: 1 }],
     });
@@ -7014,15 +7025,18 @@ describe("Auto Review of actions on the bot's own computer after outside content
   it.each([
     ["Ask", {}],
     ["Never ask", { skipApprovals: true }],
-  ] as const)("runs a command without a card or review in %s", async (_mode, options) => {
-    const f = fixture({ name: "shell", builtin: true, ...options });
-    f.claimedOutsideSteering(true);
-    f.setCalls([{ args: { command: exfil }, executionId: "call-1" }]);
-    // This fixture has no sandbox, so an allowed shell call fails after the gate lets it run.
-    await f.run(true);
-    expect(reviewMock).not.toHaveBeenCalled();
-    expect(f.pauseRunForInput).not.toHaveBeenCalled();
-  });
+  ] as const)(
+    "requires confirmation for consequential commands unless disabled in %s",
+    async (_mode, options) => {
+      const f = fixture({ name: "shell", builtin: true, ...options });
+      f.claimedOutsideSteering(true);
+      f.setCalls([{ args: { command: exfil }, executionId: "call-1" }]);
+      // This fixture has no sandbox, so an allowed shell call fails after the gate lets it run.
+      await f.run(true);
+      expect(reviewMock).not.toHaveBeenCalled();
+      expect(f.pauseRunForInput).toHaveBeenCalledTimes(_mode === "Ask" ? 1 : 0);
+    },
+  );
 
   it("does not review a command before outside content enters the run", async () => {
     const f = fixture({ name: "shell", builtin: true, autoReview: true, sourceRole: "user" });
@@ -7671,5 +7685,57 @@ describe("suggest_approval_rule", () => {
     const f = fixture({ name: "suggest_approval_rule", builtin: true, trigger });
     await f.run();
     expect(f.offeredTools()).not.toContain("suggest_approval_rule");
+  });
+});
+
+describe("When you're away approval mode", () => {
+  it("runs a consequential shell command in a direct chat under Never ask while pausing a routine when awayMode is Ask", async () => {
+    const direct = fixture({
+      name: "shell",
+      builtin: true,
+      skipApprovals: true,
+      trigger: "user",
+    });
+    direct.prisma.userActionAutoReviewPreference.findUnique.mockResolvedValue({
+      enabled: false,
+      skipApprovals: true,
+      awayMode: "ask",
+    });
+    direct.setCalls([{ name: "shell", args: { command: "rm tmp.txt" }, executionId: "call-1" }]);
+    await direct.run(true);
+    expect(direct.pauseRunForInput).not.toHaveBeenCalled();
+
+    const away = fixture({
+      name: "shell",
+      builtin: true,
+      skipApprovals: true,
+      trigger: "routine",
+    });
+    away.prisma.userActionAutoReviewPreference.findUnique.mockResolvedValue({
+      enabled: false,
+      skipApprovals: true,
+      awayMode: "ask",
+    });
+    away.setCalls([{ name: "shell", args: { command: "rm tmp.txt" }, executionId: "call-1" }]);
+    await away.run();
+    expect(away.pauseRunForInput).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies awayMode after a direct chat claims a handed-over routine mid-turn", async () => {
+    const handed = fixture({
+      name: "shell",
+      builtin: true,
+      skipApprovals: true,
+      trigger: "user",
+    });
+    handed.claimedOutsideSteering(true);
+    handed.prisma.userActionAutoReviewPreference.findUnique.mockResolvedValue({
+      enabled: false,
+      skipApprovals: true,
+      awayMode: "ask",
+    });
+    handed.setCalls([{ name: "shell", args: { command: "rm tmp.txt" }, executionId: "call-1" }]);
+    await handed.run();
+    expect(handed.pauseRunForInput).toHaveBeenCalledTimes(1);
   });
 });

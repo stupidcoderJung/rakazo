@@ -233,6 +233,15 @@ test("messaging settings show linked chat apps, channels, connections, and team 
   await expect(conversationSettings.getByText("Instructions for this room")).toBeVisible();
   await expect(conversationSettings.getByText("GitHub")).toBeVisible();
   await captureScreenshot(page, testInfo, "messaging-team-conversation-settings");
+  await conversationSettings.getByRole("combobox", { name: "Others can use" }).click();
+  await page.getByRole("option", { name: "Bot knowledge", exact: true }).click();
+  await expect(
+    conversationSettings.getByText(
+      "People in this room can read Rakazo’s memory, skills, and pages.",
+    ),
+  ).toBeVisible();
+  await captureScreenshot(page, testInfo, "messaging-team-conversation-settings-knowledge");
+  await messagingSettings.getByRole("button", { name: "Messaging" }).click();
   await settings.getByTestId("settings-nav-general").click();
   await settings.getByTestId("ui-locale-select").click();
   await page.getByRole("option", { name: "한국어", exact: true }).click();

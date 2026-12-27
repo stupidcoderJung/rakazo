@@ -14,6 +14,7 @@ import {
   compatibleThinkingLevels,
   connectablePersonalCli,
   dataRetentionForConnect,
+  daybreakForConnect,
   defaultCatalogModelId,
   enabledOpenAiCompatibleModelIds,
   keptModelSettings,
@@ -690,6 +691,7 @@ export function createModelConnector(deps: RouterDeps, codexCatalog: CodexLiveCa
     assertModelProviderAllowed(input.provider);
     // Refused before the checks below, whose catch would turn it into a code-less error.
     dataRetentionForConnect(input);
+    daybreakForConnect(input);
     // Organization setup verifies only the submitted key, never a personal connection.
     const credential =
       owner === "organization"

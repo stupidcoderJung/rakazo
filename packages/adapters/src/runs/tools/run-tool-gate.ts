@@ -1,9 +1,9 @@
 import type { AgentToolExecutionObserver, ConnectorCall } from "@rakazo/adapter-kit";
 import {
   approvalEffectStatusSources,
-  approvalModeFromPreference,
   approvalRuleLabel,
   batchActions,
+  classifyShellCommand,
   clicksBeforeTyping,
   connectorKindFromToolName,
   connectorReadRequiresApproval,
@@ -19,6 +19,7 @@ import {
   resolveActionApprovalForTools,
   SITE_SENDING_TOOLS,
   savedContextWriteNeedsReview,
+  shellCommandArg,
   textEditsGiven,
   toolRequiresApproval,
   toolRequiresExplicitApproval,
@@ -50,6 +51,7 @@ import {
   resolveAutoReviewChecker,
 } from "../../approvals/auto-review.js";
 import { pagePaymentPrecheck, paysWithWallet } from "../../billing/spending-gate.js";
+import { resolveBotWorkspacePath } from "../../computers/screens/computer-support.js";
 import { resumeDeviceInvocation } from "../../devices/execution/device-invocations.js";
 import { PHONE_APP_USAGE_TOOL } from "../../devices/tools/phone-app-usage.tool-definition.js";
 import { reportBotMessageWait } from "../../messaging/bot-messages.js";
@@ -65,6 +67,7 @@ import { RAKAZO_DOCS_URLS } from "../../tools/builtin-skills.prompt.js";
 import { watchFromTool } from "../../tools/schedule-tools.js";
 import type { RunContext } from "../assembly/run-context.js";
 import {
+  approvalModeForRunContext,
   isRunTainted,
   nextMutatingEffectOccurrence,
   pauseForApproval,
@@ -84,6 +87,7 @@ import { notifyRun } from "../lifecycle/run-notifications.js";
 import { publishNarrationBeforeAsk } from "../lifecycle/run-progress.js";
 import { locationInputRefusal, refusal } from "../turn/tool-refusal.js";
 import { connectorReads } from "./connector-reads.js";
+import { writeReachesCommandControlFile } from "./run-file-links.js";
 import { auditToolCall } from "./run-tool-audit.js";
 import type { ToolRequest } from "./run-tool-request.js";
 import { prepareScheduleUpdateApproval } from "./run-tool-request.js";
@@ -316,7 +320,33 @@ export async function gateToolCall(
           : undefined;
   const pageUrl = typeof pageTarget === "string" ? normalizedHttpUrl(pageTarget) : undefined;
   const pageSite = pageUrl ? urlSite(pageUrl) : undefined;
-  const mode = approvalModeFromPreference(await ctx.trust.loadAutoReviewPreference());
+  const mode = await approvalModeForRunContext(ctx);
+  const isShellTool = name === "shell" || name === "user_computer_shell";
+  const shellCommand = isShellTool ? shellCommandArg(args) : undefined;
+  if (shellCommand !== undefined && args.command !== shellCommand) {
+    args = { ...args, command: shellCommand };
+    effectRequest = args;
+  }
+  const shellVerdict = shellCommand !== undefined ? classifyShellCommand(shellCommand) : undefined;
+  if (shellVerdict?.tier === "blocked") {
+    return {
+      result: refusal(
+        "shell_command_blocked",
+        shellVerdict.blockReason ?? "This command is blocked.",
+      ),
+    };
+  }
+  // Judged on where the write lands, so links, separate git dirs, and shell rc files still ask.
+  const writesCommandControl =
+    name === "write_file" &&
+    typeof args.path === "string" &&
+    (await writeReachesCommandControlFile(
+      deps.sandbox,
+      await ctx.computer.get("tool", name),
+      resolveBotWorkspacePath(ctx.computer.mode, ctx.bot.id, args.path),
+      context,
+    ));
+
   // Only the approval model reads this, so only Auto looks for outside content here.
   const ownComputerActionReviewed = await ownComputerActionNeedsReview(name, args, {
     tainted: async () => mode === "auto" && (await isRunTainted(ctx)),
@@ -352,6 +382,8 @@ export async function gateToolCall(
   const requiresApprovalByDefault =
     request.heldForApproval ||
     paying ||
+    writesCommandControl ||
+    (name === "shell" && shellVerdict?.tier === "consequential") ||
     unattendedWatch ||
     explicitApproval ||
     routineWrittenAfterOutside ||
@@ -404,6 +436,9 @@ export async function gateToolCall(
         }
       : undefined,
     site: fetchSite,
+    commands: shellVerdict?.commandKeys,
+    consequentialCommands: shellVerdict?.consequentialCommandKeys,
+    commandsAllowStanding: shellVerdict?.allowsStandingCommandRule,
     rules: await ctx.trust.loadApprovalRules(),
   });
   const approvalResolved =
@@ -736,10 +771,22 @@ export async function gateToolCall(
     summary: request.fleetSummary,
     batch: connectorTool?.batch,
     // A standing rule from this card would allow attachments without changing screen permissions.
-    onceOnly: asksEveryTime || explicitApproval || attachesScreenshot,
+    onceOnly:
+      asksEveryTime ||
+      explicitApproval ||
+      attachesScreenshot ||
+      (name === "shell" && !shellVerdict?.allowsStandingCommandRule),
+    shellCommands:
+      name === "shell" && shellVerdict?.allowsStandingCommandRule
+        ? shellVerdict.consequentialCommandKeys
+        : undefined,
     outgoingDraft: connectorTool?.outgoingDraft,
     allowOutgoingDraft:
-      Boolean(connectorTool?.outgoingDraft || connectorTool?.batch?.outgoingDrafts) &&
+      Boolean(
+        name === "send_email" ||
+          connectorTool?.outgoingDraft ||
+          connectorTool?.batch?.outgoingDrafts,
+      ) &&
       ctx.source.ownerStartedRun &&
       !ctx.source.messagingChannelRun &&
       !ctx.thread.groupId,

@@ -1,4 +1,4 @@
-import type { MessageBlock } from "@rakazo/contracts";
+import type { ApprovalMode, MessageBlock } from "@rakazo/contracts";
 import type { ActionApprovalRule } from "@rakazo/core";
 import {
   BACKGROUND_HELPER_TRIGGER,
@@ -26,6 +26,10 @@ import {
   REVIEW_OWNER_MESSAGES,
   REVIEW_OWNER_MESSAGES_WINDOW_MS,
 } from "../../approvals/review-owner-messages.js";
+import {
+  isUnverifiedSenderClientNonce,
+  UNVERIFIED_SENDER_NONCE_PREFIX,
+} from "../../messaging/intake/message-nonce.js";
 import type { EffectiveModelRole } from "../../models/model-roles.js";
 import { effectiveApprovalModel } from "../../models/model-roles.js";
 import { routineTaskInstructions } from "../../routines/routine-watch.js";
@@ -88,6 +92,7 @@ export function createRunTrustLoaders(
     botId: string;
     taskPrompt: string;
     ownerStartedRun: boolean;
+    directOwnerChatRun?: boolean;
     messagingChannelRun: boolean;
     sourceMessage: { id: string; role: string; blocks: unknown } | null;
     /** The owner's own chat-app message that started a messaging run; absent for anyone else. */
@@ -101,6 +106,7 @@ export function createRunTrustLoaders(
     botId,
     taskPrompt,
     ownerStartedRun,
+    directOwnerChatRun = ownerStartedRun && run.trigger !== "routine",
     messagingChannelRun,
     sourceMessage,
     ownerChatMessageBlocks,
@@ -133,15 +139,15 @@ export function createRunTrustLoaders(
       ),
     ));
   let autoReviewPreferencePromise:
-    | Promise<{ enabled: boolean; skipApprovals: boolean }>
+    | Promise<{ enabled: boolean; skipApprovals: boolean; awayMode?: ApprovalMode | null }>
     | undefined;
   const loadAutoReviewPreference = () => {
     autoReviewPreferencePromise ??= findAutoReviewPreference(deps.prisma, {
       userId: run.userId,
       spaceId: run.spaceId,
     }).then((row) => {
-      if (row?.skipApprovals) autoReviewPreferencePromise = undefined;
-      return row ?? { enabled: true, skipApprovals: false };
+      if (row?.skipApprovals || row?.awayMode === "never") autoReviewPreferencePromise = undefined;
+      return row ?? { enabled: true, skipApprovals: false, awayMode: null };
     });
     return autoReviewPreferencePromise;
   };
@@ -213,6 +219,7 @@ export function createRunTrustLoaders(
         if (
           message?.role !== "user" ||
           message.authorUserId !== run.userId ||
+          isUnverifiedSenderClientNonce(message.clientNonce) ||
           message.threadId !== origin?.threadId
         )
           return "";
@@ -256,6 +263,11 @@ export function createRunTrustLoaders(
           threadId: run.threadId,
           role: "user",
           authorUserId: run.userId,
+          // A text that may be forged is not the owner's word.
+          OR: [
+            { clientNonce: null },
+            { NOT: { clientNonce: { startsWith: UNVERIFIED_SENDER_NONCE_PREFIX } } },
+          ],
           seq: { lt: source.seq },
           createdAt: {
             gte: new Date(source.createdAt.getTime() - REVIEW_OWNER_MESSAGES_WINDOW_MS),
@@ -363,7 +375,36 @@ export function createRunTrustLoaders(
         select: { id: true },
       }),
     );
+  // Routines, webhooks, group/channel messages, or unverified messaging steering claimed
+  // mid-turn switch a direct chat to `awayMode`. Verified owner follow-ups from a linked chat
+  // app (`originTrigger: "messaging"`, `authorUserId === run.userId`, not SMS or RCS, no
+  // `channel_message`) stay direct owner chat.
+  const receivedAwaySteering = async () =>
+    Boolean(
+      await deps.prisma.steeringMessage.findFirst({
+        where: {
+          runId,
+          claimedAt: { not: null },
+          OR: [
+            { originTrigger: { not: null }, NOT: { originTrigger: "messaging" } },
+            { message: { blocks: { array_contains: [{ kind: "channel_message" }] } } },
+            {
+              originTrigger: "messaging",
+              message: {
+                OR: [
+                  { authorUserId: null },
+                  { authorUserId: { not: run.userId } },
+                  { clientNonce: { startsWith: UNVERIFIED_SENDER_NONCE_PREFIX } },
+                ],
+              },
+            },
+          ],
+        },
+        select: { id: true },
+      }),
+    );
   return {
+    directOwnerChatRun,
     loadApprovalRules,
     forgetApprovalRules,
     loadApprovalModel,
@@ -374,6 +415,7 @@ export function createRunTrustLoaders(
     routineNamesNewSite,
     loadTrustedConnectors,
     receivedOutsideMessage,
+    receivedAwaySteering,
   };
 }
 

@@ -20,14 +20,13 @@ import {
   ROUTINE_WATCH_MIN_MINUTES,
   RoutineWatchSchema,
   RoutineWatchStateSchema,
+  StoredRoutineWatchStateSchema,
 } from "@rakazo/contracts";
 import type { ActionApprovalRule } from "@rakazo/core";
 import {
   connectorKindFromToolName,
   connectorToolApprovalIdentity,
   isAbortError,
-  isTimeoutError,
-  redactSecrets,
   watchToolRefusal,
 } from "@rakazo/core";
 import type { ComputerMode, PrismaClient, ThreadEvents } from "@rakazo/db";
@@ -42,14 +41,9 @@ import {
   reportJsonColumnOnce,
 } from "@rakazo/db";
 import { getLogger } from "@rakazo/logging";
-import { ComputerBusyError, provisionComputer } from "../computers/computer-lifecycle.js";
-import { nativeShellCommandArgv } from "../computers/host/native-shell.js";
 import { privateChatComputer } from "../computers/member-computers.js";
 import { sandboxKindCapabilities } from "../computers/sandbox/sandbox-kind-capabilities.js";
-import {
-  resolveBotWorkspaceCwd,
-  teamBotWorkspaceDirectory,
-} from "../computers/screens/computer-support.js";
+import { teamBotWorkspaceDirectory } from "../computers/screens/computer-support.js";
 import { connectedContextFor } from "../integrations/connection-context.js";
 import { loadPurchaseRedactions } from "../payments/purchase-service.js";
 import {
@@ -57,10 +51,9 @@ import {
   shellCommandEnvironment,
   VaultKeyUnavailableError,
 } from "../secrets/bot-secrets.js";
-import { recordVaultItemUse } from "../secrets/vault/vault-activity.js";
 import type { SafeWebFetchOptions } from "../web/web-ssrf.js";
 import { endWatchPastItsEnd } from "./routine-end.js";
-import { computerWatchProfile, observeHttpReading, readHttp } from "./routine-http-watch.js";
+import { computerWatchProfile, readHttp } from "./routine-http-watch.js";
 import type { RoutineMcpEventBatch, RoutineMcpEvents } from "./routine-mcp-watch.js";
 import { checkRoutineMcpWatch, storedRoutineWatchState } from "./routine-mcp-watch.js";
 import { checkRestockPage, compareRestockObservation } from "./routine-restock-watch.js";
@@ -77,6 +70,7 @@ import {
   pinWatchRoute,
   requireCurrentWatch,
   StaleWatch,
+  scheduledWatch,
   TRANSFERRED_WATCH_ERROR,
   transferredToolWatch,
   watchBinding,
@@ -87,22 +81,28 @@ import {
   RoutineWatchRetry,
   RoutineWatchToolFailure,
 } from "./routine-watch-errors.js";
+import {
+  clip,
+  errorText,
+  readHeldComputer,
+  withWatchComputerLease,
+} from "./routine-watch-lease.js";
 import type { Reading } from "./routine-watch-reading.js";
 import {
   compareReading,
-  MAX_TRACKED_ENTRIES,
   readItems,
   sha256,
   stableStringify,
   toolResultText,
 } from "./routine-watch-reading.js";
-import { CHECK_TIMEOUT_MS, scheduleWatchSleep } from "./routine-watch-sleep.js";
+import { CHECK_TIMEOUT_MS } from "./routine-watch-sleep.js";
 
 export {
   RoutineWatchError,
   RoutineWatchRetry,
   RoutineWatchToolFailure,
 } from "./routine-watch-errors.js";
+export { FILES_SCRIPT } from "./routine-watch-lease.js";
 export {
   compareReading,
   describeEntryChanges,
@@ -120,12 +120,9 @@ export {
 /** Virtual root for validating watch paths; providers resolve the actual workspace. */
 const WORKSPACE = "/home/rakazo";
 
-const MAX_CHECK_OUTPUT_MIB = 16;
-/** Starting a stopped computer can take longer than a check; it gets its own budget. */
-const PROVISION_TIMEOUT_MS = 5 * 60_000;
 /** A busy or still-booting computer is tried again this soon, not counted as a failure. */
 const RETRY_AFTER_MS = 60_000;
-const MAX_DETAIL = 1_500;
+const MAX_REMOTE_RETRY_MINUTES = 6 * 60;
 
 export type RoutineWatchDeps = {
   prisma: PrismaClient;
@@ -215,7 +212,7 @@ export function describeRoutineWatch(watch: RoutineWatch): string {
   return watch.tool ?? "";
 }
 
-type ComputerCheck = {
+export type ComputerCheck = {
   watchProfile?: ReturnType<typeof computerWatchProfile>;
   started?: boolean;
   dispatchedAt?: number;
@@ -263,11 +260,6 @@ function watchFilter(routine: RoutineWatchTarget) {
   }
 }
 
-function clip(text: string): string {
-  const trimmed = text.trim();
-  return trimmed.length > MAX_DETAIL ? `${trimmed.slice(0, MAX_DETAIL)}…` : trimmed;
-}
-
 function context(routine: RoutineWatchTarget): AdapterContext {
   const operationId = `watch:${routine.id}:${Date.now()}`;
   return {
@@ -287,23 +279,6 @@ async function toolContext(
   return { ...context(routine), ...(await connectedContextFor(prisma, routine)) };
 }
 
-// Lists every file under each path as "path<TAB>size<TAB>mtime". A path that
-// does not exist is reported rather than read as "no files", which would make
-// a deleted folder look unchanged forever.
-export const FILES_SCRIPT = `root="$1"; shift
-if [ -n "$root" ]; then root=$(realpath -- "$root") || exit 1; fi
-status=0
-for p in "$@"; do
-  if [ -e "$p" ]; then
-    if [ -n "$root" ]; then
-      actual=$(realpath -- "$p") || exit 1
-      case "$actual" in "$root"|"$root"/*) ;; *) echo "Path escapes the bot folder" >&2; exit 1 ;; esac
-    fi
-    find -P "$p" -type f -printf '%p\\t%s\\t%T@\\n' || status=1
-  else printf 'MISSING\\t%s\\n' "$p"; fi
-done
-exit "$status"`;
-
 /** Team file checks stay in this bot's folder, including absolute paths. */
 export function resolveWatchPath(mode: ComputerMode, botId: string, path: string): string {
   const folder = watchFolder(mode, botId);
@@ -319,7 +294,7 @@ export function watchFolder(mode: ComputerMode, botId: string): string {
   return mode === "team" ? `${WORKSPACE}/${teamBotWorkspaceDirectory(botId)}` : WORKSPACE;
 }
 
-type WatchReading = Reading & { onQuiet?: () => Promise<void> };
+export type WatchReading = Reading & { onQuiet?: () => Promise<void> };
 
 async function readComputer(
   deps: RoutineWatchDeps,
@@ -340,6 +315,7 @@ async function readComputer(
         }
       : linked;
   if (!bot?.computer) throw new RoutineWatchError("This bot has no computer to check.");
+  const watchBot = { ...bot, computer: bot.computer };
   const mode = parseComputerMode(bot.computer.scope);
   if (watch.kind === "command") {
     // The guard reads bash, so it protects the Linux desktop and never a native shell.
@@ -395,176 +371,25 @@ async function readComputer(
   if (attempt) attempt.watchProfile = profile;
   // Credential lookup and startup can both outlive a schedule or command edit.
   await requireCurrentWatch(deps.prisma, routine, scheduledAt);
-  let computer: Awaited<ReturnType<typeof provisionComputer>>;
-  try {
-    computer = await getLogger().withContext(
-      {
-        reason: "watch",
-        watchKind: watch.kind,
-        "routine.id": routine.id,
-        watchProfile: profile,
-        everyMinutes: watch.everyMinutes,
-      },
-      () =>
-        provisionComputer(deps, computerId, {
-          ...ctx,
-          signal: AbortSignal.timeout(PROVISION_TIMEOUT_MS),
-        }),
-    );
-  } catch (error) {
-    if (error instanceof ComputerBusyError || isAbortError(error) || isTimeoutError(error)) {
-      throw new RoutineWatchRetry();
-    }
-    throw new RoutineWatchError(`Could not start the bot's computer: ${errorText(error)}`);
-  }
-  if (attempt) attempt.started = computer.started === true;
-  // The check's own time budget starts once the computer is up.
-  const cwd = resolveBotWorkspaceCwd(mode, bot.id, undefined);
-  ctx.signal = AbortSignal.timeout(CHECK_TIMEOUT_MS);
-
-  const onQuiet = scheduleWatchSleep(deps.jobs, computerId, computer.started === true);
-  const shellEnvironment =
-    watch.kind === "command" && sandboxKindCapabilities(bot.computer.kind).nativeShell
-      ? await deps.sandbox.environment?.(computer, ctx)
-      : undefined;
-  await requireCurrentWatch(deps.prisma, routine, scheduledAt).catch(async (error) => {
-    // Nothing was dispatched, so this wake no longer needs the full command budget.
-    await onQuiet?.();
-    throw error;
-  });
-  if (attempt) attempt.dispatchedAt = Date.now();
-  if (watch.kind === "command") {
-    // Runs this shell command on the bot's computer every interval, in its folder,
-    // without a model or per-run approval: equivalent to the bot running it itself.
-    const argv = shellEnvironment
-      ? nativeShellCommandArgv(watch.command ?? "", shellEnvironment)
-      : ["sh", "-lc", watch.command ?? ""];
-    // The computer is sent the check with its variables here, so each is a use from then on,
-    // recorded once the check ends, however it ends; a check refused or stopped before this got
-    // none. It has no run or chat, and the audit log never throws, so the check never fails on it.
-    const result = await run(
-      deps,
-      computer,
-      ctx,
-      argv,
-      cwd,
-      commandEnvironment && {
-        env: Object.keys(commandEnvironment.env).length > 0 ? commandEnvironment.env : undefined,
-        unsetEnv: commandEnvironment.unsetEnv,
-      },
-    ).finally(async () => {
-      for (const item of commandEnvironment?.used ?? [])
-        await recordVaultItemUse({
-          bot,
-          spaceId: routine.spaceId,
-          // The routine's owner, whose vault the check reads.
-          userId: routine.userId,
-          tool: "routine_watch",
-          item,
-        });
-    });
-    const revealed = [...secrets];
-    if (result.code !== 0) {
-      const stderr = redactSecrets(result.stderr, revealed);
-      throw new RoutineWatchError(
-        `The check command exited with ${result.code}${stderr ? `: ${clip(stderr)}` : "."}`,
-      );
-    }
-    // Pass the raw JSON. Parsing it here makes a `content` array look like an MCP envelope
-    // on the second parse, and the watch pauses.
-    const stdout = watch.track ? result.stdout : redactSecrets(result.stdout, revealed);
-    const reading = watch.track
-      ? readItems(stdout, watch.track, revealed)
-      : { fingerprint: sha256(stdout), detail: clip(stdout) || null };
-    if (profile === "literal_https_get")
-      observeHttpReading(routine.id, watch, result.stdout, reading);
-    return { ...reading, onQuiet };
-  }
-
-  const result = await run(
-    deps,
-    computer,
-    ctx,
-    ["sh", "-c", FILES_SCRIPT, "watch", mode === "team" ? "." : "", ...paths],
-    cwd,
+  const watchRunId = `watch:${routine.id}`;
+  return withWatchComputerLease(
+    deps.prisma,
+    { computerId, botId: bot.id, runId: watchRunId },
+    (lease, holdSignal) =>
+      readHeldComputer(deps, routine, watch, scheduledAt, attempt, {
+        bot: watchBot,
+        mode,
+        paths,
+        secrets,
+        commandEnvironment,
+        ctx,
+        computerId,
+        profile,
+        lease,
+        holdSignal,
+        watchRunId,
+      }),
   );
-  if (result.code !== 0) {
-    throw new RoutineWatchError(
-      `Could not list the watched files (exit ${result.code})${result.stderr ? `: ${clip(result.stderr)}` : "."}`,
-    );
-  }
-  const entries: Record<string, string> = {};
-  const missing: string[] = [];
-  for (const line of result.stdout.split("\n")) {
-    if (!line) continue;
-    const [first, second, third] = line.split("\t");
-    // Paths went in as `./name`; report them as the bot wrote them.
-    if (first === "MISSING") missing.push((second ?? "").replace(/^\.\//, ""));
-    else if (first) entries[first.replace(/^\.\//, "")] = `${second}:${third}`;
-  }
-  if (missing.length) {
-    throw new RoutineWatchError(`Nothing exists at ${missing.join(", ")}.`);
-  }
-  const fingerprint = sha256(stableStringify(entries));
-  const count = Object.keys(entries).length;
-  return count > MAX_TRACKED_ENTRIES
-    ? { onQuiet, fingerprint, detail: `${count} watched files; something among them changed.` }
-    : { onQuiet, fingerprint, entries, detail: null };
-}
-
-async function run(
-  deps: RoutineWatchDeps,
-  computer: Awaited<ReturnType<typeof provisionComputer>>,
-  ctx: AdapterContext,
-  argv: string[],
-  cwd: string | undefined,
-  launch?: { env?: Record<string, string>; unsetEnv: string[] },
-): Promise<{ stdout: string; stderr: string; code: number }> {
-  let stdout = "";
-  let stderr = "";
-  let code = -1;
-  let stdoutTruncated = false;
-  let remaining = MAX_CHECK_OUTPUT_MIB * 1024 * 1024;
-  try {
-    for await (const event of deps.sandbox.execute(
-      computer,
-      {
-        argv,
-        cwd,
-        timeoutMs: CHECK_TIMEOUT_MS,
-        ...(launch?.env ? { env: launch.env } : {}),
-        ...(launch ? { unsetEnv: launch.unsetEnv } : {}),
-      },
-      ctx,
-    )) {
-      if (event.type === "exit") {
-        code = event.code;
-        stdoutTruncated = !!event.stdoutTruncated;
-      }
-      if (event.type !== "stdout" && event.type !== "stderr") continue;
-      // Let a command finish even on overflow. Never compare a truncated reading.
-      if (remaining < 0) continue;
-      remaining -= Buffer.byteLength(event.data);
-      if (remaining < 0) {
-        stdout = stderr = "";
-        continue;
-      }
-      if (event.type === "stdout") stdout += event.data;
-      else stderr += event.data;
-    }
-  } catch (error) {
-    throw new RoutineWatchError(`The check could not run on the computer: ${errorText(error)}`);
-  }
-  if (remaining < 0) {
-    throw new RoutineWatchError(
-      `The check returned more than ${MAX_CHECK_OUTPUT_MIB} MiB. Narrow the watched paths or reduce the command output.`,
-    );
-  }
-  if (code === 0 && stdoutTruncated)
-    throw new RoutineWatchError(
-      "The check returned incomplete output. Narrow the watched paths or reduce the command output.",
-    );
-  return { stdout, stderr, code };
 }
 
 async function readTool(
@@ -699,10 +524,6 @@ function withoutCallLogs(data: unknown): unknown {
   return rest;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export type RoutineWatchTickDeps = RoutineWatchDeps & {
   jobs: JobPublisher;
 };
@@ -734,7 +555,7 @@ export async function tickRoutineWatch(
   scheduledAt: Date,
 ): Promise<RoutineWatchTick> {
   const watch = parseRoutineWatch(routine.watch);
-  const previous = parseRoutineWatchState(routine.watchState);
+  const previous = StoredRoutineWatchStateSchema.safeParse(routine.watchState).data;
   const now = new Date();
   const attempt: ComputerCheck = {};
   // Measure the scheduled read separately from claiming or delivering any resulting run.
@@ -784,24 +605,31 @@ export async function tickRoutineWatch(
     if (shouldRetry) {
       if (error instanceof VaultKeyUnavailableError)
         getLogger().warn("routine.watch_deferred", { "routine.id": routine.id, error });
-      // These wait a full interval and record the failure, so the next check can tell.
+      // Retry once at the normal interval. Never poll faster than the owner requested.
       const remoteCheck =
         watch?.kind === "http" || watch?.kind === "mcp" || watch?.kind === "restock";
-      const recorded = watch && (remoteCheck || oneMoreCheck);
+      const retryMinutes =
+        remoteCheck && previous?.retrying
+          ? Math.max(
+              watch.everyMinutes,
+              Math.min(MAX_REMOTE_RETRY_MINUTES, 2 * (previous.retryMinutes ?? watch.everyMinutes)),
+            )
+          : undefined;
       const retryAt =
-        recorded || watch?.kind === "tool"
-          ? nextRoutineWatchAt(watch, now)
+        remoteCheck || watch?.kind === "tool"
+          ? nextRoutineWatchAt({ everyMinutes: retryMinutes ?? watch.everyMinutes }, now)
           : new Date(now.getTime() + RETRY_AFTER_MS);
       const deferred = await deps.prisma.routine.updateMany({
-        where: { id: routine.id, userId: routine.userId, active: true, nextRunAt: scheduledAt },
+        where: scheduledWatch(routine, scheduledAt),
         data: {
           nextRunAt: retryAt,
-          ...(recorded
+          ...(remoteCheck || oneMoreCheck
             ? {
                 watchState: {
                   checkedAt: now.toISOString(),
                   outcome: "failed",
                   retrying: true,
+                  ...(retryMinutes !== undefined ? { retryMinutes } : {}),
                   fingerprint: previous?.fingerprint ?? null,
                   ...(mcp ? { mcp } : {}),
                   ...(toolState?.installId ? { installId: toolState.installId } : {}),
@@ -835,7 +663,7 @@ export async function tickRoutineWatch(
         ? error.message
         : String(error);
     const paused = await deps.prisma.routine.updateMany({
-      where: { id: routine.id, userId: routine.userId, active: true, nextRunAt: scheduledAt },
+      where: scheduledWatch(routine, scheduledAt),
       data: {
         active: false,
         nextRunAt: null,
@@ -886,7 +714,7 @@ export async function tickRoutineWatch(
   }
   if (await endWatchPastItsEnd(deps, routine, nextRunAt, scheduledAt)) return { run: false };
   const claimed = await deps.prisma.routine.updateMany({
-    where: { id: routine.id, userId: routine.userId, active: true, nextRunAt: scheduledAt },
+    where: scheduledWatch(routine, scheduledAt),
     data: { nextRunAt, watchState: outcome.state },
   });
   if (claimed.count !== 1) return { run: false };

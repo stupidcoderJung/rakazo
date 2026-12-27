@@ -230,6 +230,17 @@ export const ROW_SECURITY_MODELS: ReadonlySet<string> = new Set([
   "CollectionRecordKey",
   "CollectionRecordRelation",
   "CollectionRecordActivity",
+  "AgentHome",
+  "SpaceModelPreference",
+  "BrowserProfile",
+  "NotificationPreference",
+  "ActionAutoReviewPreference",
+  "AiDataDecision",
+  "SpaceMemoryConfig",
+  "BotSection",
+  "ChatGroup",
+  "BotDeletion",
+  "CloudAgent",
 ]);
 
 /**
