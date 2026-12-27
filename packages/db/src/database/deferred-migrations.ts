@@ -1,8 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Worker } from "node:worker_threads";
 import { Client } from "pg";
 
 /** First line of a migration that may only run once the release before it has stopped. */
@@ -192,23 +192,12 @@ async function rollBackLockConflict(migrationUrl: string, migrationsPath: string
   }
 }
 
-/**
- * The database package's own Prisma CLI, so no package manager is needed. A worker thread runs
- * it: the desktop app runs migrations in a utility process, which cannot start Node.
- */
-function runPrisma(dbPackageDir: string, env: Record<string, string>): Promise<number> {
+/** The database package's own Prisma CLI, run by this runtime so no package manager is needed. */
+function prismaCli(dbPackageDir: string) {
   const manifest = createRequire(path.join(dbPackageDir, "package.json")).resolve(
     "prisma/package.json",
   );
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(path.join(path.dirname(manifest), "build/index.js"), {
-      argv: ["migrate", "deploy", "--config", path.join(dbPackageDir, "prisma.config.ts")],
-      env: { ...process.env, ...env },
-      execArgv: [],
-    });
-    worker.once("error", reject);
-    worker.once("exit", resolve);
-  });
+  return path.join(path.dirname(manifest), "build/index.js");
 }
 
 /**
@@ -269,11 +258,15 @@ async function deployBatch(
 ) {
   for (let attempt = 0; ; attempt++) {
     try {
-      const code = await runPrisma(input.dbPackageDir, {
-        DATABASE_MIGRATION_URL: deployUrl,
-        RAKAZO_MIGRATIONS_PATH: migrationsPath,
+      execFileSync(process.execPath, [prismaCli(input.dbPackageDir), "migrate", "deploy"], {
+        cwd: input.dbPackageDir,
+        stdio: "inherit",
+        env: {
+          ...process.env,
+          DATABASE_MIGRATION_URL: deployUrl,
+          RAKAZO_MIGRATIONS_PATH: migrationsPath,
+        },
       });
-      if (code !== 0) throw new Error(`prisma migrate deploy exited with code ${code}`);
       break;
     } catch (error) {
       const delay = (input.lockRetryDelaysMs ?? LOCK_RETRY_DELAYS_MS)[attempt];

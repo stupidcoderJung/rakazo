@@ -42,6 +42,8 @@ describe("classifyShellCommand", () => {
     ["wget https://example.test/file.tar.gz", ["wget"], true],
     ["git push origin main", ["git push"], true],
     ["git reset --hard HEAD~1", ["git reset"], true],
+    ["git branch --edit-des", ["git branch"], true],
+    ["git branch --merged --edit-des", ["git branch"], true],
     ["git branch -D feature", ["git branch"], true],
     ["pnpm install", ["pnpm install"], true],
     ["find . -name '*.tmp' -delete", ["find"], false],

@@ -1,5 +1,5 @@
 import type { RealtimeFanout } from "@rakazo/adapter-kit";
-import type { BotSecretDestination, MessageBlock, OneTimeCodeTarget } from "@rakazo/contracts";
+import type { MessageBlock } from "@rakazo/contracts";
 import {
   ALLOW_ANY_SITE_ANSWER,
   BOT_INSTRUCTIONS_MAX_LENGTH,
@@ -68,6 +68,7 @@ import {
   outgoingDraftAnswerWantsAlways,
   parseEditedInstructionsAnswer,
 } from "./outgoing-draft.js";
+import type { RunSecretWriter } from "./run-secret-writer.js";
 import { createPendingSteeringRun, releaseUnreadHandovers } from "./thread-steering.js";
 export const STRATEGIC_INITIATIVE_NONCE_PREFIX = "strategic-initiative";
 
@@ -114,27 +115,7 @@ export const APPROVAL_EXPIRED_RESULT = {
 const DISMISSED_SECRET_RESULT = { ok: false, dismissed: true } as const;
 const DISMISSED_SECRET_PROMPT = "The user dismissed this request.";
 
-export interface RunSecretWriter {
-  withPrepared?<T>(
-    prisma: PrismaClient,
-    input: AnswerRunInput,
-    commit: (writer: RunSecretWriter) => Promise<T>,
-  ): Promise<T>;
-  store(input: {
-    botId: string;
-    credential?: BotSecretDestination;
-    /** The site a code card was shown for. */
-    oneTimeCode?: OneTimeCodeTarget;
-    /** False for a login card answered with "Save to Vault" off. */
-    remember: boolean;
-    runId: string;
-    userId: string;
-    spaceId: string;
-    plaintext: string;
-    tx: Prisma.TransactionClient;
-  }): Promise<void>;
-}
-
+export type { RunSecretWriter } from "./run-secret-writer.js";
 /** How many of a run's newest bot messages a card lookup scans. */
 export const PENDING_ASK_SCAN = 50;
 

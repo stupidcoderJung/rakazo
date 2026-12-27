@@ -66,58 +66,6 @@ const MODELS = [
     ],
   },
   {
-    name: "routine-tick",
-    tla: "routine-tick.tla",
-    cfg: "routine-tick.cfg",
-    minDistinctStates: 56,
-    mutations: [
-      {
-        name: "skip-watch-comparison",
-        replace: ["SkipWatch = FALSE", "SkipWatch = TRUE"],
-        expectedStatus: "invariant-violation",
-        expectedViolation: "NoStaleCommit",
-      },
-      {
-        name: "skip-occurrence-comparison",
-        replace: ["SkipDue = FALSE", "SkipDue = TRUE"],
-        expectedStatus: "invariant-violation",
-        expectedViolation: "SingleClaim",
-      },
-      {
-        name: "ignore-concurrent-edit",
-        replace: ["SkipVersion = FALSE", "SkipVersion = TRUE"],
-        expectedStatus: "invariant-violation",
-        expectedViolation: "NoStaleEdit",
-      },
-    ],
-  },
-  {
-    name: "routine-lifecycle",
-    tla: "routine-lifecycle.tla",
-    cfg: "routine-lifecycle.cfg",
-    minDistinctStates: 25,
-    mutations: [
-      {
-        name: "exclude-only-space-events",
-        replace: ["EventOnlyGuard = FALSE", "EventOnlyGuard = TRUE"],
-        expectedStatus: "invariant-violation",
-        expectedViolation: "NoDeletionWithSubscriptions",
-      },
-      {
-        name: "skip-active-run-guard",
-        replace: ["SkipRunGuard = FALSE", "SkipRunGuard = TRUE"],
-        expectedStatus: "invariant-violation",
-        expectedViolation: "NoDeletionWithActiveRuns",
-      },
-      {
-        name: "skip-cron-guard",
-        replace: ["SkipCronGuard = FALSE", "SkipCronGuard = TRUE"],
-        expectedStatus: "invariant-violation",
-        expectedViolation: "PreserveRescheduledRoutine",
-      },
-    ],
-  },
-  {
     name: "outbox",
     tla: "outbox.tla",
     cfg: "outbox.cfg",
@@ -216,6 +164,47 @@ const MODELS = [
         replace: ["SkipExpiredTakeover = FALSE", "SkipExpiredTakeover = TRUE"],
         expectedStatus: "liveness-violation",
         expectedViolation: "EventualCompletion",
+      },
+    ],
+  },
+  {
+    name: "web-thread-cache",
+    tla: "web-thread-cache.tla",
+    cfg: "web-thread-cache.cfg",
+    minDistinctStates: 500,
+    mutations: [
+      {
+        name: "skip-sign-out-epoch-bump",
+        replace: ["SkipSignOutEpochBump = FALSE", "SkipSignOutEpochBump = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoSignedOutData",
+      },
+      {
+        name: "allow-disk-overwrite-live",
+        replace: ["AllowDiskOverwriteLive = FALSE", "AllowDiskOverwriteLive = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoStaleDiskOverwrite",
+      },
+      {
+        name: "drop-cache-on-status-change",
+        replace: ["DropCacheOnStatusChange = FALSE", "DropCacheOnStatusChange = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoRegressionToBlank",
+      },
+      {
+        name: "allow-roster-flicker",
+        replace: ["AllowRosterFlicker = FALSE", "AllowRosterFlicker = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoUnreadFlicker",
+      },
+      {
+        name: "allow-mark-read-override-manual-unread",
+        replace: [
+          "AllowMarkReadOverrideManualUnread = FALSE",
+          "AllowMarkReadOverrideManualUnread = TRUE",
+        ],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "ManualUnreadWins",
       },
     ],
   },

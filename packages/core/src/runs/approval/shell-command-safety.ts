@@ -547,22 +547,26 @@ function isSafeGitSegment(args: string[]): boolean {
         positionalCount += rest.length - j - 1;
         break;
       }
-      if (
-        /^-(?:[a-zA-Z]*[dDmMcCfFut])|^--(?:delete|move|copy|force|set-upstream-to|unset-upstream|edit-description|create-reflog|track|no-track)(?:=|$)/.test(
-          arg,
-        )
-      ) {
-        return false;
-      }
       if (arg === "--list") {
         hasListFlag = true;
         continue;
       }
-      if (GIT_BRANCH_VALUE_FLAGS.has(arg)) {
-        j++;
+      if (
+        /^-[arvq]+$/.test(arg) ||
+        ["--all", "--remotes", "--verbose", "--show-current"].includes(arg)
+      )
+        continue;
+      if (GIT_BRANCH_VALUE_FLAGS.has(arg.split("=")[0]!)) {
+        if (
+          ["--format", "--sort", "--points-at"].includes(arg) &&
+          rest[j + 1] &&
+          !rest[j + 1]!.startsWith("-")
+        )
+          j++;
         continue;
       }
-      if (arg.startsWith("-")) continue;
+      // Git accepts abbreviated long options, so only recognized read-only flags can pass.
+      if (arg.startsWith("-")) return false;
       positionalCount++;
     }
     return positionalCount === 0 || hasListFlag;

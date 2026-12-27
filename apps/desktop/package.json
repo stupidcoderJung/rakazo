@@ -44,7 +44,7 @@
     "afterPack": "./scripts/verify-mac-helpers.cjs",
     "afterSign": "./scripts/verify-fuses.cjs",
     "electronFuses": {
-      "runAsNode": false,
+      "runAsNode": true,
       "enableNodeCliInspectArguments": false,
       "enableEmbeddedAsarIntegrityValidation": true,
       "onlyLoadAppFromAsar": true,

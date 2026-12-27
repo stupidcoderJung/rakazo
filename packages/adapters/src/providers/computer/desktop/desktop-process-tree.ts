@@ -1,7 +1,5 @@
-import type { ChildProcess } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { spawn } from "node:child_process";
-import type { NodeProcess } from "@rakazo/core/node/node-process";
-import { forkNode } from "@rakazo/core/node/node-process";
 import koffi from "koffi";
 
 export interface NativeProcessTree {
@@ -99,25 +97,20 @@ function windowsProcessTree(pid: number): NativeProcessTree {
   };
 }
 
-// The wrapper waits for its input until the parent assigns its Windows Job. Commands and
-// credentials go through that input, never the command line. Descendants inherit the Job.
+// The wrapper waits on a private pipe until the parent assigns its Windows Job. Commands and
+// credentials go through that pipe, never the command line. Descendants inherit the Job.
 // Keep console applications attached; our Job owns descendants across wrapper exit.
-// It exits itself: an Electron utility process never does.
 const WINDOWS_COMMAND_WRAPPER = `
 const { spawn } = require('node:child_process');
-const run = (input) => {
+let input = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => { input += chunk; });
+process.stdin.on('end', () => {
   const { argv, env } = JSON.parse(input);
   const child = spawn(argv[0], argv.slice(1), { env, shell: false, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true });
-  child.on('error', (error) => { console.error(error.message); process.exit(1); });
-  child.on('exit', (code) => process.exit(code ?? 1));
-};
-if (process.parentPort) process.parentPort.once('message', (event) => run(event.data));
-else {
-  let input = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', (chunk) => { input += chunk; });
-  process.stdin.on('end', () => run(input));
-}
+  child.on('error', (error) => { console.error(error.message); process.exitCode = 1; });
+  child.on('exit', (code) => { process.exitCode = code ?? 1; });
+});
 `;
 
 export function spawnOwnedCommand(
@@ -125,68 +118,54 @@ export function spawnOwnedCommand(
   cwd: string,
   env: NodeJS.ProcessEnv,
 ): {
-  child: ChildProcess | NodeProcess;
+  child: ChildProcessWithoutNullStreams;
   tree: NativeProcessTree;
 } {
-  if (process.platform === "win32") return spawnWindowsOwnedCommand(argv, cwd, env);
-  const child = spawn(argv[0]!, argv.slice(1), {
-    cwd,
-    env,
-    detached: true,
-    shell: false,
-    windowsHide: true,
-  });
+  const windows = process.platform === "win32";
+  const child = spawn(
+    windows ? process.execPath : argv[0]!,
+    windows ? ["-e", WINDOWS_COMMAND_WRAPPER] : argv.slice(1),
+    {
+      cwd,
+      env: windows ? { ...env, ELECTRON_RUN_AS_NODE: "1" } : env,
+      detached: !windows,
+      shell: false,
+      windowsHide: true,
+    },
+  );
   const pid = child.pid;
-  const tree: NativeProcessTree = {
-    alive() {
-      if (!pid) return false;
-      try {
-        process.kill(-pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    kill() {
-      if (pid) {
-        try {
-          process.kill(-pid, "SIGKILL");
-        } catch {
-          child.kill("SIGKILL");
-        }
-      }
-    },
-    close() {},
-  };
+  let tree: NativeProcessTree;
+  try {
+    tree =
+      windows && pid
+        ? windowsProcessTree(pid)
+        : {
+            alive() {
+              if (!pid) return false;
+              try {
+                process.kill(-pid, 0);
+                return true;
+              } catch {
+                return false;
+              }
+            },
+            kill() {
+              if (pid) {
+                try {
+                  process.kill(-pid, "SIGKILL");
+                } catch {
+                  child.kill("SIGKILL");
+                }
+              }
+            },
+            close() {},
+          };
+  } catch (error) {
+    child.on("error", () => undefined);
+    child.kill("SIGKILL");
+    throw error;
+  }
   child.stdin.on("error", () => undefined);
-  return { child, tree };
-}
-
-/** A Node process holds the command until it is in our Job, which needs its PID once it starts. */
-function spawnWindowsOwnedCommand(argv: string[], cwd: string, env: NodeJS.ProcessEnv) {
-  const child = forkNode({ code: WINDOWS_COMMAND_WRAPPER, args: [], cwd, env });
-  let owned: NativeProcessTree | undefined;
-  let killed = false;
-  const own = () => {
-    try {
-      owned = windowsProcessTree(child.pid!);
-    } catch (error) {
-      child.kill("SIGKILL");
-      child.emit("error", error);
-      return;
-    }
-    if (killed) owned.kill();
-    else child.writeInput(JSON.stringify({ argv, env }));
-  };
-  child.once("spawn", own);
-  const tree: NativeProcessTree = {
-    alive: () => (owned ? owned.alive() : !killed && child.exitCode === null),
-    kill() {
-      killed = true;
-      if (owned) owned.kill();
-      else child.kill("SIGKILL");
-    },
-    close: () => owned?.close(),
-  };
+  if (windows) child.stdin.end(JSON.stringify({ argv, env }));
   return { child, tree };
 }
