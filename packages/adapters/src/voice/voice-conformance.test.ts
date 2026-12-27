@@ -9,6 +9,7 @@ import { GoogleVoiceProvider } from "../providers/voice/google/google-voice.js";
 import type { SayRunner } from "../providers/voice/macos/macos-voice.js";
 import { MacOsVoiceProvider } from "../providers/voice/macos/macos-voice.js";
 import { MiniMaxVoiceProvider } from "../providers/voice/minimax/minimax-voice.js";
+import { ChatGptVoiceProvider } from "../providers/voice/openai/chatgpt-voice.js";
 import { OpenAIVoiceProvider } from "../providers/voice/openai/openai-voice.js";
 import {
   OpenAiCompatibleVoiceProvider,
@@ -105,6 +106,13 @@ interface VoiceConformanceFixture {
 
 const TEST_KEY = "test-voice-key";
 const bearer = { authorization: `Bearer ${TEST_KEY}` };
+const CHATGPT_JWT = [
+  "eyJhbGciOiJub25lIn0",
+  Buffer.from(
+    JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-1" } }),
+  ).toString("base64url"),
+  "",
+].join(".");
 
 const SPEECH_SERVER = "https://192.0.2.10:8880/v1";
 
@@ -174,6 +182,10 @@ const fixtures: Record<VoiceProviderId, VoiceConformanceFixture> = {
         form: ["file", "model"],
       },
     },
+  },
+  "openai-codex": {
+    provider: () => new ChatGptVoiceProvider(),
+    apiKey: CHATGPT_JWT,
   },
   google: {
     provider: () => new GoogleVoiceProvider(),
@@ -398,9 +410,9 @@ describe.each(kinds)("%s voice conformance", (kind) => {
     expect(VoiceCatalogEntrySchema.safeParse({ id: kind, ...definition.catalog }).success).toBe(
       true,
     );
-    // Every provider lists voices and speaks; the tests below call both.
+    // Every provider lists voices; live-only providers do not synthesize standalone clips.
     expect(described.capabilities.catalog).toBe(true);
-    expect(described.capabilities.synthesize).toBe(true);
+    expect(described.capabilities.synthesize).toBe(!definition.catalog.realtimeOnly);
     expect(described.capabilities.transcribe).toBe(definition.catalog.transcribe);
     expect(typeof provider.transcribe === "function").toBe(definition.catalog.transcribe);
     expect(Boolean(described.capabilities.languages)).toBe(Boolean(definition.catalog.languages));
@@ -416,6 +428,7 @@ describe.each(kinds)("%s voice conformance", (kind) => {
       expect(voice.id).not.toBe("");
       expect(voice.label).not.toBe("");
     }
+    if (!provider.describe().capabilities.synthesize) return;
     const clip = await provider.synthesize(
       { apiKey, voiceId: voices[0]!.id, text: "Hello there." },
       ctx,

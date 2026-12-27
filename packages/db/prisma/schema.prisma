@@ -7,32 +7,26 @@ datasource db {
   provider = "postgresql"
 }
 
-model AiDataConsent {
-  userId String
-  spaceId String
-  recipientKey String
-  version String
-  grantedAt DateTime @default(now())
-  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
-  space Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
-  spaceMember SpaceMember @relation(fields: [spaceId, userId], references: [spaceId, userId], onDelete: Cascade)
-
-  @@id([userId, spaceId, recipientKey])
-  @@map("ai_data_consents")
+enum AiDataChoice {
+  ALLOWED
+  DECLINED
+  UNANSWERED
 }
 
-model AiDataDecline {
+model AiDataDecision {
   userId String
   spaceId String
   recipientKey String
   version String
-  declinedAt DateTime @default(now())
+  decision AiDataChoice
+  revision Int
+  updatedAt DateTime @default(now()) @updatedAt
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   space Space @relation(fields: [spaceId], references: [id], onDelete: Cascade)
   spaceMember SpaceMember @relation(fields: [spaceId, userId], references: [spaceId, userId], onDelete: Cascade)
 
   @@id([userId, spaceId, recipientKey])
-  @@map("ai_data_declines")
+  @@map("ai_data_decisions")
 }
 
 model User {
@@ -44,8 +38,7 @@ model User {
   oauthConsents OauthConsent[]
   meetingSessions MeetingSession[]
   nativeCalendarRequests NativeCalendarRequest[]
-  aiDataConsents AiDataConsent[]
-  aiDataDeclines AiDataDecline[]
+  aiDataDecisions AiDataDecision[]
   pages          Page[]
   pageGrants PageGrant[]
   pageComments PageComment[]
@@ -992,6 +985,7 @@ model ActionAutoReviewPreference {
   user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   enabled       Boolean  @default(false)
   skipApprovals Boolean  @default(false)
+  awayMode      String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -1019,8 +1013,7 @@ model Member {
 model Space {
   meetingSessions MeetingSession[]
   meetingAllowanceUses MeetingAllowanceUse[]
-  aiDataConsents              AiDataConsent[]
-  aiDataDeclines              AiDataDecline[]
+  aiDataDecisions AiDataDecision[]
   id                          String                       @id
   organizationId              String
   organization                Organization                 @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -1151,6 +1144,7 @@ model SpaceKey {
 }
 
 model SpaceMember {
+  aiConsentReset Int @default(0)
   id               String                 @id
   spaceId          String
   organizationId   String
@@ -1164,8 +1158,7 @@ model SpaceMember {
   organizationModelId String?
   modelPreferences SpaceModelPreference[]
   voicePreferences SpaceVoicePreference[]
-  aiDataConsents AiDataConsent[]
-  aiDataDeclines AiDataDecline[]
+  aiDataDecisions AiDataDecision[]
   modelRoleChoices SpaceModelRoleChoice[]
   settingOverrides SpaceSettingOverride[]
   threadReads      ThreadRead[]
@@ -3472,8 +3465,12 @@ model MessagingLinkCode {
   botId     String
   expiresAt DateTime
   createdAt DateTime @default(now())
+  /// The chat a fresh address sent the code from, waiting for the person there to reply YES.
+  pendingProvider String?
+  pendingAddress  String?
 
   @@index([userId])
+  @@index([pendingProvider, pendingAddress])
   @@map("messaging_link_codes")
 }
 
@@ -4010,6 +4007,7 @@ model UserActionAutoReviewPreference {
   user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   enabled       Boolean  @default(false)
   skipApprovals Boolean  @default(false)
+  awayMode      String?
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 

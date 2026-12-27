@@ -11,6 +11,10 @@ export { isSecretAskBlock } from "../asks/ask-kind.js";
 
 import { urlSite } from "../primitives/egress.js";
 import { isRecord } from "../primitives/records.js";
+import {
+  classifyShellCommand,
+  commandAllowsStandingApproval,
+} from "./approval/shell-command-safety.js";
 import { argumentGiven, writesRoutinePrompt } from "./given-arguments.js";
 import { HTTP_LINK, productLinks } from "./show-products-links.js";
 
@@ -287,6 +291,19 @@ export function isOwnerStartedRun(
 }
 
 /**
+ * A run the owner directly triggered in chat right now: their own message in the app or a linked
+ * chat app, or a follow-up they wrote. Routines (crons), webhooks, tickets, bot messages, spawns,
+ * and other people in shared channels are "when you're away" runs.
+ */
+export function isDirectOwnerChatRun(
+  trigger: string,
+  followUpFromUser: boolean,
+  otherPersonChat = false,
+): boolean {
+  return trigger !== "routine" && isOwnerStartedRun(trigger, followUpFromUser, otherPersonChat);
+}
+
+/**
  * Runs nobody is watching when they ask: a schedule, a webhook, another bot (a message or a new
  * bot's first task) or a ticket started them. An approval card one of them posts expires unanswered after this long, and the action does
  * not run; a card from a chat someone is in stays open until answered.
@@ -560,6 +577,23 @@ export function standingApprovalSite(
 }
 
 /**
+ * The shell commands an Always allow answer saves rules for: each consequential command prefix
+ * when every segment allows standing rules (never broad shell/script wrappers).
+ */
+export function standingApprovalCommands(effect: {
+  kind: string;
+  request: unknown;
+}): string[] | undefined {
+  if (canonicalBuiltinToolName(effect.kind) !== "shell") return undefined;
+  const request = effect.request as { command?: unknown } | null;
+  if (typeof request?.command !== "string") return undefined;
+  const verdict = classifyShellCommand(request.command);
+  return verdict.allowsStandingCommandRule && verdict.consequentialCommandKeys.length > 0
+    ? verdict.consequentialCommandKeys
+    : undefined;
+}
+
+/**
  * An every-site allow covers only fetches: other tools send the run's data to the site, which an
  * approval for reading pages does not cover. Blocking or asking about every site covers them all.
  */
@@ -612,6 +646,17 @@ function categoryMatches(
  */
 const COMPOSIO_CODE_TOOLS = new Set(["composio_remote_workbench", "composio_remote_bash_tool"]);
 
+function commandRuleCoversKey(ruleValue: string, commandKey: string): boolean {
+  const rule = ruleValue.trim().toLowerCase();
+  const key = commandKey.trim().toLowerCase();
+  if (!rule || !key) return false;
+  return key === rule || key.startsWith(`${rule} `);
+}
+
+const SHELL_COMMAND_RULE_TOOLS = new Set(["shell", "user_computer_shell"]);
+/** Always allow is saved from a card about the bot's own computer, so it never covers the owner's. */
+const STANDING_COMMAND_RULE_TOOL = "shell";
+
 function ruleMatches(
   rule: ActionApprovalRule,
   toolName: string,
@@ -619,10 +664,14 @@ function ruleMatches(
   readOnly: boolean | undefined,
   vettedRead: boolean | undefined,
   site: string | undefined,
+  commands: readonly string[] | undefined,
+  consequentialCommands: readonly string[] | undefined,
+  commandsAllowStanding: boolean | undefined,
 ): boolean {
   if (
     rule.effect === "deny" &&
     rule.matchKind !== "site" &&
+    rule.matchKind !== "command" &&
     COMPOSIO_CODE_TOOLS.has(toolName.toLowerCase())
   ) {
     return true;
@@ -631,6 +680,19 @@ function ruleMatches(
   switch (rule.matchKind) {
     case "site":
       return site !== undefined && siteRuleCovers(rule, site, toolName.toLowerCase());
+    case "command": {
+      const canonical = canonicalBuiltinToolName(toolName.toLowerCase());
+      if (!SHELL_COMMAND_RULE_TOOLS.has(canonical)) return false;
+      if (rule.effect === "always_allow") {
+        if (canonical !== STANDING_COMMAND_RULE_TOOL) return false;
+        if (!commandsAllowStanding || !commandAllowsStandingApproval(value)) return false;
+        const required = consequentialCommands?.length ? consequentialCommands : commands;
+        return (
+          Boolean(required?.length) && required!.every((cmd) => commandRuleCoversKey(value, cmd))
+        );
+      }
+      return Boolean(commands?.some((cmd) => commandRuleCoversKey(value, cmd)));
+    }
     case "tool":
       return rule.effect === "always_allow"
         ? toolName.toLowerCase() === value
@@ -649,6 +711,8 @@ function ruleSpecificity(rule: ActionApprovalRule): number {
     case "site":
       // Every site is as broad as a rule for the tool, so asking about the tool still asks.
       return rule.matchValue === ANY_SITE_RULE_VALUE ? 3 : 4;
+    case "command":
+      return 4;
     case "connection_tool":
       return 4;
     case "tool":
@@ -700,6 +764,9 @@ export function resolveActionApprovalDetail(input: {
   readOnly?: boolean;
   vettedRead?: boolean;
   site?: string;
+  commands?: readonly string[];
+  consequentialCommands?: readonly string[];
+  commandsAllowStanding?: boolean;
   connectionId?: string;
   connectionRevision?: number;
   rules: ActionApprovalRule[];
@@ -724,11 +791,45 @@ export function resolveActionApprovalDetail(input: {
         input.readOnly,
         input.vettedRead,
         input.site,
+        input.commands,
+        input.consequentialCommands,
+        input.commandsAllowStanding,
       ) ||
       (rule.matchKind === "tool" &&
         input.toolAliases?.some((alias) => alias.toLowerCase() === rule.matchValue.toLowerCase()))
     );
   });
+  // Multiple standing `command` rules together can cover a chained shell command (e.g. `pnpm test` + `git commit`).
+  const canonicalTool = canonicalBuiltinToolName(input.toolName.toLowerCase());
+  const requiredCommands = input.consequentialCommands?.length
+    ? input.consequentialCommands
+    : input.commands;
+  if (
+    canonicalTool === STANDING_COMMAND_RULE_TOOL &&
+    input.commandsAllowStanding &&
+    requiredCommands &&
+    requiredCommands.length > 1
+  ) {
+    const commandAllowRules = input.rules.filter(
+      (rule) =>
+        rule.matchKind === "command" &&
+        rule.effect === "always_allow" &&
+        commandAllowsStandingApproval(rule.matchValue),
+    );
+    const allCovered = requiredCommands.every((cmd) =>
+      commandAllowRules.some((rule) => commandRuleCoversKey(rule.matchValue, cmd)),
+    );
+    if (allCovered) {
+      for (const rule of commandAllowRules) {
+        if (
+          requiredCommands.some((cmd) => commandRuleCoversKey(rule.matchValue, cmd)) &&
+          !matchingRules.includes(rule)
+        ) {
+          matchingRules.push(rule);
+        }
+      }
+    }
+  }
   if (matchingRules.length === 0) {
     return { decision: "allow", source: "default", matchingRules, decisiveRules: [] };
   }
@@ -822,6 +923,9 @@ export function resolveActionApprovalForTools(input: {
     forceAsk?: boolean;
   };
   site?: string;
+  commands?: readonly string[];
+  consequentialCommands?: readonly string[];
+  commandsAllowStanding?: boolean;
   rules: ActionApprovalRule[];
 }): ActionApprovalResolved {
   const resolve = (tool: (typeof input.tools)[number]) =>
@@ -834,6 +938,9 @@ export function resolveActionApprovalForTools(input: {
       connectionId: tool.connectionId,
       connectionRevision: tool.connectionRevision,
       site: input.site,
+      commands: input.commands,
+      consequentialCommands: input.consequentialCommands,
+      commandsAllowStanding: input.commandsAllowStanding,
       rules: input.rules,
     });
   const parts = input.tools.map(resolve);
@@ -855,136 +962,4 @@ export function resolveActionApprovalForTools(input: {
   };
 }
 
-/**
- * How much a space asks before acting. `never` runs everything without waiting, `auto` lets the approval model pass what
- * fits the owner's request, and `ask` asks before anything that changes something.
- */
-export type ApprovalMode = "never" | "auto" | "ask";
-
-/** The mode a stored preference means. Skipping approvals is Never ask, an enabled review is Auto. */
-export function approvalModeFromPreference(preference: {
-  enabled: boolean;
-  skipApprovals: boolean;
-}): ApprovalMode {
-  if (preference.skipApprovals) return "never";
-  return preference.enabled ? "auto" : "ask";
-}
-
-export function approvalPreferenceFromMode(mode: ApprovalMode): {
-  enabled: boolean;
-  skipApprovals: boolean;
-} {
-  return { enabled: mode === "auto", skipApprovals: mode === "never" };
-}
-
-export type AutoReviewJudgeDecision = "pass" | "ask" | "error";
-
-/**
- * The gate after rule resolution: the approval mode alone decides whether a call asks. A block
- * refuses in every mode. Never ask runs everything else without waiting (the spending limit still
- * applies), except a call `steerable` says outside text could have asked for or a call needing
- * fresh approval after the connection changed. A purchase or an
- * approval a person must give asks in Ask and Auto, and no allow rule or review passes it.
- * Otherwise an ask rule asks, and anything that would ask goes to the approval model in Auto,
- * falling back to asking when no model is set up.
- */
-export function planActionGate(input: {
-  resolved: ActionApprovalResolved;
-  mode: ApprovalMode;
-  /** Needs a person whatever the rules say (see toolRequiresExplicitApproval). */
-  mandatory?: boolean;
-  /** Never ask refuses it: the owner did not start this run, or outside content entered it. */
-  steerable?: boolean;
-  consequential: boolean;
-  /**
-   * A call outside content may have steered (a connector read, a memory or skill save, a routine
-   * naming a new site or adding a trigger, a settings change, an action on the bot's own
-   * computer). Only the approval model checks it.
-   */
-  reviewOnly?: boolean;
-  checkerConfigured: boolean;
-  /** A fetch to a site the run was not given (see outboundSiteGate). */
-  newDestination?: boolean;
-  /** A click that completes a purchase: a person approves it each time in Ask and Auto. */
-  purchase?: boolean;
-}): "ask" | "allow" | "judge" | "deny" {
-  if (input.resolved.decision === "deny") return "deny";
-  if (input.mode === "never")
-    return input.steerable || input.resolved.source === "stale_connection" ? "deny" : "allow";
-  if (input.purchase || input.mandatory) return "ask";
-  if (input.resolved.decision === "ask") return "ask";
-  const review = input.mode === "auto" && input.checkerConfigured ? "judge" : "ask";
-  // A rule for the whole tool is not a choice of sites, so it never allows a new one; only a site
-  // rule does, and that makes the site no longer new. The approval model judges a new site on the
-  // owner's own words and the full URL: it never sees tool results or inbound messages, so text
-  // injected there cannot argue for the site.
-  if (input.newDestination) return review;
-  if (input.resolved.source === "always_allow") return "allow";
-  if (input.consequential) return review;
-  return input.reviewOnly && review === "judge" ? "judge" : "allow";
-}
-
-/** Map a judge outcome onto ask/allow. Errors fail closed on consequential tools. */
-export function applyJudgeDecision(input: {
-  decision: AutoReviewJudgeDecision;
-  consequential: boolean;
-}): "ask" | "allow" {
-  if (input.decision === "pass") return "allow";
-  if (input.decision === "ask") return "ask";
-  return input.consequential ? "ask" : "allow";
-}
-
-/**
- * The Markdown characters an approval card title escapes in the names it shows, as a regular
- * expression character class. Web renders the title as Markdown; plain-text surfaces unescape them.
- */
-export const CARD_TITLE_ESCAPED_CHARACTERS = "[\\\\`*_[\\]<>~|]";
-
-/**
- * The answers an approval card offers in the menu beside its title rather than as buttons: a
- * routine or email's standing approval, and every site on a fetch.
- */
-export function approvalMenuAnswers(block: {
-  routineUpdate?: unknown;
-  emailEnvelope?: unknown;
-  anySite?: boolean;
-  actions?: Array<{ id: string }>;
-}): string[] {
-  if (!block.actions?.some((action) => action.id === "always")) return [];
-  return [
-    ...(block.routineUpdate || block.emailEnvelope ? ["always"] : []),
-    ...(block.anySite ? [ALLOW_ANY_SITE_ANSWER] : []),
-  ];
-}
-
-export function isApprovalAskBlock(block: {
-  kind: string;
-  approvalEffectId?: string;
-  actions?: Array<{ id: string; label: string }>;
-}): boolean {
-  if (block.kind !== "ask" || !block.approvalEffectId || !block.actions?.length) return false;
-  const actionIds = new Set(block.actions.map((action) => action.id));
-  return (
-    actionIds.has("allow") &&
-    actionIds.has("deny") &&
-    [...actionIds].every((id) => id === "allow" || id === "always" || id === "deny")
-  );
-}
-
-/**
- * A payment receipt's page lines, leaving out any the page named like one of the card's own rows
- * (`labels`, as the app words them), so merchant text never reads as the card's.
- */
-export function receiptItems<Item extends { name: string }>(
-  items: readonly Item[],
-  labels: readonly string[],
-): Item[] {
-  const own = labels.map((label) => label.trim().toLocaleLowerCase()).filter(Boolean);
-  return items.filter((item) => {
-    const name = item.name.trim().toLocaleLowerCase();
-    // "Total" and "Total due" pose as the card's row; "Totally Oats" doesn't.
-    return !own.some(
-      (label) => name.startsWith(label) && !/^[\p{L}\p{N}]/u.test(name.slice(label.length)),
-    );
-  });
-}
+export * from "./approval-mode.js";

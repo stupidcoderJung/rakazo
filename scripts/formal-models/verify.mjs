@@ -16,6 +16,56 @@ const dir = path.dirname(fileURLToPath(import.meta.url));
  */
 const MODELS = [
   {
+    name: "ai-consent",
+    tla: "ai-consent.tla",
+    cfg: "ai-consent.cfg",
+    minDistinctStates: 3000,
+    mutations: [
+      {
+        name: "grant-wins",
+        replace: ["GrantWins = FALSE", "GrantWins = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoInventedPermission",
+      },
+      {
+        name: "reset-on-revoke",
+        replace: ["ResetOnRevoke = FALSE", "ResetOnRevoke = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoStaleApproval",
+      },
+      {
+        name: "ignore-disclosure",
+        replace: ["IgnoreDisclosure = FALSE", "IgnoreDisclosure = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoStaleApproval",
+      },
+      {
+        name: "publish-stale-copy",
+        replace: ["PublishStaleCopy = FALSE", "PublishStaleCopy = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "PreserveDecision",
+      },
+      {
+        name: "legacy-revoke-after-switch",
+        replace: ["LegacyRevokeAfterSwitch = FALSE", "LegacyRevokeAfterSwitch = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "PreserveDecision",
+      },
+      {
+        name: "skip-revision",
+        replace: ["SkipRevision = FALSE", "SkipRevision = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoStaleApproval",
+      },
+      {
+        name: "read-old-grant",
+        replace: ["ReadOldGrant = FALSE", "ReadOldGrant = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoInventedPermission",
+      },
+    ],
+  },
+  {
     name: "outbox",
     tla: "outbox.tla",
     cfg: "outbox.cfg",
@@ -114,6 +164,47 @@ const MODELS = [
         replace: ["SkipExpiredTakeover = FALSE", "SkipExpiredTakeover = TRUE"],
         expectedStatus: "liveness-violation",
         expectedViolation: "EventualCompletion",
+      },
+    ],
+  },
+  {
+    name: "web-thread-cache",
+    tla: "web-thread-cache.tla",
+    cfg: "web-thread-cache.cfg",
+    minDistinctStates: 500,
+    mutations: [
+      {
+        name: "skip-sign-out-epoch-bump",
+        replace: ["SkipSignOutEpochBump = FALSE", "SkipSignOutEpochBump = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoSignedOutData",
+      },
+      {
+        name: "allow-disk-overwrite-live",
+        replace: ["AllowDiskOverwriteLive = FALSE", "AllowDiskOverwriteLive = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoStaleDiskOverwrite",
+      },
+      {
+        name: "drop-cache-on-status-change",
+        replace: ["DropCacheOnStatusChange = FALSE", "DropCacheOnStatusChange = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoRegressionToBlank",
+      },
+      {
+        name: "allow-roster-flicker",
+        replace: ["AllowRosterFlicker = FALSE", "AllowRosterFlicker = TRUE"],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "NoUnreadFlicker",
+      },
+      {
+        name: "allow-mark-read-override-manual-unread",
+        replace: [
+          "AllowMarkReadOverrideManualUnread = FALSE",
+          "AllowMarkReadOverrideManualUnread = TRUE",
+        ],
+        expectedStatus: "invariant-violation",
+        expectedViolation: "ManualUnreadWins",
       },
     ],
   },

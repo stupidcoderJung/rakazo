@@ -35,7 +35,7 @@ export function watchRouteKey(route: ConnectorTool["route"]) {
 
 export class StaleWatch extends Error {}
 
-function scheduledWatch(routine: RoutineWatchTarget, scheduledAt: Date) {
+export function scheduledWatch(routine: RoutineWatchTarget, scheduledAt: Date) {
   return {
     id: routine.id,
     spaceId: routine.spaceId,

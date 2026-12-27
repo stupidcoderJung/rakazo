@@ -11,7 +11,6 @@ import { takeoverCheckpointOf } from "../turn/takeover-resume.js";
 import type { AssemblyTiming } from "./assembly-timing.js";
 import { assemblyTiming } from "./assembly-timing.js";
 import {
-  preloadRunMetadata,
   prepareRunComputer,
   resolveRunCapabilities,
   selectRunTools,
@@ -19,6 +18,7 @@ import {
 } from "./run-assembly-capabilities.js";
 import { buildTurnPrompt, createRunContext, loadPromptHistory } from "./run-assembly-context.js";
 import { loadTurnContext, readThreadHistory } from "./run-assembly-history.js";
+import { preloadRunMetadata } from "./run-assembly-metadata.js";
 import type { ConnectedRun } from "./run-assembly-records.js";
 import { connectRun, loadRunRecords, loadSavedTurn } from "./run-assembly-records.js";
 import { loadComputerInstructions } from "./run-computer-instructions.js";

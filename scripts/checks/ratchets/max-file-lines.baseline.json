@@ -13,5 +13,5 @@
   "packages/adapters/src/runtime/pi/pi-runtime.ts": 734,
   "packages/auth/src/index.ts": 218,
   "packages/core/src/node/desktop-runtime.ts": 192,
-  "packages/db/src/threads/events.ts": 74
+  "packages/db/src/threads/events.ts": 68
 }
