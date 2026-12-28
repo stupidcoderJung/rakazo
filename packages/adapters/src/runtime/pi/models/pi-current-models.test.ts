@@ -181,6 +181,7 @@ describe("current model compatibility", () => {
   });
 
   it.each([
+    ["minimax", "MiniMax-M4"],
     ["anthropic", "claude-fable-5-2"],
     ["anthropic", "claude-sonnet-5-5"],
     ["openrouter", "anthropic/claude-fable-5.2"],
