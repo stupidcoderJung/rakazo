@@ -10,7 +10,11 @@ import { hasLiveForeignRunLease, isAbandonedLifecycleClaim } from "./computer-ex
 import { announceComputerStatus } from "./computer-status-events.js";
 import { sandboxKindCapabilities } from "./sandbox/sandbox-kind-capabilities.js";
 
-type PendingCreate = { pendingCreateKey: string | null; pendingCreateTemplate: string | null };
+type PendingCreate = {
+  pendingCreateKey: string | null;
+  pendingCreateType: string | null;
+  pendingCreateTemplate: string | null;
+};
 
 /** Retire the nonce before setup can fail and destroy the returned machine, so a
  * deliberate replacement gets a new one. Only an unanswered start survives the worker. */
@@ -19,21 +23,38 @@ export function pendingComputerCreate(
   save: (next: PendingCreate) => Promise<void>,
 ) {
   return {
-    async begin({ template, afterRefusal }: { template?: string; afterRefusal?: boolean }) {
+    async begin({
+      machineType,
+      template,
+      afterRefusal,
+    }: {
+      machineType?: string;
+      template?: string;
+      afterRefusal?: boolean;
+    }) {
       if (current.pendingCreateKey && !afterRefusal)
         return {
           key: current.pendingCreateKey,
+          machineType: current.pendingCreateType ?? undefined,
           template: current.pendingCreateTemplate ?? undefined,
         };
       const key = randomUUID();
-      const next = { pendingCreateKey: key, pendingCreateTemplate: template ?? null };
+      const next = {
+        pendingCreateKey: key,
+        pendingCreateType: machineType ?? null,
+        pendingCreateTemplate: template ?? null,
+      };
       await save(next);
       current = next;
-      return { key, template };
+      return { key, template, machineType };
     },
     async finish() {
       if (!current.pendingCreateKey) return;
-      const cleared = { pendingCreateKey: null, pendingCreateTemplate: null };
+      const cleared = {
+        pendingCreateKey: null,
+        pendingCreateType: null,
+        pendingCreateTemplate: null,
+      };
       await save(cleared);
       current = cleared;
     },

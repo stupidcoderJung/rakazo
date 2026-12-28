@@ -279,14 +279,34 @@ export class BoatSandboxProvider extends LinuxDesktopSandbox implements SandboxP
     }
 
     const template = await this.computerSnapshot(context.signal);
-    const allocation = (await request.beginCreate?.({ template })) ?? { template, key: undefined };
-    const create = ({ template: snapshot, key: nonce }: { template?: string; key?: string }) => {
+    const allocation = (await request.beginCreate?.({ template, machineType: type })) ?? {
+      template,
+      machineType: type,
+      key: undefined,
+    };
+    const create = ({
+      template: snapshot,
+      key: nonce,
+      machineType,
+    }: {
+      template?: string;
+      key?: string;
+      machineType?: string;
+    }) => {
+      if (
+        machineType !== undefined &&
+        machineType !== "small" &&
+        machineType !== "default" &&
+        machineType !== "large" &&
+        machineType !== "xlarge"
+      )
+        throw new Error("Unknown pending machine type");
       const createSandboxRequest = {
         ttlSeconds: BOAT_TTL_SECONDS,
         noEnv: true,
         env: { RAKAZO_BOT_ID: request.botId, RAKAZO_SANDBOX: "computer" },
         ...(snapshot ? { from: snapshot } : {}),
-        ...(type ? { type } : {}),
+        ...(machineType ? ({ type: machineType } as const) : {}),
       };
       // Boat rejects a reused key with a changed body, including the plain-sandbox fallback.
       const idempotencyKey = nonce
@@ -313,11 +333,13 @@ export class BoatSandboxProvider extends LinuxDesktopSandbox implements SandboxP
       }
       // Removed from the account since this process saw it; rebuild it and install as before.
       this.baseSnapshot.lost();
-      created = await create((await request.beginCreate?.({ afterRefusal: true })) ?? {}).catch(
-        (failure: unknown) => {
-          throw boatSizeError(failure);
+      created = await create(
+        (await request.beginCreate?.({ afterRefusal: true, machineType: type })) ?? {
+          machineType: type,
         },
-      );
+      ).catch((failure: unknown) => {
+        throw boatSizeError(failure);
+      });
     }
     getLogger().info("sandbox.deadline", {
       provider: "boat",

@@ -484,7 +484,7 @@ export async function provisionComputer(
     const markBoot = (
       data:
         | { restorePending: true }
-        | Pick<typeof existing, "pendingCreateKey" | "pendingCreateTemplate">,
+        | Pick<typeof existing, "pendingCreateKey" | "pendingCreateTemplate" | "pendingCreateType">,
     ) =>
       serializeBootClaim(async () => {
         const claim = await deps.prisma.computer.updateMany({

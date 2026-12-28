@@ -2644,6 +2644,7 @@ model Computer {
   pendingCreateKey        String?
   /// Pin the original template even if its availability changes before the retry.
   pendingCreateTemplate   String?
+  pendingCreateType       String?
   state                   String                   @default("stopped")
   controlHolder           String                   @default("none")
   controlLeaseId          String?

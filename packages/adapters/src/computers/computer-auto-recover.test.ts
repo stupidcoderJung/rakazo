@@ -88,6 +88,7 @@ async function damagedComputer(damage: "resume_heals" | "persists" = "resume_hea
     providerRef: first.providerRef as string | null,
     pendingCreateKey: null as string | null,
     pendingCreateTemplate: null as string | null,
+    pendingCreateType: null as string | null,
     kind: "boat",
     controlHolder: "none",
     controlLeaseId: null,

@@ -2,6 +2,7 @@ import { FetchError } from "@boatdev/sdk";
 import { SandboxProviderAccountError, SandboxUnresponsiveError } from "@rakazo/adapter-kit";
 import fc from "fast-check";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { pendingComputerCreate } from "../../../computers/computer-recovery.js";
 import { deleteUnreferencedMachine } from "../../../computers/sandbox/sandbox-cleanup.js";
 import {
   fakeDeadlineSignals,
@@ -107,6 +108,30 @@ it.each(["lost", "gateway", "in progress"])(
     expect([...records.due.keys()]).toEqual([id]);
   },
 );
+
+it("reclaims a trial machine after lost replies even when the plan and size change", async () => {
+  const { api, restart } = simulation();
+  const row = { pendingCreateKey: null, pendingCreateType: null, pendingCreateTemplate: null };
+  const allocation = () =>
+    pendingComputerCreate(row, async (next) => {
+      Object.assign(row, next);
+    });
+  for (let i = 0; i < 2; i++) api.next("create", { after: loseReply });
+  const failed = expect(
+    restart().provision(
+      { ...request, size: "standard", trial: true, beginCreate: allocation().begin },
+      context,
+    ),
+  ).rejects.toBeInstanceOf(SandboxUnresponsiveError);
+  await vi.advanceTimersByTimeAsync(1000);
+  await failed;
+  expect(row.pendingCreateType).toBe("small");
+  const retry = allocation();
+  await restart().provision({ ...request, size: "large", beginCreate: retry.begin }, context);
+  expect(api.creates).toHaveLength(1);
+  await retry.finish();
+  expect(row.pendingCreateType).toBeNull();
+});
 
 it("does not resubmit a conflicting key or change it to bypass a refusal", async () => {
   const { api, restart } = simulation();

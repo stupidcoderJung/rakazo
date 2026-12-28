@@ -163,8 +163,13 @@ export interface SandboxProvider extends DevSandboxProviderMethods {
       beginWorkspaceRestore?: () => Promise<void>;
       /** Keep the allocation and template stable across workers. Only a definitive refusal
        * permits starting a different allocation before the first one returns. */
-      beginCreate?: (input: { template?: string; afterRefusal?: boolean }) => Promise<{
+      beginCreate?: (input: {
+        machineType?: string;
+        template?: string;
+        afterRefusal?: boolean;
+      }) => Promise<{
         key: string;
+        machineType?: string;
         template?: string;
       }>;
       /**
