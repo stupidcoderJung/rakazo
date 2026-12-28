@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { SavedSnapshot } from "@boatdev/sdk";
 import type {
@@ -81,6 +81,7 @@ import { BOAT_GONE_CHECK_TIMEOUT_MS, createBoatClient, nextPoll } from "./boat-c
 import { commandEvents, commandFailure, diskFailure } from "./boat-command-result.js";
 import { BoatCommands, isAbortError } from "./boat-commands.js";
 import {
+  boatAllocation,
   boatComputer,
   boatComputerSize,
   boatDevSandboxMachineType,
@@ -284,42 +285,10 @@ export class BoatSandboxProvider extends LinuxDesktopSandbox implements SandboxP
       machineType: type,
       key: undefined,
     };
-    const create = ({
-      template: snapshot,
-      key: nonce,
-      machineType,
-    }: {
-      template?: string;
-      key?: string;
-      machineType?: string;
-    }) => {
-      if (
-        machineType !== undefined &&
-        machineType !== "small" &&
-        machineType !== "default" &&
-        machineType !== "large" &&
-        machineType !== "xlarge"
-      )
-        throw new Error("Unknown pending machine type");
-      const createSandboxRequest = {
-        ttlSeconds: BOAT_TTL_SECONDS,
-        noEnv: true,
-        env: { RAKAZO_BOT_ID: request.botId, RAKAZO_SANDBOX: "computer" },
-        ...(snapshot ? { from: snapshot } : {}),
-        ...(machineType ? ({ type: machineType } as const) : {}),
-      };
-      // Boat rejects a reused key with a changed body, including the plain-sandbox fallback.
-      const idempotencyKey = nonce
-        ? createHash("sha256")
-            .update(nonce)
-            .update(JSON.stringify(createSandboxRequest))
-            .digest("hex")
-        : undefined;
-      return this.client.create(
-        { createSandboxRequest, idempotencyKey },
-        { signal: context.signal },
-      );
-    };
+    const create = (pending: Parameters<typeof boatAllocation>[2]) =>
+      this.client.create(boatAllocation(request.botId, BOAT_TTL_SECONDS, pending), {
+        signal: context.signal,
+      });
     let created: Awaited<ReturnType<typeof create>>;
     try {
       created = await create(allocation);
