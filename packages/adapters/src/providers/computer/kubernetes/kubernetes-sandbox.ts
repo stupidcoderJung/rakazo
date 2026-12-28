@@ -30,7 +30,13 @@ import {
 import { deleteUnreferencedMachine } from "../../../computers/sandbox/sandbox-cleanup.js";
 import { computerGoneError } from "../../../computers/sandbox/sandbox-errors.js";
 import { LOST_NODE_TOLERATIONS } from "./kubernetes-lost-node.js";
-import { abortableDelay, abortableRequest, quantityBytes } from "./kubernetes-request.js";
+import {
+  abortableDelay,
+  abortableRequest,
+  isApiRefusal,
+  isApiStatus,
+  quantityBytes,
+} from "./kubernetes-request.js";
 
 const DEFAULT_NAMESPACE = "rakazo-sandboxes";
 // The Compose stack's default image. Pin a digest with KUBERNETES_SANDBOX_COMPUTER_IMAGE in
@@ -986,18 +992,6 @@ function exitCode(status: V1Status): number {
   const cause = status.details?.causes?.find((entry) => entry.reason === "ExitCode");
   const code = Number(cause?.message);
   return Number.isSafeInteger(code) && code >= 0 && code <= 255 ? code : 1;
-}
-
-function isApiStatus(error: unknown, code: number): boolean {
-  // ApiException carries the HTTP status as `code`.
-  return typeof error === "object" && error !== null && "code" in error && error.code === code;
-}
-
-/** The API server's answer to this request, which asking again would only repeat. */
-function isApiRefusal(error: unknown): boolean {
-  if (typeof error !== "object" || error === null || !("code" in error)) return false;
-  const { code } = error;
-  return typeof code === "number" && code >= 400 && code < 500 && code !== 408 && code !== 429;
 }
 
 function positiveInteger(value: number | undefined, fallback: number): number {

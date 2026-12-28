@@ -49,7 +49,6 @@ import { imagePartCount } from "../context/context-pruning.js";
 import type { RuntimeContextDecision } from "../context/runtime-context.js";
 import type { RejectedProviderRequest } from "../provider-request-shape.js";
 import { attachRejectedRequests } from "../provider-request-shape.js";
-import { resumedRequestNote } from "../runtime.prompt.js";
 import { withoutThinkingFrom } from "../thinking-signatures.js";
 import {
   boundedInRunCheckpoint,
@@ -86,7 +85,14 @@ import {
   fallbackAwareModelStream,
   MAX_SELF_RECOVERIES_PER_RUN,
 } from "./pi-runtime-fallback.js";
-import { isHistoryReply, resumedHistory, toHistory, toPiImages } from "./pi-runtime-history.js";
+import {
+  isHistoryReply,
+  replayPausedHistory,
+  restateAnsweredChoice,
+  resumedHistory,
+  toHistory,
+  toPiImages,
+} from "./pi-runtime-history.js";
 import type { RuntimeModelTarget } from "./pi-runtime-models.js";
 import {
   cardOutputCeiling,
@@ -1412,27 +1418,13 @@ export class PiAgentRuntime implements AgentRuntime {
                 ? toHistory(addedHistory, "", undefined, offeredToolNames, deferredToolNames)
                 : [];
               for (const id of runToolCallIds(replayed as Message[]).used) toolCallIds.used.add(id);
-              // When no history was loaded before the pause, prepend older turns so the answered
-              // card stays last. Otherwise append intervening turns (rakazo#8232).
-              const historyPredatesCheckpoint =
-                (restored.historyMessageIds?.length ?? 0) === 0 && replayed.length > 0;
-              if (historyPredatesCheckpoint) {
-                agent.state.messages.unshift(...replayed);
-              } else {
-                agent.state.messages.push(...replayed);
-                // Other turns answered these while this one waited; without a pointer back, the model
-                // answers the newest of them. An answered card carries its own below.
-                if (replayed.length > 0 && !resumedAnsweredInteraction) {
-                  const source = request.history.find(
-                    (message) => message.id === request.sourceMessageId,
-                  );
-                  agent.state.messages.push({
-                    role: "user",
-                    content: resumedRequestNote(source?.content),
-                    timestamp: Date.now(),
-                  });
-                }
-              }
+              const historyPredatesCheckpoint = replayPausedHistory(
+                agent.state.messages,
+                replayed,
+                request,
+                restored.historyMessageIds?.length ?? 0,
+                resumedAnsweredInteraction,
+              );
               for (const message of addedHistory)
                 if (message.id) representedHistoryIds.add(message.id);
               for (const item of initialSteering) {
@@ -1460,17 +1452,7 @@ export class PiAgentRuntime implements AgentRuntime {
                 const tail = agent.state.messages.at(-1);
                 const endsOnAnsweredResult = isAnsweredOnResumeResult(tail, agent.state.messages);
                 if (!endsOnAnsweredResult) {
-                  const choiceText = (request.resumeToolResult?.content ?? [])
-                    .map((part) => part.text)
-                    .join("\n")
-                    .trim();
-                  if (choiceText) {
-                    agent.state.messages.push({
-                      role: "user",
-                      content: choiceText,
-                      timestamp: Date.now(),
-                    });
-                  }
+                  restateAnsweredChoice(agent.state.messages, request);
                 }
               }
               toolWorkPendingFinal = true;

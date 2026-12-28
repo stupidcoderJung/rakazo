@@ -21,6 +21,7 @@ import {
 import { neutralizeSpeakerLabels } from "../context/history-speakers.js";
 import type { TurnCache, TurnCacheMiss } from "../context/turn-cache.js";
 import { turnCache, turnCacheMiss } from "../context/turn-cache.js";
+import { resumedRequestNote } from "../runtime.prompt.js";
 import type { StoredTurn } from "./pi-runtime-transcript.js";
 import { readTurnTranscript } from "./pi-runtime-transcript.js";
 import { codeModeTool } from "./tools/code-mode/code-mode.tool-definition.js";
@@ -717,4 +718,47 @@ export function resumedHistory(
   // after it, even if the run checkpoints again.
   const interleaved = addedHistory.some((message) => !isTurnInterim(message, request.runId));
   return { addedHistory, interleaved };
+}
+
+export function replayPausedHistory(
+  messages: Pick<Message[], "push" | "unshift">,
+  replayed: HistoryMessage[],
+  request: AgentRunRequest,
+  previousMessageCount: number,
+  resumedAnsweredInteraction: boolean,
+) {
+  // When no history was loaded before the pause, prepend older turns so the answered
+  // card stays last. Otherwise append intervening turns (rakazo#8232).
+  const historyPredatesCheckpoint = previousMessageCount === 0 && replayed.length > 0;
+  if (historyPredatesCheckpoint) {
+    messages.unshift(...replayed);
+  } else {
+    messages.push(...replayed);
+    // Other turns answered these while this one waited; without a pointer back, the model
+    // answers the newest of them. An answered card carries its own below.
+    if (replayed.length > 0 && !resumedAnsweredInteraction) {
+      const source = request.history.find((message) => message.id === request.sourceMessageId);
+      messages.push({
+        role: "user",
+        content: resumedRequestNote(source?.content),
+        timestamp: Date.now(),
+      });
+    }
+  }
+
+  return historyPredatesCheckpoint;
+}
+
+export function restateAnsweredChoice(messages: Pick<Message[], "push">, request: AgentRunRequest) {
+  const choiceText = (request.resumeToolResult?.content ?? [])
+    .map((part) => part.text)
+    .join("\n")
+    .trim();
+  if (choiceText) {
+    messages.push({
+      role: "user",
+      content: choiceText,
+      timestamp: Date.now(),
+    });
+  }
 }

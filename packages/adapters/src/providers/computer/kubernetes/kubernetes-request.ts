@@ -33,3 +33,15 @@ export async function abortableDelay(ms: number, signal: AbortSignal): Promise<v
     if (signal.aborted) abort();
   });
 }
+
+export function isApiStatus(error: unknown, code: number): boolean {
+  // ApiException carries the HTTP status as `code`.
+  return typeof error === "object" && error !== null && "code" in error && error.code === code;
+}
+
+/** The API server's answer to this request, which asking again would only repeat. */
+export function isApiRefusal(error: unknown): boolean {
+  if (typeof error !== "object" || error === null || !("code" in error)) return false;
+  const { code } = error;
+  return typeof code === "number" && code >= 400 && code < 500 && code !== 408 && code !== 429;
+}
