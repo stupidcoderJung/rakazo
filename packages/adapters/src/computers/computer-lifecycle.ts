@@ -502,38 +502,49 @@ export async function provisionComputer(
       startSize: ComputerSize | undefined,
       useTrial = trial,
       provisionContext = context,
-    ) =>
-      getLogger().withContext(
-        { "computer.id": computerId, "run.id": context.runId, previousState: existing.state },
-        () =>
-          deps.sandbox.provision(
-            {
-              botId: existing.homeKey,
-              homePath,
-              beginCreate: creation.begin,
-              providerRef: existing.providerRef ?? undefined,
-              providerKind: existing.kind,
-              ...(resumeOnly && { resumeOnly }),
-              // A save from an older release has no time; the provider keeps its own state then.
-              savedAt:
-                existing.homeRevision === "empty"
-                  ? undefined
-                  : (existing.homeRevisionAt ?? undefined),
-              ...(!resumeOnly &&
-              !reconnecting &&
-              existing.providerRef &&
-              existing.homeRevisionAt &&
-              !existing.restoreRetryAt &&
-              deps.home instanceof LocalAgentHomeStore
-                ? { beginWorkspaceRestore: markIncomplete }
-                : {}),
-              size: startSize,
-              ...(useTrial ? { trial: true } : {}),
-              ...owner,
-            },
-            provisionContext,
-          ),
-      );
+    ) => {
+      let allocating = false;
+      return getLogger()
+        .withContext(
+          { "computer.id": computerId, "run.id": context.runId, previousState: existing.state },
+          () =>
+            deps.sandbox.provision(
+              {
+                botId: existing.homeKey,
+                homePath,
+                beginCreate: (input) => {
+                  allocating = true;
+                  return creation.begin(input);
+                },
+                providerRef: existing.providerRef ?? undefined,
+                providerKind: existing.kind,
+                ...(resumeOnly && { resumeOnly }),
+                // A save from an older release has no time; the provider keeps its own state then.
+                savedAt:
+                  existing.homeRevision === "empty"
+                    ? undefined
+                    : (existing.homeRevisionAt ?? undefined),
+                ...(!resumeOnly &&
+                !reconnecting &&
+                existing.providerRef &&
+                existing.homeRevisionAt &&
+                !existing.restoreRetryAt &&
+                deps.home instanceof LocalAgentHomeStore
+                  ? { beginWorkspaceRestore: markIncomplete }
+                  : {}),
+                size: startSize,
+                ...(useTrial ? { trial: true } : {}),
+                ...owner,
+              },
+              provisionContext,
+            ),
+        )
+        .catch(async (error: unknown) => {
+          // A rejected allocation can change size. A lost reply or a failed resume cannot.
+          if (allocating && error instanceof SandboxSizeUnavailableError) await creation.finish();
+          throw error;
+        });
+    };
     const requestMachine = async (provisionContext: AdapterContext) => {
       const start = performance.now();
       try {

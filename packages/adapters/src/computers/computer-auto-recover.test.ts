@@ -8,6 +8,7 @@ import type { PrismaClient, ThreadEvents } from "@rakazo/db";
 import { createLogger, createTestSink, installLogger } from "@rakazo/logging";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  boatError,
   FakeBoatApi,
   fakeBoatProvider,
 } from "../providers/computer/boat/boat-sandbox.test-support.js";
@@ -204,6 +205,33 @@ describe("a computer whose system is damaged", () => {
     // The older copy is stopped, not deleted.
     expect(api.state(first.id)).toBe("archived");
   });
+
+  it.each(["machine_class_plan_required", "type_too_small"])(
+    "retries a refused size with a new allocation on %s",
+    async (code) => {
+      const { api, deps, row, first } = await damagedComputer();
+      api.delete(first.id);
+      let refused: string | null = null;
+      api.next("create", {
+        before: () => {
+          refused = row.pendingCreateKey;
+          throw boatError(400, code, "Size refused");
+        },
+      });
+      api.next("create", {
+        before: () => {
+          expect(refused).toBeTruthy();
+          expect(row.pendingCreateKey).toBeTruthy();
+          expect(row.pendingCreateKey).not.toBe(refused);
+          expect(row.pendingCreateType).toBeNull();
+        },
+      });
+      await provisionComputer(deps, row.id, context);
+      expect(api.creates).toHaveLength(2);
+      expect(api.creates.at(-1)?.type).toBeUndefined();
+      expect(row.pendingCreateKey).toBeNull();
+    },
+  );
 
   it("reclaims a billed replacement after both replies disappear and the worker restarts", async () => {
     const { api, deps, row, first } = await damagedComputer();
