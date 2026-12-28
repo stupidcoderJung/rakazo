@@ -49,6 +49,7 @@ import { imagePartCount } from "../context/context-pruning.js";
 import type { RuntimeContextDecision } from "../context/runtime-context.js";
 import type { RejectedProviderRequest } from "../provider-request-shape.js";
 import { attachRejectedRequests } from "../provider-request-shape.js";
+import { resumedRequestNote } from "../runtime.prompt.js";
 import { withoutThinkingFrom } from "../thinking-signatures.js";
 import {
   boundedInRunCheckpoint,
@@ -1419,6 +1420,18 @@ export class PiAgentRuntime implements AgentRuntime {
                 agent.state.messages.unshift(...replayed);
               } else {
                 agent.state.messages.push(...replayed);
+                // Other turns answered these while this one waited; without a pointer back, the model
+                // answers the newest of them. An answered card carries its own below.
+                if (replayed.length > 0 && !resumedAnsweredInteraction) {
+                  const source = request.history.find(
+                    (message) => message.id === request.sourceMessageId,
+                  );
+                  agent.state.messages.push({
+                    role: "user",
+                    content: resumedRequestNote(source?.content),
+                    timestamp: Date.now(),
+                  });
+                }
               }
               for (const message of addedHistory)
                 if (message.id) representedHistoryIds.add(message.id);

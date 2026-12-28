@@ -437,7 +437,11 @@ async function dispatchTimedTool(
   ) {
     return { sent: false, next: EMAIL_ADDRESS_SETUP };
   }
-  const refused = await prepareToolRequest(ctx, request);
+  const refused = await prepareToolRequest(
+    ctx,
+    request,
+    toolHandler(request.name) !== connectorTool,
+  );
   if (refused) return refuse(refused, request.name);
   if (await credentialProxySignUpHeld(ctx, request)) {
     request.heldForApproval = true;

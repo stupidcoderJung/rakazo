@@ -29,6 +29,7 @@ import {
 } from "../../../computers/sandbox/image-computer-sandbox.js";
 import { deleteUnreferencedMachine } from "../../../computers/sandbox/sandbox-cleanup.js";
 import { computerGoneError } from "../../../computers/sandbox/sandbox-errors.js";
+import { LOST_NODE_TOLERATIONS } from "./kubernetes-lost-node.js";
 import { abortableDelay, abortableRequest, quantityBytes } from "./kubernetes-request.js";
 
 const DEFAULT_NAMESPACE = "rakazo-sandboxes";
@@ -336,6 +337,11 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     }
 
     if (pod?.metadata?.deletionTimestamp) {
+      // A lost node never confirms the deletion. Only the server writes a copied home, so the old
+      // container cannot touch it; one with a mounted home may still be writing, so wait for it.
+      if (!podMountsHome(pod, request.botId, undefined)) {
+        await this.deletePod(podName, context.signal, false, pod.metadata.uid);
+      }
       await this.waitForDeletion(podName, context.signal);
       pod = undefined;
     }
@@ -577,7 +583,7 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
         enableServiceLinks: false,
         restartPolicy: "Never",
         terminationGracePeriodSeconds: POD_GRACE_SECONDS,
-        ...(this.homeClaim ? this.homeSpec() : {}),
+        ...(this.homeClaim ? this.homeSpec() : { tolerations: LOST_NODE_TOLERATIONS }),
         ...(volumes.length ? { volumes } : {}),
         ...(this.runtimeClassName ? { runtimeClassName: this.runtimeClassName } : {}),
         containers: [
@@ -751,15 +757,17 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     graceful = false,
     uid?: string,
   ): Promise<void> {
+    const gracePeriodSeconds = graceful ? POD_GRACE_SECONDS : 0;
     try {
       await this.request(signal, (core, options) =>
         core.deleteNamespacedPod(
           {
             name,
             namespace: this.namespace,
-            gracePeriodSeconds: graceful ? POD_GRACE_SECONDS : 0,
+            gracePeriodSeconds,
             propagationPolicy: "Background",
-            ...(uid && { body: { preconditions: { uid } } }),
+            // Kubernetes ignores the parameters above when a request has a body.
+            ...(uid && { body: { gracePeriodSeconds, preconditions: { uid } } }),
           },
           options,
         ),
