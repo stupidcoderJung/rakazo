@@ -1,3 +1,5 @@
+import { scrypt } from "node:crypto";
+import { promisify } from "node:util";
 import type { AdapterContext, ConnectorTool } from "@rakazo/adapter-kit";
 import { CloudAgentRequestRejected, CloudAgentRetryLater } from "@rakazo/adapter-kit";
 import type { McpServer, Prisma, PrismaClient } from "@rakazo/db";
@@ -255,6 +257,11 @@ export class T3CodeConnections implements UserCloudAgents {
     };
     return {
       key: `${USER_CLOUD_AGENT_KEY_PREFIX}${server.id}`,
+      grant: token?.trim()
+        ? ((await promisify(scrypt)(token.trim(), `launch:${server.id}`, 32)) as Buffer).toString(
+            "hex",
+          )
+        : undefined,
       baseUrl: server.endpoint!,
       personal: server.userId === actor.userId && !server.organizationId,
       spaceId: actor.spaceId,

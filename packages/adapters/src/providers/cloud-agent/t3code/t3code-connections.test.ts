@@ -370,9 +370,12 @@ describe("T3 Code environments connected as MCP servers", () => {
     const { prisma, oauth, transport } = fakes(rows);
     const connections = new T3CodeConnections(prisma, oauth, transport);
     const before = await preferred(connections, actor);
+    expect(before!.grant).toBeTruthy();
+    expect((await connections.forKey(before!.key, actor))!.grant).toBe(before!.grant);
     rows[0]!.token = "reconnected-token";
     const after = await connections.forKey(before!.key, actor);
     expect(after!.key).toBe(before!.key);
+    expect(after!.grant).not.toBe(before!.grant);
     expect(await connections.forKey("deployment-key", actor)).toBeNull();
   });
 

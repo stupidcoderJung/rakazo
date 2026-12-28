@@ -81,6 +81,7 @@ import { BOAT_GONE_CHECK_TIMEOUT_MS, createBoatClient, nextPoll } from "./boat-c
 import { commandEvents, commandFailure, diskFailure } from "./boat-command-result.js";
 import { BoatCommands, isAbortError } from "./boat-commands.js";
 import {
+  boatAllocation,
   boatComputer,
   boatComputerSize,
   boatDevSandboxMachineType,
@@ -278,33 +279,34 @@ export class BoatSandboxProvider extends LinuxDesktopSandbox implements SandboxP
       }
     }
 
-    const create = (from?: string) =>
-      this.client.create(
-        {
-          createSandboxRequest: {
-            ttlSeconds: BOAT_TTL_SECONDS,
-            noEnv: true,
-            env: {
-              RAKAZO_BOT_ID: request.botId,
-              RAKAZO_SANDBOX: "computer",
-            },
-            ...(from ? { from } : {}),
-            ...(type ? { type } : {}),
-          },
-        },
-        { signal: context.signal },
-      );
-    const from = await this.computerSnapshot(context.signal);
+    const template = await this.computerSnapshot(context.signal);
+    const allocation = (await request.beginCreate?.({ template, machineType: type })) ?? {
+      template,
+      machineType: type,
+      key: undefined,
+    };
+    const create = (pending: Parameters<typeof boatAllocation>[2]) =>
+      this.client.create(boatAllocation(request.botId, BOAT_TTL_SECONDS, pending), {
+        signal: context.signal,
+      });
     let created: Awaited<ReturnType<typeof create>>;
     try {
-      created = await create(from);
+      created = await create(allocation);
     } catch (error) {
-      if (!from || !(error instanceof BoatApiError) || error.code !== "snapshot_not_found") {
+      if (
+        !allocation.template ||
+        !(error instanceof BoatApiError) ||
+        error.code !== "snapshot_not_found"
+      ) {
         throw boatSizeError(error);
       }
       // Removed from the account since this process saw it; rebuild it and install as before.
       this.baseSnapshot.lost();
-      created = await create().catch((failure: unknown) => {
+      created = await create(
+        (await request.beginCreate?.({ afterRefusal: true, machineType: type })) ?? {
+          machineType: type,
+        },
+      ).catch((failure: unknown) => {
         throw boatSizeError(failure);
       });
     }

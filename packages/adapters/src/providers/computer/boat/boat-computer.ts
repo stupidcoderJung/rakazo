@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { SandboxTypeEnum } from "@boatdev/sdk";
 import type { ComputerSize, DevSandboxSize } from "@rakazo/contracts";
 import type { ComputerProviderDefinition } from "../../../computers/computer-provider-descriptor.js";
@@ -109,3 +110,38 @@ export const boatComputer: ComputerProviderDefinition = {
     });
   },
 };
+
+export function boatAllocation(
+  botId: string,
+  ttlSeconds: number,
+  {
+    template: snapshot,
+    key: nonce,
+    machineType,
+  }: {
+    template?: string;
+    key?: string;
+    machineType?: string;
+  },
+) {
+  if (
+    machineType !== undefined &&
+    machineType !== "small" &&
+    machineType !== "default" &&
+    machineType !== "large" &&
+    machineType !== "xlarge"
+  )
+    throw new Error("Unknown pending machine type");
+  const createSandboxRequest = {
+    ttlSeconds,
+    noEnv: true,
+    env: { RAKAZO_BOT_ID: botId, RAKAZO_SANDBOX: "computer" },
+    ...(snapshot ? { from: snapshot } : {}),
+    ...(machineType ? ({ type: machineType } as const) : {}),
+  };
+  // Boat rejects a reused key with a changed body, including the plain-sandbox fallback.
+  const idempotencyKey = nonce
+    ? createHash("sha256").update(nonce).update(JSON.stringify(createSandboxRequest)).digest("hex")
+    : undefined;
+  return { createSandboxRequest, idempotencyKey };
+}

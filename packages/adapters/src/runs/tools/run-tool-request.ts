@@ -438,6 +438,7 @@ function archivesItself(
 export async function prepareToolRequest(
   ctx: RunContext,
   request: ToolRequest,
+  localTool = false,
 ): Promise<PrepareRefusal | undefined> {
   const { deps, run, bot } = ctx;
   const { name, executionId, nextApprovedTool } = request;
@@ -445,6 +446,17 @@ export async function prepareToolRequest(
   // A bot that archived itself only finishes its reply; retrying its own archive still reconciles.
   if ((ctx.state.selfArchived || bot.archivedAt) && !archivesItself(bot, name, args))
     return refusal("bot_archived", "You are archived, so no more tools can run. Send your reply.");
+  if (localTool) {
+    const offered = ctx.tools.offered.find((tool) => tool.name === name);
+    if (!offered) return refusal("tool_unavailable", `${name} is not available in this run.`);
+    const normalized = normalizeLocalToolArgs(name, offered.inputSchema, args);
+    if ("error" in normalized) return refusal("invalid_tool_arguments", normalized.error);
+    if (normalized.args !== args) {
+      args = normalized.args;
+      request.args = args;
+      request.effectRequest = args;
+    }
+  }
   if (name === "attach_file" && args.screenshot === true) {
     if (!ctx.tools.builtins.includes(attachFileWithScreenshot)) {
       return refusal(
@@ -824,4 +836,71 @@ function uncheckedPress(why: UncheckedPress): { error: string } {
         "The page couldn't be read, so nothing was pressed. Reload the page or take a screenshot and try once more; if it still can't be read, stop and tell the user.",
       );
   }
+}
+
+function matchesJsonType(value: unknown, expected: string): boolean {
+  switch (expected) {
+    case "string":
+      return typeof value === "string";
+    case "number":
+    case "integer":
+      return typeof value === "number" && Number.isFinite(value);
+    case "boolean":
+      return typeof value === "boolean";
+    case "array":
+      return Array.isArray(value);
+    case "object":
+      return typeof value === "object" && value !== null && !Array.isArray(value);
+    case "null":
+      return value === null;
+    default:
+      return true;
+  }
+}
+
+function declaredTypes(schema: unknown): readonly string[] | undefined {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) return undefined;
+  const raw = (schema as { type?: unknown }).type;
+  if (typeof raw === "string") return [raw];
+  if (Array.isArray(raw) && raw.every((entry): entry is string => typeof entry === "string")) {
+    return raw;
+  }
+  return undefined;
+}
+
+/**
+ * Normalize shell aliases and enforce declared JSON types for every present property of a local
+ * tool call once before preparation, gating, or execution.
+ */
+function normalizeLocalToolArgs(
+  name: string,
+  inputSchema: Record<string, unknown> | undefined,
+  args: Record<string, unknown>,
+): { args: Record<string, unknown> } | { error: string } {
+  let normalized = args;
+  if (
+    (name === "shell" || name === "user_computer_shell") &&
+    normalized.command === undefined &&
+    normalized.cmd !== undefined
+  ) {
+    const { cmd, ...rest } = normalized;
+    normalized = { ...rest, command: cmd };
+  }
+  const properties = inputSchema?.properties;
+  if (!properties || typeof properties !== "object" || Array.isArray(properties)) {
+    return { args: normalized };
+  }
+
+  for (const [key, propSchema] of Object.entries(properties as Record<string, unknown>)) {
+    const value = normalized[key];
+    if (value === undefined || value === null) continue;
+    const types = declaredTypes(propSchema);
+    if (!types?.length) continue;
+    if (!types.some((expected) => matchesJsonType(value, expected))) {
+      return {
+        error: `Invalid argument "${key}" for ${name}: expected ${types.join(" or ")}.`,
+      };
+    }
+  }
+  return { args: normalized };
 }

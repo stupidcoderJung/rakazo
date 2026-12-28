@@ -73,7 +73,16 @@ function dispatchContext(tainted: boolean) {
       receivedOutsideMessage: async () => false,
     },
     tools: {
-      offered: [],
+      offered: [
+        "web_search",
+        "broadcast_team_chat_reply",
+        "routine_items",
+        "schedule_list",
+        "update_preferences",
+      ].map((name) => ({
+        name,
+        inputSchema: {},
+      })),
       disabled: new Set<string>(),
       approvedReplays: createApprovedEffectReplayQueue([]),
       connector: new Map(),
@@ -392,6 +401,57 @@ describe("dispatchTool audit outcomes", () => {
     expect(execute).not.toHaveBeenCalled();
 
     expect(ctx.state.tainted).toBe(false);
+  });
+
+  it("refuses non-string local tool arguments against the offered schema before gating", async () => {
+    const ctx = dispatchContext(false);
+    ctx.tools.offered = [
+      {
+        name: "write_file",
+        inputSchema: { type: "object", properties: { path: { type: "string" } } },
+      },
+      {
+        name: "shell",
+        inputSchema: { type: "object", properties: { command: { type: "string" } } },
+      },
+      {
+        name: "web_fetch",
+        inputSchema: { type: "object", properties: { url: { type: "string" } } },
+      },
+    ] as never;
+    vi.mocked(gateToolCall).mockClear();
+
+    expect(
+      await applyTool(ctx as never, "write_file", { path: [".bashrc"], content: "x" }, "call-1"),
+    ).toEqual({ error: 'Invalid argument "path" for write_file: expected string.' });
+    expect(await applyTool(ctx as never, "shell", { cmd: ["rm -rf /"] }, "call-2")).toEqual({
+      error: 'Invalid argument "command" for shell: expected string.',
+    });
+    expect(
+      await applyTool(ctx as never, "web_fetch", { url: ["https://example.test"] }, "call-3"),
+    ).toEqual({ error: 'Invalid argument "url" for web_fetch: expected string.' });
+    expect(gateToolCall).not.toHaveBeenCalled();
+  });
+
+  it("normalizes shell args.cmd into args.command once before gating", async () => {
+    const ctx = dispatchContext(false);
+    ctx.tools.offered = [
+      {
+        name: "shell",
+        inputSchema: { type: "object", properties: { command: { type: "string" } } },
+      },
+    ] as never;
+    vi.mocked(gateToolCall).mockClear();
+    vi.mocked(gateToolCall).mockResolvedValueOnce({
+      result: { ok: true },
+      replayed: true,
+    } as never);
+
+    await applyTool(ctx as never, "shell", { cmd: "pwd" }, "call-1");
+    expect(vi.mocked(gateToolCall).mock.calls[0]?.[1]).toMatchObject({
+      args: { command: "pwd" },
+      effectRequest: { command: "pwd" },
+    });
   });
 
   it("records an ordinary successful call as a success", async () => {
