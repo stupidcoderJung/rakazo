@@ -95,6 +95,23 @@ suite("operator speech costs (PostgreSQL)", () => {
     expect(await used()).toBe(limit);
     expect(await system.speechCost.count({ where: { spaceId: actor.spaceId } })).toBe(3);
   });
+  it("records free live speech without reserving allowance", async () => {
+    const free = { ...price, unit: "seconds" as const, microsPerUnit: 0, maxRequestMicros: 0 };
+    const id = await runAsTenant(actor, async () => {
+      const id = await admitSpeech(db.prisma, actor, "test-provider", "live", free);
+      await settleSpeech(db.prisma, id, { model: free.model, unit: free.unit, units: 42 });
+      return id;
+    });
+    expect(await system.speechCost.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      state: "estimated",
+      units: 42,
+      costMicros: 0n,
+      reservedMicros: 0n,
+      accountedMicros: 0n,
+    });
+    expect(await used()).toBe(0n);
+  });
+
   it("uses live token costs above the reservation once and falls back to seconds without evidence", async () => {
     const rate = { ...price, unit: "seconds" as const };
     const live = {
