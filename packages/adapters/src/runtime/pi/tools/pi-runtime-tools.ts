@@ -37,7 +37,7 @@ import { findTools, partitionTools } from "../../../tools/builtin-tool-bridge.js
 import { CATALOG_EXECUTE } from "../../../tools/lazy-tool-catalog.js";
 import { positiveIntegerArg } from "../../../tools/workspace-file-tools.js";
 import { VERBATIM_TOOL_RESULTS } from "../../context/replayed-tool-results.js";
-import { ToolResultRecovery } from "../../context/tool-result-recovery.js";
+import { supportsResultRecovery, ToolResultRecovery } from "../../context/tool-result-recovery.js";
 import {
   READ_TOOL_RESULT,
   readToolResult,
@@ -87,26 +87,6 @@ export function maxToolCallsPerTurn(env: NodeJS.ProcessEnv = process.env): numbe
       `MAX_TOOL_CALLS_PER_TURN must be a whole number of 0 or more (0 or unset means unlimited), got "${raw}"`,
     );
   return Number(raw);
-}
-
-// Built-in tools with no way to read on from a shortened result. Running a paid one again costs more.
-const RECOVERABLE_BUILTINS: ReadonlySet<string> = new Set([
-  "collections",
-  "list_files",
-  "list_reminders",
-  "paid_request",
-  "read_mac_mail",
-  "read_mac_messages",
-  "read_note",
-  "read_phone_call",
-  "save_page",
-  "scratchpad_list",
-  "service_call",
-  "task_catalog",
-]);
-
-function supportsResultRecovery(tool: ConnectorTool) {
-  return !!tool.route || RECOVERABLE_BUILTINS.has(tool.name);
 }
 
 export function toAgentTools(toolDefs: readonly ConnectorTool[], host: ToolHost): AgentTool[] {
