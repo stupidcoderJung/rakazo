@@ -30,6 +30,7 @@ import type { SkillRecord } from "@rakazo/core";
 import {
   ClientError,
   displayName,
+  filterSkillsForBot,
   formatSkillRunPrompt,
   hasMixedOneShotSchedule,
   isOneShotRoutineCrons,
@@ -437,7 +438,14 @@ export async function routineTestTarget(
   // A private routine runs only in its member's own chat with a private bot.
   if (routine.memberUserId && !isPrivateBot(bot)) throw new IsolationError();
   if (!bot.thread) throw new IsolationError();
-  return { routine, botId: bot.id, threadId: bot.thread.id, privateBot: isPrivateBot(bot) };
+  return {
+    routine,
+    botId: bot.id,
+    threadId: bot.thread.id,
+    privateBot: isPrivateBot(bot),
+    allSkills: bot.allSkills,
+    allowedSkillIds: bot.allowedSkillIds,
+  };
 }
 
 /**
@@ -533,7 +541,7 @@ export async function manualRoutineInstructions(
   skills: readonly SkillRecord[],
 ) {
   const { routine, botId, threadId } = target;
-  const snapshot = routineSkillSnapshot(routine.prompt, skills);
+  const snapshot = routineSkillSnapshot(routine.prompt, filterSkillsForBot(skills, target));
   const taught = await prisma.taughtSkill.findMany({
     where: {
       spaceId: actor.spaceId,

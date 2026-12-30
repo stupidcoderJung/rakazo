@@ -137,6 +137,7 @@ function fixture({
   shutdownSignal,
   builtin = false,
   computerKind,
+  allSkills = true,
   disabledBuiltinTools = [],
   parallelCalls = false,
   sourceRole,
@@ -215,6 +216,7 @@ function fixture({
   sourceRole?: string;
   builtin?: boolean;
   computerKind?: string;
+  allSkills?: boolean;
   disabledBuiltinTools?: string[];
   existingSharedMemory?: string;
   name?: string;
@@ -480,6 +482,7 @@ function fixture({
         thinkingLevel: null,
         autoSpeak: false,
         replyMode,
+        allSkills,
         disabledBuiltinTools,
         fleetManagement,
         computerId: "computer-1",
@@ -5611,6 +5614,30 @@ describe("user_computer_shell", () => {
         expect(f.modelInput()).toContain("Verify checksums.");
       },
     );
+
+    it("omits excluded skill bodies from scheduled instructions", async () => {
+      const prompt = "Use @audit";
+      const f = fixture({
+        ...ownRoutine,
+        prompt,
+        allSkills: false,
+        routinePromptLength: prompt.length,
+        routinePromptPluginFree: true,
+        routineRow: { prompt, computerPromptHash: null },
+      });
+      f.prisma.agentSkill.findMany.mockResolvedValue([
+        {
+          id: "audit",
+          name: "audit",
+          description: "Audit",
+          content: "Verify checksums.",
+          source: "user",
+        },
+      ] as never);
+      await f.run();
+      expect(f.modelInput()).toContain(prompt);
+      expect(f.modelInput()).not.toContain("Verify checksums.");
+    });
 
     it("checks the entire manual snapshot when a plugin body resembles a watch note", async () => {
       const f = fixture({

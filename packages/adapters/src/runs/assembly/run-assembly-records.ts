@@ -9,6 +9,7 @@ import {
 import {
   BACKGROUND_HELPER_TRIGGER,
   expandSkillReferencesInPrompt,
+  filterSkillsForBot,
   isMessagingChannelRun,
   messagingChannelId,
 } from "@rakazo/core";
@@ -326,7 +327,7 @@ export async function loadRunRecords(
     { messages, firstSiblingSeq, inboundDelivery },
     peerMessage,
     task,
-    { storedConnections, agentSkills },
+    { storedConnections, agentSkills: catalog },
     { main, mainRole },
     settings,
     configuredMemory,
@@ -424,6 +425,7 @@ export async function loadRunRecords(
           where: { id: bot.userId },
           select: { labs: true },
         });
+  const agentSkills = filterSkillsForBot(catalog, bot);
   parts.timing.historyRows(messages.length);
   // Timer ticks and manual snapshots never append watch data, even when they quote its marker.
   const routineInstructions =

@@ -150,6 +150,7 @@ export async function holdRunForChat(deps: ExecutorDeps, run: ChatWaitingRun): P
         prompt: true,
         spaceId: true,
         userId: true,
+        bot: { select: { allSkills: true, allowedSkillIds: true } },
         routinePromptPluginFree: true,
         routinePromptSnapshot: true,
       },
