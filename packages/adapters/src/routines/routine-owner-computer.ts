@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { botAllowsUserComputer } from "@rakazo/contracts";
 import {
   expandSkillReferencesInPrompt,
+  filterSkillsForBot,
   formatSkillRunPrompt,
   promptInvokesSkill,
 } from "@rakazo/core";
@@ -88,7 +89,14 @@ export async function routineRunUsesOwnerComputer(
       botId: true,
       prompt: true,
       computerPromptHash: true,
-      bot: { select: { userId: true, disabledBuiltinTools: true } },
+      bot: {
+        select: {
+          userId: true,
+          disabledBuiltinTools: true,
+          allSkills: true,
+          allowedSkillIds: true,
+        },
+      },
     },
   });
   if (!routine?.computerPromptHash) return false;
@@ -116,7 +124,10 @@ export async function routineRunUsesOwnerComputer(
       spaceId: routine.spaceId,
       userId: routine.userId,
     });
-    const expanded = expandSkillReferencesInPrompt(routine.prompt, skills);
+    const expanded = expandSkillReferencesInPrompt(
+      routine.prompt,
+      filterSkillsForBot(skills, routine.bot),
+    );
     if (task.prompt === expanded) {
       current = routine.computerPromptHash;
     } else if (task.prompt.endsWith(`\n\n${expanded}`)) {

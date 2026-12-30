@@ -19,7 +19,6 @@ import {
   readMcpProtocolResponse,
 } from "./mcp-request-protocol.js";
 import { MAX_MCP_RESPONSE_BYTES } from "./mcp-response-limit.js";
-import { mcpEndpointHeaders } from "./mcp-server-headers.js";
 
 export const DEFAULT_MCP_CLIENT_INFO = { name: "rakazo", version: "0.1.0" };
 const DISCOVERY_TIMEOUT_MS = 2_000;
@@ -30,20 +29,11 @@ const HEADER_MISMATCH = -32020;
 export function createMcpHttpConnection(
   endpoint: URL,
   fetch: typeof globalThis.fetch,
-  initialRequestInit: RequestInit,
+  requestInit: RequestInit,
   clientInfo: Implementation,
   capabilities: ClientCapabilities,
   authProvider?: OAuthClientProvider,
 ) {
-  const requestInit: RequestInit = {
-    ...initialRequestInit,
-    headers: mcpEndpointHeaders(
-      endpoint,
-      initialRequestInit.headers === undefined
-        ? undefined
-        : Object.fromEntries(new Headers(initialRequestInit.headers)),
-    ),
-  };
   let requestMode = false;
   /** Per listed tool, the arguments its schema says to repeat as headers. */
   const headerParams = new Map<string, NonNullable<ReturnType<typeof mcpHeaderParams>>>();

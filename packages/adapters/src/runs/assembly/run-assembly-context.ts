@@ -416,10 +416,9 @@ export async function buildTurnPrompt(
   const pluginLine = connectedPluginsInstruction(connectedPlugins);
 
   const runSavedSkills = nonOwnerChatRun ? [] : savedSkills;
-  const runAgentSkills = filterSkillsForBot(
-    nonOwnerChatRun ? builtinAgentSkillRecords() : agentSkills,
-    parts.records.bot,
-  );
+  const runAgentSkills = nonOwnerChatRun
+    ? filterSkillsForBot(builtinAgentSkillRecords(), parts.records.bot)
+    : agentSkills;
   const taughtSkillIndex = runSavedSkills.slice(0, 20);
   const taughtSkillsLine = taughtSkillsInstruction(
     taughtSkillIndex.map((skill) => ({
