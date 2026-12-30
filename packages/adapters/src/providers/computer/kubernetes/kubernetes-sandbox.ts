@@ -71,6 +71,8 @@ export interface KubernetesSandboxOptions {
   podAnnotations?: Record<string, string>;
   podLabels?: Record<string, string>;
   readyTimeoutMs?: number;
+  /** `host:allowed port:blocked port`; the image starts nothing until only the first answers. */
+  networkCheck?: string;
   /**
    * Claim in the sandbox namespace that holds the Rakazo data directory. When
    * set, each Computer mounts only its own `homes/<bot id>` directory at the
@@ -264,6 +266,7 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
   private readonly podAnnotations: Record<string, string>;
   private readonly podLabels: Record<string, string>;
   private readonly readyTimeoutMs: number;
+  private readonly networkCheck: string;
   private readonly homeClaim: string | undefined;
   private readonly homeColocateNamespace: string | undefined;
   private readonly homeColocateLabels: Record<string, string>;
@@ -290,6 +293,7 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
     this.podAnnotations = { ...options.podAnnotations };
     this.podLabels = { ...options.podLabels };
     this.readyTimeoutMs = positiveInteger(options.readyTimeoutMs, DEFAULT_READY_TIMEOUT_MS);
+    this.networkCheck = options.networkCheck?.trim() ?? "";
     this.homeClaim = options.homeClaim?.trim() || undefined;
     this.homeColocateNamespace = options.homeColocateNamespace?.trim() || undefined;
     this.homeColocateLabels = { ...options.homeColocateLabels };
@@ -602,6 +606,7 @@ export class KubernetesSandboxProvider extends ImageComputerSandbox {
               ...(development
                 ? [{ name: "RAKAZO_TEST_TMPDIR", value: DEVELOPMENT_VOLUMES[0].mountPath }]
                 : []),
+              { name: "RAKAZO_NETWORK_CHECK", value: this.networkCheck },
             ],
             ports: [{ name: "screen", containerPort: READY_PORT, protocol: "TCP" }],
             // Matches the Docker computer: no capabilities, no privilege escalation, default seccomp.
