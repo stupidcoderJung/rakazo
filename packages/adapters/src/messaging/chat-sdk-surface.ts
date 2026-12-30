@@ -35,20 +35,14 @@ export function messagingAddresses(
   );
 }
 
-/**
- * Per-webhook drain of Chat SDK waitUntil work, plus the Chat dedupe keys of
- * messages the inbound sink failed on.
- */
+/** Track pending webhook tasks and dedupe keys for failed deliveries. */
 const webhookDrain = new AsyncLocalStorage<{
   pending: Promise<unknown>[];
   failedKeys: string[];
   markdownChars: number;
 }>();
 
-/**
- * Markdown parsing is superlinear on hostile text (unmatched emphasis, deep
- * quotes), so past this many characters in one webhook the text stays literal.
- */
+/** Keep excess text literal to bound parsing of unmatched emphasis and deep quotes. */
 export const INBOUND_MARKDOWN_MAX_CHARS = 8_000;
 
 /** Bound the adapter's inbound text-to-markdown parsing per webhook; sends are untouched. */
@@ -74,11 +68,7 @@ export function boundInboundMarkdown(adapter: Adapter): void {
 /** Inbound webhook bodies larger than this are rejected before parsing. */
 export const MESSAGING_WEBHOOK_MAX_BODY_BYTES = 256 * 1024;
 
-/**
- * One messaging platform mounted on the surface. The Chat SDK adapter owns
- * webhook verification, payload translation, and platform API calls; the
- * extra hooks cover the few per-platform facts the SDK does not surface.
- */
+/** Platform hooks supplement the SDK adapter for verification, translation and delivery. */
 export interface MessagingPlatform extends MessagingPlatformDescriptor {
   adapter: Adapter;
   /**

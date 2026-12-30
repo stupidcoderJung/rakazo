@@ -3,7 +3,7 @@
   "apps/www/src/components/ProductDemo.tsx": 422,
   "apps/www/src/styles/global.css": 5045,
   "infra/sandboxes/supervisor/src/routes.ts": 142,
-  "packages/adapters/src/bots/child-bots.ts": 42,
+  "packages/adapters/src/bots/child-bots.ts": 39,
   "packages/adapters/src/integrations/installed-connectors.ts": 179,
   "packages/adapters/src/models/model-selection.ts": 338,
   "packages/adapters/src/providers/billing/stripe/stripe-billing.ts": 260,
@@ -11,7 +11,7 @@
   "packages/adapters/src/providers/computer/wuying/wuying-sandbox.ts": 294,
   "packages/adapters/src/runtime/pi/models/pi-oauth.ts": 253,
   "packages/adapters/src/runtime/pi/pi-runtime.ts": 729,
-  "packages/auth/src/index.ts": 218,
+  "packages/auth/src/index.ts": 196,
   "packages/core/src/node/desktop-runtime.ts": 192,
   "packages/db/src/threads/events.ts": 68
 }

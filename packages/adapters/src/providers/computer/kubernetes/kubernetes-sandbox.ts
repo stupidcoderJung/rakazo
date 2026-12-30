@@ -39,8 +39,7 @@ import {
 } from "./kubernetes-request.js";
 
 const DEFAULT_NAMESPACE = "rakazo-sandboxes";
-// The Compose stack's default image. Pin a digest with KUBERNETES_SANDBOX_COMPUTER_IMAGE in
-// production so every pod runs the image the API was tested against.
+// Pin the tested image digest in production with KUBERNETES_SANDBOX_COMPUTER_IMAGE.
 const DEFAULT_COMPUTER_IMAGE = "ghcr.io/elie222/rakazo/computer:edge";
 const DEFAULT_READY_TIMEOUT_MS = 120_000;
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -50,8 +49,7 @@ const POD_GRACE_SECONDS = 10;
 /** Covers the grace period and the kubelet reporting the container gone. */
 const MOUNTED_STOP_TIMEOUT_MS = 30_000;
 const CONTAINER_NAME = "computer";
-// Names the bot that owns a computer pod. A pod carrying another bot's value is
-// never reused or replaced.
+// Never reuse or replace a pod owned by another bot.
 const BOT_ID_LABEL = "rakazo-bot-id";
 const HOME_VOLUME = "home";
 const DEVELOPMENT_VOLUMES = [
@@ -73,13 +71,7 @@ export interface KubernetesSandboxOptions {
   readyTimeoutMs?: number;
   /** `host:allowed port:blocked port`; the image starts nothing until only the first answers. */
   networkCheck?: string;
-  /**
-   * Claim in the sandbox namespace that holds the Rakazo data directory. When
-   * set, each Computer mounts only its own `homes/<bot id>` directory at the
-   * workspace, so the home persists in place and is never copied in or out.
-   * The claim's volume is ReadWriteOnce, so the pod must also be placed with
-   * the pods named by `homeColocateNamespace` and `homeColocateLabels`.
-   */
+  /** Mount only homes/<bot id> in place. Colocate pods for the ReadWriteOnce claim. */
   homeClaim?: string;
   homeColocateNamespace?: string;
   homeColocateLabels?: Record<string, string>;
