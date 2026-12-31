@@ -216,10 +216,13 @@ export async function existingOwnerCliHome(
 
 /** Used for both login and ACP, so neither discovers the service account's desktop session. */
 export function ownerCliEnvironment(home: string, env: Record<string, string>) {
+  const tmp = join(home, "tmp");
   return {
     ...env,
     HOME: home,
-    TMPDIR: join(home, "tmp"),
+    TMPDIR: tmp,
+    TMP: tmp,
+    TEMP: tmp,
     XDG_DATA_HOME: join(home, ".local", "share"),
     XDG_STATE_HOME: join(home, ".local", "state"),
     XDG_CONFIG_HOME: join(home, ".config"),
