@@ -314,8 +314,16 @@ function skillNameInNfc(name: string): string {
   return name.trim().normalize("NFC").toLowerCase().normalize("NFC");
 }
 
-async function findOwnedSkill(prisma: PrismaClient, owner: SkillOwner, input: SkillLookup) {
-  return matchSkill(await listVisibleSkillRecords(prisma, owner), input);
+async function findOwnedSkill(
+  prisma: PrismaClient,
+  owner: SkillOwner,
+  input: SkillLookup,
+  botScope?: BotSkillScope,
+) {
+  return matchSkill(
+    filterSkillsForBot(await listVisibleSkillRecords(prisma, owner), botScope),
+    input,
+  );
 }
 
 async function findPersonalSkillName(prisma: PrismaClient, owner: SkillOwner, name: string) {
@@ -504,11 +512,17 @@ export async function skillUpdateFromTool(
     content?: string;
   },
   events?: Pick<ThreadEvents, "publishSpaceChange">,
+  botScope?: BotSkillScope,
 ): Promise<Record<string, unknown>> {
-  const existing = await findOwnedSkill(prisma, owner, {
-    skillId: input.skillId,
-    name: input.name,
-  });
+  const existing = await findOwnedSkill(
+    prisma,
+    owner,
+    {
+      skillId: input.skillId,
+      name: input.name,
+    },
+    botScope,
+  );
   if (!existing) return { error: "Skill not found." };
   if (existing.readOnly || existing.source !== "user" || existing.id.startsWith("builtin:")) {
     return { error: "Builtin and plugin skills are read-only." };
@@ -617,8 +631,9 @@ export async function skillDeleteFromTool(
   prisma: PrismaClient,
   owner: SkillOwner,
   input: { name?: string; skillId?: string },
+  botScope?: BotSkillScope,
 ): Promise<Record<string, unknown>> {
-  const existing = await findOwnedSkill(prisma, owner, input);
+  const existing = await findOwnedSkill(prisma, owner, input, botScope);
   if (!existing) return { error: "Skill not found." };
   if (existing.readOnly || existing.source !== "user" || existing.id.startsWith("builtin:")) {
     return { error: "Builtin and plugin skills are read-only." };
@@ -723,8 +738,9 @@ async function findEditableSkillWithFiles(
   prisma: PrismaClient,
   owner: SkillOwner,
   input: SkillLookup,
+  botScope?: BotSkillScope,
 ) {
-  const existing = await findOwnedSkill(prisma, owner, input);
+  const existing = await findOwnedSkill(prisma, owner, input, botScope);
   if (!existing) return { error: "Skill not found." } as const;
   if (existing.readOnly || existing.source !== "user" || existing.id.startsWith("builtin:")) {
     return { error: "Builtin and plugin skills are read-only." } as const;
@@ -755,6 +771,7 @@ export async function skillManageFromTool(
     file_content?: string;
   },
   events?: Pick<ThreadEvents, "publishSpaceChange">,
+  botScope?: BotSkillScope,
 ): Promise<Record<string, unknown>> {
   switch (input.action) {
     case "create":
@@ -777,12 +794,18 @@ export async function skillManageFromTool(
           content: input.content,
         },
         events,
+        botScope,
       );
     case "patch": {
-      const found = await findEditableSkillWithFiles(prisma, owner, {
-        name: input.name,
-        skillId: input.skillId,
-      });
+      const found = await findEditableSkillWithFiles(
+        prisma,
+        owner,
+        {
+          name: input.name,
+          skillId: input.skillId,
+        },
+        botScope,
+      );
       if ("error" in found) return found;
       const { row } = found;
       if (input.old_string === undefined || input.new_string === undefined) {
@@ -829,14 +852,20 @@ export async function skillManageFromTool(
         owner,
         { skillId: row.id, content: patched.text },
         events,
+        botScope,
       );
       return "error" in updated ? updated : { ...updated, replacements: patched.replacements };
     }
     case "write_file": {
-      const found = await findEditableSkillWithFiles(prisma, owner, {
-        name: input.name,
-        skillId: input.skillId,
-      });
+      const found = await findEditableSkillWithFiles(
+        prisma,
+        owner,
+        {
+          name: input.name,
+          skillId: input.skillId,
+        },
+        botScope,
+      );
       if ("error" in found) return found;
       const { row } = found;
       const checked = normalizeSupportingFilePath(input.file);
@@ -849,10 +878,15 @@ export async function skillManageFromTool(
       return { ok: true, id: row.id, name: row.name, file: checked.path };
     }
     case "remove_file": {
-      const found = await findEditableSkillWithFiles(prisma, owner, {
-        name: input.name,
-        skillId: input.skillId,
-      });
+      const found = await findEditableSkillWithFiles(
+        prisma,
+        owner,
+        {
+          name: input.name,
+          skillId: input.skillId,
+        },
+        botScope,
+      );
       if ("error" in found) return found;
       const { row } = found;
       const checked = normalizeSupportingFilePath(input.file);

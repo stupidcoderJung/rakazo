@@ -50,9 +50,9 @@ import {
   readArchive,
   unreadable,
 } from "./account-import-archive.js";
-import { ImportedChatPrivacy } from "./account-import-chat-privacy.js";
-
 import { remapPageLinks, settleRunningHelpers } from "./account-import-blocks.js";
+import { ImportedChatPrivacy } from "./account-import-chat-privacy.js";
+import { remapIds, remapSkillIds } from "./account-import-ids.js";
 
 const MESSAGE_BATCH_SIZE = 500;
 
@@ -60,17 +60,6 @@ const outOfOrder = () => new AccountImportError("The export's files are out of o
 const missingRecord = () => new AccountImportError("The export refers to a missing record.");
 
 export type AccountImportDeps = SpaceDeletionDeps & { maxArtifactBytes: number };
-
-/** Replaces every string that is exactly a mapped id; ids are random, so text never collides. */
-export function remapIds(value: unknown, ids: ReadonlyMap<string, string>): unknown {
-  if (typeof value === "string") return ids.get(value) ?? value;
-  if (Array.isArray(value)) return value.map((item) => remapIds(item, ids));
-  if (value && typeof value === "object")
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, remapIds(item, ids)]),
-    );
-  return value;
-}
 
 type RecordOf<T extends AccountExportRecord["type"]> = Extract<AccountExportRecord, { type: T }>;
 
@@ -94,6 +83,7 @@ class SpaceImport {
   readonly seenPageVersions = new Set<string>();
   readonly artifacts = new Map<string, PendingArtifact>();
   readonly parentLinks: Array<{ botId: string; parentBotId: string }> = [];
+  readonly skillLinks: Array<{ botId: string; skillIds: string[] }> = [];
   readonly chats = new ImportedChatPrivacy();
   /** The exporter's private chats and memory with a bot someone else made, which stay behind. */
   readonly leftOut = new Set<string>();
@@ -324,6 +314,12 @@ class AccountImporter implements ArchiveSink {
         if (parentBotId)
           await prisma.bot.update({ where: { id: link.botId }, data: { parentBotId } });
       }
+      // Skills come after bots in the file.
+      for (const link of space.skillLinks)
+        await prisma.bot.update({
+          where: { id: link.botId },
+          data: { allowedSkillIds: remapSkillIds(link.skillIds, space.ids) },
+        });
       await space.chats.write(prisma, { spaceId: space.spaceId, userId: this.actor.userId });
       if (space.boardId)
         await prisma.board.update({
@@ -750,6 +746,7 @@ class AccountImporter implements ArchiveSink {
       avatarFamily: organicAvatarFamily(record.id),
       ...carriedBotModelPin(record),
       disabledBuiltinTools: record.disabledBuiltinTools,
+      allSkills: record.allSkills,
       seed: async (tx, botId) => {
         await tx.bot.update({
           where: { id: botId },
@@ -788,6 +785,8 @@ class AccountImporter implements ArchiveSink {
     });
     if (record.parentBotId)
       space.parentLinks.push({ botId: bot.id, parentBotId: record.parentBotId });
+    if (record.allowedSkillIds)
+      space.skillLinks.push({ botId: bot.id, skillIds: record.allowedSkillIds });
     space.chats.add(record, thread.id, bot.id);
   }
 

@@ -150,7 +150,10 @@ async function readServer(
 }
 
 async function readInitializeResult(response: Response, signal: AbortSignal) {
-  if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+  if (
+    !response.body ||
+    !response.headers.get("content-type")?.toLowerCase().includes("text/event-stream")
+  ) {
     const body = await readResponseWithin(response, {
       maxBytes: JSON_MAX_BYTES,
       tooLargeMessage: "MCP initialize response is too large",
@@ -168,11 +171,17 @@ async function readInitializeResult(response: Response, signal: AbortSignal) {
   const decoder = new TextDecoder();
   const reader = response.body.getReader();
   let remaining = JSON_MAX_BYTES;
+  let trailingCR = false;
   try {
     while (!info && remaining > 0) {
       const { done, value } = await withAbort(reader.read(), signal);
-      if (done) break;
+      if (done) {
+        // The parser holds a final CR until it knows whether an LF follows.
+        if (trailingCR) parser.feed("\n");
+        break;
+      }
       const chunk = value.subarray(0, remaining);
+      if (chunk.length) trailingCR = chunk.at(-1) === 13;
       parser.feed(decoder.decode(chunk, { stream: true }));
       remaining -= chunk.byteLength;
     }
@@ -231,6 +240,22 @@ function sanitizeJsonText(value: string, maxCodePoints: number): string {
   return [...value.replaceAll("\0", "").trim()].slice(0, maxCodePoints).join("");
 }
 
+/**
+ * Like `sanitizeJsonText`, but a long description ends at a word boundary with `…`, and the
+ * result, ellipsis included, stays within `maxCodePoints` code points.
+ */
+export function truncateListingDescription(value: string, maxCodePoints: number): string {
+  const cleaned = value.replaceAll("\0", "").trim();
+  const chars = [...cleaned];
+  if (chars.length <= maxCodePoints) return cleaned;
+  const head = chars.slice(0, Math.max(0, maxCodePoints - 1));
+  // A cut that lands right before whitespace already ends on a whole word.
+  const endsWord = /\s/u.test(chars[head.length] ?? "");
+  const lastSpace = head.findLastIndex((char) => /\s/u.test(char));
+  const kept = endsWord || lastSpace < 0 ? head : head.slice(0, lastSpace);
+  return `${kept.join("").replace(/[\s,;:\-–—]+$/u, "")}…`;
+}
+
 function parsePublicTools(raw: unknown): RemoteMcpTool[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
@@ -242,7 +267,10 @@ function parsePublicTools(raw: unknown): RemoteMcpTool[] {
     const name = rawName ? sanitizeJsonText(rawName, 120) : "";
     if (!name || seen.has(name)) continue;
     seen.add(name);
-    const description = sanitizeJsonText(text(item.description) ?? "", MAX_TOOL_DESCRIPTION_CHARS);
+    const description = truncateListingDescription(
+      text(item.description) ?? "",
+      MAX_TOOL_DESCRIPTION_CHARS,
+    );
     const readOnly = isRecord(item.annotations) && item.annotations.readOnlyHint === true;
     tools.push({ name, description, readOnly });
   }
