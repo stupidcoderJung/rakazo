@@ -44,6 +44,7 @@ import { markReadOutsideContent } from "../assembly/run-context.js";
 import { noteComputerTaskStep } from "../lifecycle/run-progress.js";
 import { logToolRefusal } from "../turn/tool-completion-audit.js";
 import { locationInputRefusal, refusal, refusalCode } from "../turn/tool-refusal.js";
+import { toolResultError } from "../turn/tool-result-error.js";
 import { auditToolCall } from "./run-tool-audit.js";
 import type { ToolHandler } from "./run-tool-gate.js";
 import { gateToolCall } from "./run-tool-gate.js";
@@ -494,7 +495,7 @@ async function dispatchTimedTool(
   let outcome: "success" | "failure" = "failure";
   try {
     const result = await runHandler();
-    if (!isToolError(result)) outcome = "success";
+    if (!isToolError(result) && toolResultError(result) === undefined) outcome = "success";
     return result;
   } finally {
     advance("audit");

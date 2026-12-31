@@ -10,6 +10,7 @@ import {
   runAsSystem,
   withTransactionRetry,
 } from "@rakazo/db";
+import { enforceModelProbeRateLimit } from "../auth/shared-rate-limit.js";
 import { createModelConnector } from "../models/model-credentials.js";
 import type { RouterContext } from "./context.js";
 
@@ -114,6 +115,11 @@ export function organizationModelConnectionRoutes({ deps, authed, codexCatalog }
         () => managedOrganizationId(deps.prisma, actor),
       );
       if (!organizationId) throw new OrganizationAdminRequiredError();
+      await enforceModelProbeRateLimit(
+        deps.prisma,
+        actor.userId,
+        "models/organizationConnections/create",
+      );
 
       const { plaintext } = await verifyModelConnection(actor, input, signal, "organization");
       const authError = validateModelAuthAvailability(input.provider, input.modelId, plaintext);

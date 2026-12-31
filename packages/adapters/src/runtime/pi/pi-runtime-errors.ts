@@ -6,6 +6,8 @@ import {
 } from "@rakazo/adapter-kit";
 import { OPENAI_COMPATIBLE_PROVIDER_ID } from "@rakazo/contracts";
 import {
+  MODEL_ACCESS_REQUIRED_RUN_ERROR,
+  MODEL_CREDIT_CAP_REACHED_ERROR,
   MODEL_OUTPUT_LIMIT_ERROR,
   modelFallbackFailure,
   normalizeRunError,
@@ -172,12 +174,20 @@ export function modelFailure(
 /** Least to most severe; a server fault (plain Error) is last. */
 const MODEL_FAILURE_RANK = [TransientModelError, ModelOutputError, ModelAccountError, Error];
 
+/** Account-level billing refusals that carry no recovery link in `normalizeRunError`. */
+const ACCOUNT_LIMIT_ERRORS = new Set([
+  MODEL_CREDIT_CAP_REACHED_ERROR,
+  MODEL_ACCESS_REQUIRED_RUN_ERROR,
+]);
+
 function modelFailureClass(
   error: string,
   message: string,
   provider: string,
   failedAfterAccepting = false,
 ): number {
+  if (ACCOUNT_LIMIT_ERRORS.has(message.trim()))
+    return MODEL_FAILURE_RANK.indexOf(ModelAccountError);
   const { kind, recovery, status, resetAt } = normalizeRunError(message);
   // A model cooling down for hours outlasts the call but needs no account change.
   if (kind === "rate" && resetAt !== undefined)
