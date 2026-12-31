@@ -150,7 +150,10 @@ async function readServer(
 }
 
 async function readInitializeResult(response: Response, signal: AbortSignal) {
-  if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) {
+  if (
+    !response.body ||
+    !response.headers.get("content-type")?.toLowerCase().includes("text/event-stream")
+  ) {
     const body = await readResponseWithin(response, {
       maxBytes: JSON_MAX_BYTES,
       tooLargeMessage: "MCP initialize response is too large",
@@ -168,11 +171,17 @@ async function readInitializeResult(response: Response, signal: AbortSignal) {
   const decoder = new TextDecoder();
   const reader = response.body.getReader();
   let remaining = JSON_MAX_BYTES;
+  let trailingCR = false;
   try {
     while (!info && remaining > 0) {
       const { done, value } = await withAbort(reader.read(), signal);
-      if (done) break;
+      if (done) {
+        // The parser holds a final CR until it knows whether an LF follows.
+        if (trailingCR) parser.feed("\n");
+        break;
+      }
       const chunk = value.subarray(0, remaining);
+      if (chunk.length) trailingCR = chunk.at(-1) === 13;
       parser.feed(decoder.decode(chunk, { stream: true }));
       remaining -= chunk.byteLength;
     }

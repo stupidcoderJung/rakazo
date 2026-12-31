@@ -52,6 +52,7 @@ import {
 } from "./account-import-archive.js";
 import { remapPageLinks, settleRunningHelpers } from "./account-import-blocks.js";
 import { ImportedChatPrivacy } from "./account-import-chat-privacy.js";
+import { remapIds, remapSkillIds } from "./account-import-ids.js";
 
 const MESSAGE_BATCH_SIZE = 500;
 
@@ -59,23 +60,6 @@ const outOfOrder = () => new AccountImportError("The export's files are out of o
 const missingRecord = () => new AccountImportError("The export refers to a missing record.");
 
 export type AccountImportDeps = SpaceDeletionDeps & { maxArtifactBytes: number };
-
-/** Replaces every string that is exactly a mapped id; ids are random, so text never collides. */
-export function remapIds(value: unknown, ids: ReadonlyMap<string, string>): unknown {
-  if (typeof value === "string") return ids.get(value) ?? value;
-  if (Array.isArray(value)) return value.map((item) => remapIds(item, ids));
-  if (value && typeof value === "object")
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, remapIds(item, ids)]),
-    );
-  return value;
-}
-
-/** Built-in skills keep their ids; one the archive does not carry drops out of the limit. */
-export function remapSkillIds(skillIds: string[], ids: ReadonlyMap<string, string>): string[] {
-  const kept = skillIds.flatMap((id) => (id.startsWith("builtin:") ? id : (ids.get(id) ?? [])));
-  return [...new Set(kept)];
-}
 
 type RecordOf<T extends AccountExportRecord["type"]> = Extract<AccountExportRecord, { type: T }>;
 

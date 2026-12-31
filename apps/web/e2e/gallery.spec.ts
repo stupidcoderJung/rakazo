@@ -18,7 +18,7 @@ test("gallery keeps a paginated call closed and its follow-up visible", async ({
 
 test("a call transcript keeps each speaker's side when the app reads right to left", async ({
   page,
-}) => {
+}, testInfo) => {
   await page.goto("/e2e/fixtures/gallery.html?scenario=calls&theme=light");
   const call = page.getByTestId("voice-chat-card").last();
   await call.getByRole("button", { name: "Show transcript" }).click();
@@ -38,6 +38,7 @@ test("a call transcript keeps each speaker's side when the app reads right to le
   expect(user.left - card.x).toBeLessThan(30);
   const bot = await textBox("Sure. The Loft is booked for Tuesday.");
   expect(card.x + card.width - bot.right).toBeLessThan(30);
+  await captureScreenshot(page, testInfo, "call-transcript-rtl");
 });
 
 test("gallery shows a tool's question as plain text with its form", async ({ page }, testInfo) => {
