@@ -137,7 +137,7 @@ async function main() {
       : new PiAgentRuntime({ sessionRoot: resolvePiSessionRoot(env.dataDir) });
   const sandboxProvider = resolveSandboxProvider(process.env);
   const sandboxOptions = sandboxProviderOptionsFromEnv(process.env);
-  const memoryProviders = new SpaceMemoryProviderResolver(prisma, secrets);
+  const memoryProviders = new SpaceMemoryProviderResolver(prisma, secrets, events);
   const home = createAgentHomeStore(env.dataDir, prisma, process.env, {
     saveLimits: env.workspaceSaveLimits,
     pool: pool,

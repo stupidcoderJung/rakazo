@@ -137,7 +137,6 @@ const NAMED_CATEGORIES: Record<PluginCategory, readonly string[]> = {
     "robinhood",
     "coinbase",
     "etoro-trading",
-    "x-money",
     "quickbooks-online",
     "zoho-books",
     "square",

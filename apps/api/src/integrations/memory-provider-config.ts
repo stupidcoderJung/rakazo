@@ -78,6 +78,7 @@ interface SavedConnection {
   defaultMemoryScope: MemoryScope;
   secretId: string;
   savedAt: Date;
+  accountRefusedAt: Date | null;
   loadCredentials(): Promise<Record<string, string>>;
 }
 
@@ -95,6 +96,7 @@ async function findSaved(
           defaultMemoryScope: account.defaultMemoryScope,
           secretId: account.secret.id,
           savedAt: account.savedAt,
+          accountRefusedAt: account.accountRefusedAt,
           loadCredentials: async () => account.credentials,
         }
       : null;
@@ -108,6 +110,7 @@ async function findSaved(
         ...spaceMemoryConnection(config, deps.secrets),
         secretId: config.secretId,
         savedAt: config.updatedAt,
+        accountRefusedAt: config.secret.accountRefusedAt ?? null,
       }
     : null;
 }
@@ -402,7 +405,7 @@ async function saveMemoryProviderConnection(
               })
             : await tx.secret.update({
                 where: { id: keptSecretId as string },
-                data: { userId: actor.userId },
+                data: { userId: actor.userId, accountRefusedAt: null },
               });
           const connection = {
             userId: actor.userId,
@@ -479,6 +482,7 @@ export async function updateMemoryProviderDefaultScope(
       actor,
       { provider, settings, credentials, defaultMemoryScope: input.defaultMemoryScope },
       account.secret.id,
+      true,
     );
   }
   const updated = await withTransactionRetry(() =>
@@ -493,12 +497,16 @@ export async function updateMemoryProviderDefaultScope(
             defaultMemoryScope: input.defaultMemoryScope,
             updatedAt: nextSpaceUpdate(existing.updatedAt),
           },
+          include: { secret: { select: { accountRefusedAt: true } } },
         });
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     ),
   );
-  return serializeSpaceMemoryConfig(updated);
+  return serializeSpaceMemoryConfig({
+    ...updated,
+    accountRefusedAt: updated.secret?.accountRefusedAt ?? null,
+  });
 }
 
 /**
@@ -510,6 +518,7 @@ async function saveAccountConnection(
   actor: Actor,
   value: AccountMemoryProviderValue,
   replacesSecretId?: string | null,
+  preserveRefusal = false,
 ) {
   const stored = await deps.secrets.put(JSON.stringify(value), {
     operationId: "memory-provider-config",
@@ -518,7 +527,11 @@ async function saveAccountConnection(
     userId: actor.userId,
     signal: new AbortController().signal,
   });
-  let saved: { savedAt: Date; replaced: Array<{ id: string; ciphertext: string }> };
+  let saved: {
+    savedAt: Date;
+    replaced: Array<{ id: string; ciphertext: string }>;
+    accountRefusedAt: Date | null;
+  };
   try {
     saved = await withTransactionRetry(() =>
       deps.prisma.$transaction(
@@ -526,11 +539,12 @@ async function saveAccountConnection(
           const replaced = await tx.secret.findMany({
             where: accountMemoryProviderWhere(actor.userId),
             orderBy: { createdAt: "desc" },
-            select: { id: true, ciphertext: true },
+            select: { id: true, ciphertext: true, accountRefusedAt: true },
           });
           if (replacesSecretId !== undefined && (replaced[0]?.id ?? null) !== replacesSecretId) {
             throw connectionChanged();
           }
+          const accountRefusedAt = preserveRefusal ? (replaced[0]?.accountRefusedAt ?? null) : null;
           const secret = await tx.secret.create({
             data: {
               id: stored.id,
@@ -539,10 +553,11 @@ async function saveAccountConnection(
               spaceId: null,
               kind: ACCOUNT_MEMORY_PROVIDER_KIND,
               ciphertext: stored.ciphertext,
+              ...(accountRefusedAt && { accountRefusedAt }),
             },
           });
           await tx.secret.deleteMany({ where: { id: { in: replaced.map((row) => row.id) } } });
-          return { savedAt: secret.createdAt, replaced };
+          return { savedAt: secret.createdAt, replaced, accountRefusedAt };
         },
         { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
       ),
@@ -552,7 +567,12 @@ async function saveAccountConnection(
     throw error;
   }
   for (const secret of saved.replaced) await deleteStoredSecret(deps, secret);
-  return serializeSpaceMemoryConfig({ ...value, secretId: stored.id, updatedAt: saved.savedAt });
+  return serializeSpaceMemoryConfig({
+    ...value,
+    secretId: stored.id,
+    updatedAt: saved.savedAt,
+    accountRefusedAt: saved.accountRefusedAt,
+  });
 }
 
 export function serializeSpaceMemoryConfig(config: {
@@ -561,6 +581,7 @@ export function serializeSpaceMemoryConfig(config: {
   defaultMemoryScope: string;
   updatedAt: Date;
   secretId?: string;
+  accountRefusedAt?: Date | null;
 }) {
   const settings = toStringRecord(config.settings);
   const connectionLabel = memoryProviderConnectionLabel(config.provider, settings);
@@ -573,6 +594,7 @@ export function serializeSpaceMemoryConfig(config: {
       connectionVersion: connectionVersion(config.secretId, config.updatedAt),
     }),
     ...(connectionLabel === undefined ? {} : { connectionLabel }),
+    ...(config.accountRefusedAt && { accountRefusedAt: config.accountRefusedAt.toISOString() }),
   };
 }
 

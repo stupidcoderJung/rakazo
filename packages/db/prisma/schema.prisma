@@ -1,6 +1,8 @@
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
+  // Half the size of the default build; a new query shape takes about a millisecond longer to plan once.
+  compilerBuild = "small"
 }
 
 datasource db {
@@ -3267,6 +3269,8 @@ model Secret {
   ciphertext        String
   /// Display-only settings for model connections. Never used to authorize or send requests.
   modelDisplay      Json?
+  /// Set when a memory provider rejects this connection's credentials or quota; cleared on save.
+  accountRefusedAt  DateTime?
   createdAt         DateTime           @default(now())
   mcpServers        McpServer[]
   spaceMemoryConfig SpaceMemoryConfig?

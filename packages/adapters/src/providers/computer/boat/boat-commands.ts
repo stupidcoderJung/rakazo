@@ -12,7 +12,13 @@ import type { BoatSandboxSdk } from "./boat-client.js";
 import { BOAT_GONE_CHECK_TIMEOUT_MS, nextPoll } from "./boat-client.js";
 import type { BoatCommandResult } from "./boat-command-result.js";
 import { commandFailure, diskFailure, systemDamaged } from "./boat-command-result.js";
-import { BoatApiError, boatReadOnlyFilesystem, boatSdk } from "./boat-errors.js";
+import {
+  BoatApiError,
+  boatCwdMissing,
+  boatFilesystemDisconnected,
+  boatReadOnlyFilesystem,
+  boatSdk,
+} from "./boat-errors.js";
 import { archiveSpace, USE_MEMORY } from "./boat-export-parts.js";
 import { removeLeftoversCommand } from "./boat-leftovers.js";
 import type { BoatLifecycle, BoatTarget } from "./boat-lifecycle.js";
@@ -137,7 +143,13 @@ export class BoatCommands {
       }
       return { ...result, timedOut: true };
     } catch (error) {
-      if (boatReadOnlyFilesystem(error)) {
+      if (
+        boatReadOnlyFilesystem(error) ||
+        boatFilesystemDisconnected(error) ||
+        (cwd === undefined && boatCwdMissing(error))
+      ) {
+        // Without a requested cwd, Boat runs in the machine's home directory; a missing home
+        // or a read-only/disconnected mount means the sandbox cannot run commands.
         await this.markDamaged(id, error);
       }
       // A detached command outlives a follow that failed, so it is stopped too.
@@ -196,7 +208,9 @@ export class BoatCommands {
         ),
       );
     } catch (error) {
-      if (boatReadOnlyFilesystem(error)) await this.markDamaged(sandbox.id, error);
+      if (boatReadOnlyFilesystem(error) || boatFilesystemDisconnected(error)) {
+        await this.markDamaged(sandbox.id, error);
+      }
       throw error;
     }
   }
