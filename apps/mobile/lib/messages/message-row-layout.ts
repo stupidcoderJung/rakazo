@@ -28,6 +28,7 @@ export function messageRowLayout(
       block.kind === "tool_question" ||
       block.kind === "app" ||
       block.kind === "page" ||
+      block.kind === "chart" ||
       block.kind === "phone_call" ||
       block.kind === "products" ||
       // Stacked approval buttons stretch to the iOS menu trigger and cannot size it themselves.

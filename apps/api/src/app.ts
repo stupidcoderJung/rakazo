@@ -300,7 +300,7 @@ async function buildApp(overrides: CreateAppOverrides): Promise<AppHandles> {
       secrets,
       unreferencedMachines: machineCleanupRecords(jobs),
     }));
-  const memoryProviders = new SpaceMemoryProviderResolver(prisma, secrets);
+  const memoryProviders = new SpaceMemoryProviderResolver(prisma, secrets, events);
   const oauthLogins = new PiOAuthLogins<ModelCredential>(
     undefined,
     { prisma, secrets, realtime },
